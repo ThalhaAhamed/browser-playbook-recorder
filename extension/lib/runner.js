@@ -1,7 +1,8 @@
 import { webUrl } from '../core/playbook.js';
 
 const timeout = 5_000;
-const openTimeout = 30_000;
+const targetTimeout = 15_000;
+const stepTimeouts = { open: 30_000, click: targetTimeout, type: targetTimeout };
 const loginPrompt = 'Sign in on the page, then choose Continue';
 
 export function assertOutsideMeeting(...urls) {
@@ -78,8 +79,8 @@ async function replayTab(tabId) {
 }
 
 async function replayStep(tabId, step, next, signal) {
-  const stepTimeout = step.type === 'open' ? openTimeout
-    : step.type === 'wait_for' ? step.timeout_ms ?? timeout : timeout;
+  const stepTimeout = step.type === 'wait_for' ? step.timeout_ms ?? targetTimeout
+    : stepTimeouts[step.type] ?? timeout;
   const deadline = Date.now() + stepTimeout;
   const frameOptions = { tabId, frameId: 0 };
   let before;

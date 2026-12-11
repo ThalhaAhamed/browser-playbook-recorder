@@ -646,6 +646,24 @@ test('opens a page that takes more than five seconds to respond', { timeout: 45_
   assert.equal(await run.tab.$eval('#ready', node => node.textContent), 'Clicked');
 });
 
+test('clicks each target once across a navigation that takes 5.5 seconds', { timeout: 45_000 }, async t => {
+  const run = await setupRunner(t, [
+    { type: 'click', selector: '#next' },
+    { type: 'click', selector: '#ready' }
+  ], async url => {
+    if (url !== '/slow') {
+      return '<a id="next" href="/slow" onclick="sessionStorage.first = Number(sessionStorage.first || 0) + 1">Next</a>';
+    }
+    await new Promise(resolve => setTimeout(resolve, 5_500));
+    return '<button id="ready" onclick="sessionStorage.second = Number(sessionStorage.second || 0) + 1">Ready</button>';
+  });
+  if (!run) return;
+  await run.press('run-start');
+  await run.status('Finished', 10_000);
+  assert.equal(run.tab.url(), run.base + '/slow');
+  assert.deepEqual(await run.tab.evaluate(() => [sessionStorage.first, sessionStorage.second]), ['1', '1']);
+});
+
 test('stops during a pending page load without delivering the next step', { timeout: 45_000 }, async t => {
   let requested;
   const requestStarted = new Promise(resolve => { requested = resolve; });
