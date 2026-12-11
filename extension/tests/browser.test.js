@@ -678,8 +678,21 @@ test('the panel and Options theme meet contrast targets and fit a 320px viewport
         }));
         const input = document.querySelector(field);
         const border = blend(rgba(getComputedStyle(input).borderTopColor), background(input));
+        const typography = Object.fromEntries([
+          ['body', document.body], ['label', document.querySelector(colors.muted)],
+          ['button', document.querySelector(colors.primary)], ['input', document.querySelector('input.input')]
+        ].map(([role, element]) => {
+          const { fontFamily, fontSize } = getComputedStyle(element);
+          return [role, { family: fontFamily.split(',')[0].trim().replaceAll('"', ''), size: fontSize }];
+        }));
+        const links = [...document.querySelectorAll('#redraft, #refresh')].map(link => {
+          const { left, height } = link.getBoundingClientRect();
+          const { borderLeftWidth, paddingLeft } = getComputedStyle(link);
+          return { id: link.id, height, textLeft: left + parseFloat(borderLeftWidth) + parseFloat(paddingLeft) };
+        });
         return {
           ratios, fieldRatio: contrast(border, background(input.closest('.card'))),
+          typography, links, fieldLeft: document.querySelector('input.input').getBoundingClientRect().left,
           width: document.documentElement.clientWidth, scrollWidth: document.documentElement.scrollWidth,
           bodyWidth: document.body.scrollWidth, fontLoaded: faces.some(face => face.status === 'loaded'),
           reducedMotion: getComputedStyle(document.querySelector(colors.primary)).transitionDuration === '0s'
@@ -692,6 +705,14 @@ test('the panel and Options theme meet contrast targets and fit a 320px viewport
       assert.equal(result.width, 320);
       assert.ok(Math.max(result.scrollWidth, result.bodyWidth) <= result.width, `${file} ${scheme} overflowed`);
       assert.equal(result.fontLoaded, true, `${file} ${scheme} did not load the bundled Geist face`);
+      for (const [role, actual] of Object.entries(result.typography)) {
+        assert.deepEqual(actual, { family: 'Geist', size: role === 'label' ? '12.5px' : '13.5px' },
+          `${file} ${scheme} ${role} typography`);
+      }
+      for (const { id, height, textLeft } of result.links) {
+        assert.equal(textLeft, result.fieldLeft, `${file} ${scheme} #${id} should align with the fields`);
+        assert.ok(height >= 40, `${file} ${scheme} #${id} must be at least 40px high`);
+      }
       assert.equal(result.reducedMotion, true);
       t.diagnostic(`${file} ${scheme} minimum text contrast ${Math.min(...Object.values(result.ratios)).toFixed(2)}:1, field border ${result.fieldRatio.toFixed(2)}:1, no horizontal overflow`);
     }

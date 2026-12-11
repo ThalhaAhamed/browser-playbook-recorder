@@ -22,7 +22,7 @@
   --color-link: light-dark(#c2410c, #f97316);
   --color-warning: light-dark(#8a4b0f, #fbc178);
   --color-error: light-dark(#a5231b, #ff9c8a);
-  font: 13.5px/1.5 Geist, system-ui, sans-serif;
+  font-size: 13.5px;
   color: var(--color-base-content);
   accent-color: var(--color-link);
   background: var(--color-page);
@@ -30,7 +30,7 @@
 
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
-body { margin: 0; }
+body { margin: 0; font: 13.5px/1.5 Geist, system-ui, sans-serif; }
 main {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -105,6 +105,7 @@ p:empty { display: none; }
 .btn-primary { background: var(--color-primary); color: var(--color-primary-content); border-color: var(--color-primary); }
 .btn-primary:hover:not(:disabled) { background: var(--color-primary-hover); border-color: var(--color-primary-hover); }
 .btn-link { color: var(--color-link); background: transparent; border-color: transparent; text-decoration: underline; }
+#redraft, #refresh { border-inline: 0; padding-inline: 0; }
 .btn:disabled { background: var(--color-base-200); border-color: var(--color-base-300); color: var(--color-muted); cursor: default; }
 .input:hover, .textarea:hover, .select:hover { border-color: var(--color-muted); }
 a { color: var(--color-link); }
