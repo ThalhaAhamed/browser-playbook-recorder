@@ -20,12 +20,20 @@ async function clickTarget(page, selector) {
           await target.scrollIntoViewIfNeeded();
           const point = await target.clickablePoint();
           await page.mouse.move(point.x, point.y);
-          ready = await target.evaluate(async (element, { x, y }) => {
-            await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-            if (!element.isConnected || element.matches(':disabled')) return false;
-            const hit = element.getRootNode().elementFromPoint(x, y);
-            return element.contains(hit) || (hit?.contains(element) && getComputedStyle(element).pointerEvents === 'none');
-          }, point);
+          const remaining = deadline - Date.now();
+          if (remaining > 0) {
+            ready = await target.evaluate(async (element, { x, y }, remaining) => {
+              let timer;
+              const ready = await Promise.race([
+                new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true)))),
+                new Promise(resolve => { timer = setTimeout(resolve, remaining, false); })
+              ]);
+              clearTimeout(timer);
+              if (!ready || !element.isConnected || element.matches(':disabled')) return false;
+              const hit = element.getRootNode().elementFromPoint(x, y);
+              return element.contains(hit) || (hit?.contains(element) && getComputedStyle(element).pointerEvents === 'none');
+            }, point, remaining);
+          }
         }
       } catch {
         // The target may detach while scrolling, positioning or moving the pointer.

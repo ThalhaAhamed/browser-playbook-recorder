@@ -132,6 +132,40 @@ test('reacquires a replaced click target and clicks its replacement once', async
   assert.equal(passed, true, messages.join('\n'));
 });
 
+test('times out without clicking when the page never delivers an animation frame', async t => {
+  const chrome = await findTestChrome(t);
+  if (!chrome) return;
+  const { puppeteer, executablePath } = chrome;
+  const browser = await puppeteer.launch({ headless: true, executablePath });
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  await page.evaluateOnNewDocument(() => { globalThis.requestAnimationFrame = () => 1; });
+  const server = createServer((_request, response) => {
+    response.writeHead(200, { 'Content-Type': 'text/html' })
+      .end('<button id="ready" onclick="this.textContent = \'Clicked\'">Ready</button>');
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => {
+    server.close();
+    server.closeAllConnections();
+  });
+  const messages = [];
+  const checking = checkPlaybook({ name: 'no-frames', description: 'Offline browser test', steps: [
+    { type: 'open', url: 'http://127.0.0.1:' + server.address().port },
+    { type: 'click', selector: '#ready' }
+  ] }, { log: message => messages.push(message), launch: async () => ({ newPage: async () => page, close: async () => {} }) });
+  let timer;
+  try {
+    const result = await Promise.race([checking, new Promise(resolve => { timer = setTimeout(resolve, 7_000, 'hung'); })]);
+    assert.equal(result, false, 'A click that never becomes ready must time out.');
+  } finally {
+    clearTimeout(timer);
+  }
+  assert.match(messages.at(-1), /click — FAIL/);
+  assert.equal(await page.$eval('#ready', button => button.textContent), 'Ready');
+});
+
 test('allows a slow page to open after more than five seconds', async t => {
   const chrome = await findTestChrome(t);
   if (!chrome) return;
