@@ -170,10 +170,10 @@ function actOnPage(step, next) {
     }
     if (action.type === 'type') return namedField(action.target);
     for (const target of byText(document, action.text)) if (visible(target)) return target;
-    if (action.type !== 'click') return;
     const expected = normalize(action.text);
     const candidates = '[aria-label], [aria-labelledby], button, input:is([type=checkbox], [type=radio], [type=button], [type=submit], [type=reset])';
-    return [...document.querySelectorAll(candidates)].find(target => visible(target) && !target.matches(':disabled') &&
+    return [...document.querySelectorAll(candidates)].find(target => visible(target) &&
+      (action.type === 'wait_for' || !target.matches(':disabled')) &&
       accessibleNames(target).some(value => normalize(value) === expected));
   }
   // shortcut: synthetic events are ignored by sites that require trusted input, move to chrome.debugger if that happens.

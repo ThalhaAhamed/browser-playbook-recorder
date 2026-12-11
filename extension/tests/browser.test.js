@@ -1294,6 +1294,21 @@ test('clicks a checkbox addressed by its accessible name once', { timeout: 45_00
   assert.deepEqual(await run.tab.$eval('input', field => [field.checked, field.dataset.clicks]), [true, '1']);
 });
 
+test('waits for a disabled checkbox by accessible name and clicks it once enabled', { timeout: 45_000 }, async t => {
+  const run = await setupRunner(t, [
+    { type: 'wait_for', text: 'Alerts', timeout_ms: 1_000 },
+    { type: 'click', text: 'Alerts' }
+  ], () => `
+    <input type="checkbox" disabled aria-label="  ALERTS  " onclick="this.dataset.clicks = Number(this.dataset.clicks || 0) + 1">`);
+  if (!run) return;
+  await run.press('run-start');
+  await run.status('Step 2 of 2: Click Alerts');
+  assert.equal(await run.tab.$eval('input', field => field.checked), false);
+  await run.tab.$eval('input', field => { field.disabled = false; });
+  await run.status('Finished');
+  assert.deepEqual(await run.tab.$eval('input', field => [field.checked, field.dataset.clicks]), [true, '1']);
+});
+
 test('clicks the first visible text match when an earlier one is hidden', { timeout: 45_000 }, async t => {
   const run = await setupRunner(t, [{ type: 'click', text: 'Ready' }], () => `
     <button id="hidden" hidden onclick="this.dataset.clicks = 1">Ready</button>
