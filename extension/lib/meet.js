@@ -18,7 +18,8 @@
         editor.getClientRects().length && getComputedStyle(editor).visibility === 'visible'));
       for (const editor of composers.keys()) if (!current.has(editor)) composers.delete(editor);
       for (const editor of current) if (!composers.has(editor)) composers.set(editor, now);
-      return [...composers.values()].some(since => now - since < 1_000);
+      // History arrives with the opening panel, before newly sent chat messages.
+      return [...composers.values()].some(since => now - since < 300);
     }
 
     function check(node, now, opening) {

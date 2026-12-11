@@ -885,6 +885,17 @@ test('a new senderless Meet row starts the demo while old messages, unknown name
     assert.equal(await clickCount(run), 1);
   });
 
+test('accepts a fresh Meet command 500ms after the chat composer appears', { timeout: 45_000 }, async t => {
+  const run = await setupMeetListener(t);
+  if (!run) return;
+  await openChat(run.meet, ['run other']);
+  await settleMeet(500);
+  await chatRow(run.meet, 'run local-runner');
+  await run.status('Finished');
+  assert.equal(await clickCount(run), 1);
+  assert.equal(await clickCount(run, '#other'), 0);
+});
+
 test('ignores a second Meet command while a walkthrough is running', { timeout: 45_000 }, async t => {
   const run = await setupMeetListener(t, { waitForTarget: true });
   if (!run) return;
