@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createAgentWithPlaybook, miaClient, restoreLastBackup, savePlaybook } from '../lib/save-browser.js';
+import { createAgentWithPlaybook, hasCurrentMyBrowserSetup, hasMyBrowserBlock, miaClient, restoreLastBackup, savePlaybook,
+  setAgentRunMode } from '../lib/save-browser.js';
 
 const existing = { name: 'existing', description: '', steps: [{ type: 'say', text: 'Earlier playbook' }] };
 const added = { name: 'new-playbook', description: '', steps: [{ type: 'say', text: 'New playbook' }] };
@@ -17,7 +18,9 @@ function fakeStorage() {
 }
 
 function setup({ afterPut } = {}) {
-  const config = { AgentConfigID: id, AgentName: 'Repeated name', UpdatedAt: 'initial', Agent: {
+  const config = { AgentConfigID: id, AgentName: 'Repeated name', UpdatedAt: 'initial',
+    Model: { provider: 'fixture', system_prompt: 'Keep this system prompt.', options: { temperature: 0.1 } },
+    Voice: { voice_id: 'fixture' }, Agent: {
     instructions: 'Keep this configuration.',
     logins: [{ name: 'saved-login', kind: 'password' }],
     playbooks: [existing]
@@ -26,6 +29,7 @@ function setup({ afterPut } = {}) {
   const original = structuredClone(config);
   const storage = fakeStorage();
   const puts = [];
+  const payloads = [];
   const fetch = async (url, options) => {
     assert.equal(url, 'https://api.meetstream.ai/api/v1/mia');
     assert.equal(options.headers.Authorization, 'Token test-key');
@@ -33,15 +37,17 @@ function setup({ afterPut } = {}) {
     assert.equal(options.method, 'PUT');
     const data = JSON.parse(options.body);
     assert.equal(data.agent_config_id, id);
+    payloads.push(structuredClone(data));
     puts.push(structuredClone(data.agent));
     config.Agent = data.agent;
+    if (data.model) config.Model = data.model;
     config.UpdatedAt = `version-${puts.length}`;
     afterPut?.(config, puts.length);
     return new Response(null, { status: 200 });
   };
   const api = miaClient('test-key', fetch);
   const args = { id, api, storage, confirm: async () => true };
-  return { config, original, other, puts, storage, args };
+  return { config, original, other, puts, payloads, storage, args };
 }
 
 test('backs up before confirming and preserves existing playbooks and full Agent data', async () => {
@@ -173,4 +179,58 @@ test('does not POST after cancellation or modify any agent when a new agent fail
   assert.deepEqual(calls, ['GET']);
   await assert.rejects(createAgentWithPlaybook(added, args), /could not be verified.*new-agent/);
   assert.deepEqual(calls.filter(item => typeof item === 'string'), ['GET', 'GET', 'POST', 'GET']);
+});
+
+test('sets up both browser modes using whole sections and replaces a stale playbook list', async () => {
+  const { config, original, payloads, storage, args } = setup();
+  assert.equal(hasMyBrowserBlock(config), false);
+  await setAgentRunMode({ ...args, local: true, confirm: ({ config, addScreen }) => {
+    assert.deepEqual(config, original);
+    assert.equal(addScreen, true);
+    assert.deepEqual(storage.values, {});
+    assert.equal(payloads.length, 0);
+    return true;
+  } });
+  assert.deepEqual(Object.values(storage.values), [original]);
+  const expectedPrompt = [
+    original.Model.system_prompt, '',
+    '[browser-playbook-recorder:my-browser]',
+    "Walkthroughs run in the presenter's own browser, not yours. Never share your own screen, never open pages and never run a playbook yourself.",
+    'When someone asks to see a walkthrough, call send_chat_message once with exactly: run <name>',
+    'Use a name from this list, with no other words, quotes or punctuation:',
+    'existing: ',
+    'Then say one short sentence that it is starting. If nothing matches, say so and do not post.',
+    '[/browser-playbook-recorder:my-browser]'
+  ].join('\n');
+  assert.deepEqual(payloads[0], { agent_config_id: id, model: { ...original.Model, system_prompt: expectedPrompt },
+    agent: { ...original.Agent, chat_input: true, tools: ['screen'] } });
+  assert.equal(hasCurrentMyBrowserSetup(config), true);
+  assert.deepEqual(config.Voice, original.Voice);
+
+  config.Agent.playbooks = [added];
+  assert.equal(hasCurrentMyBrowserSetup(config), false);
+  await setAgentRunMode({ ...args, local: true });
+  assert.equal(config.Model.system_prompt, expectedPrompt.replace('existing: ', 'new-playbook: '));
+  assert.deepEqual(config.Agent.tools, ['screen']);
+  assert.equal(hasCurrentMyBrowserSetup(config), true);
+
+  await setAgentRunMode({ ...args, local: false });
+  assert.equal(hasMyBrowserBlock(config), false);
+  assert.deepEqual(config.Model, original.Model);
+  assert.deepEqual(config.Agent, { ...original.Agent, playbooks: [added], chat_input: true, tools: ['screen'] });
+});
+
+test('restores both stored sections when run-mode setup verification fails', async () => {
+  const { config, original, payloads, storage, args } = setup({ afterPut(config, count) {
+    if (count === 1) {
+      delete config.Model.options;
+      config.Agent.playbooks = [];
+    }
+  } });
+  await assert.rejects(setAgentRunMode({ ...args, local: true }), /Model and Agent sections were restored from backup/);
+  assert.equal(payloads.length, 2);
+  assert.deepEqual(payloads[1], { agent_config_id: id, model: original.Model, agent: original.Agent });
+  assert.deepEqual(config.Model, original.Model);
+  assert.deepEqual(config.Agent, original.Agent);
+  assert.deepEqual(Object.values(storage.values), [original]);
 });
