@@ -1,6 +1,6 @@
 # Browser Playbook Recorder for MeetStream MIA
 
-Browser Playbook Recorder is an open-source browser extension that records a walkthrough in your browser once and turns it into a playbook for MIA, the MeetStream AI meeting agent. MIA is built to replay those steps on a shared screen during a Google Meet call. [MeetStream screen tools](https://docs.meetstream.ai/guides/features/mia-screen-sharing-and-custom-agents)
+Browser Playbook Recorder is an open-source browser extension that records a walkthrough in your browser once and turns it into a playbook for MIA, the MeetStream AI meeting agent. MIA replays those steps on a shared screen during a Google Meet call. [MeetStream screen tools](https://docs.meetstream.ai/guides/features/mia-screen-sharing-and-custom-agents)
 
 [![CI](https://github.com/ThalhaAhamed/browser-playbook-recorder/actions/workflows/ci.yml/badge.svg)](https://github.com/ThalhaAhamed/browser-playbook-recorder/actions/workflows/ci.yml) ![Node.js 20+](https://img.shields.io/badge/Node.js-20%2B-339933?logo=node.js&logoColor=white) [![MIT license](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE) [![MeetStream](https://img.shields.io/badge/MeetStream-API-5755d9)](https://meetstream.ai)
 
@@ -64,6 +64,14 @@ The extension records clicks, field changes, navigation, scrolling, and supporte
 - Saving as a new agent creates a configuration. [MeetStream POST documentation](https://docs.meetstream.ai/guides/mia/mia-api-guide#post-apiv1mia)
 - Appending to an agent or restoring a backup updates its configuration. [MeetStream PUT documentation](https://docs.meetstream.ai/guides/mia/mia-api-guide#put-apiv1mia)
 
+### Run a saved playbook
+
+Open the browser tab where you want to run the playbook. In the side panel, open **Run a playbook**, choose an agent and one of its saved playbooks, leave **Where to run** set to **My browser**, and select **Run**. The extension uses your current tab and its existing sign-in session. If it pauses at a sign-in page, sign in on the page and select **Continue**.
+
+Local replay works on HTTP and HTTPS pages. Desktop apps are outside its scope. Some sites ignore synthetic input, which can prevent a step from working. To present a local run in a meeting, share the tab yourself.
+
+Choose **MIA's browser (in a meeting)** to see the meeting instruction. The user confirmed this mode in Google Meet with a public Grafana walkthrough.
+
 ### CLI
 
 1. Open the starting page in Chrome. Open DevTools and select **More tools → Recorder**.
@@ -117,7 +125,7 @@ Run `node extension/build.mjs`, then `npm test`. It runs the offline tests, incl
 ## Not tested yet
 
 - Password prefill on the live MeetStream Logins tab.
-- Live replay of a playbook in a meeting.
+- Running in my browser during a live meeting.
 - Microsoft Teams and Zoom.
 
 ## Frequently asked questions
@@ -128,7 +136,7 @@ The recorder replaces a recognized sign-in with a named login step. The extensio
 
 ### Which meeting platforms support replay?
 
-The recorder targets Google Meet, where MeetStream documents MIA's screen tools. See **Not tested yet** above for the status of live replay. [MeetStream screen tools](https://docs.meetstream.ai/guides/features/mia-screen-sharing-and-custom-agents)
+MeetStream documents MIA's screen tools for Google Meet. With **My browser**, share the replay tab yourself. [MeetStream screen tools](https://docs.meetstream.ai/guides/features/mia-screen-sharing-and-custom-agents)
 
 ### Which AI model do I need?
 

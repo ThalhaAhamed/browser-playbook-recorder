@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Run a saved playbook in the active browser tab, with progress, Stop, and a prompt for manual sign-in.
 - Browser Playbook Recorder records a walkthrough, converts it to a MIA playbook, and saves it as a new agent or appends it to an existing one, with backup and restore.
 - Login steps with save-once passwords and a dashboard prefill helper.
 - CLI converter: `convert`, `check`, `save` and `restore` for Chrome DevTools Recorder exports.

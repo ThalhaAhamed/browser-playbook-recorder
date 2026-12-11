@@ -1,5 +1,7 @@
 import { makeStep } from './lib/recorder.js';
 import { clearCredential, credentialKey, keepCredential, loginNamePattern, logInsUrl, takeCredential } from './lib/logins.js';
+import { validatePlaybook, webUrl } from './core/playbook.js';
+import { cancelledOrFailed, replay } from './lib/runner.js';
 
 const panel = chrome.runtime.getURL('panel.html');
 const storage = chrome.storage.session;
@@ -15,6 +17,61 @@ function enqueue(action) {
 
 const getRecording = async () => (await storage.get('recording')).recording;
 const store = recording => storage.set({ recording });
+const runnerState = async () => (await storage.get('runner')).runner;
+const publishRun = runner => storage.set({ runner });
+let activeRun;
+
+// An interrupted worker cannot know whether its last action was delivered.
+enqueue(async () => {
+  const state = await runnerState();
+  if (state?.status === 'running') {
+    await publishRun(cancelledOrFailed(null, state.message, 'The browser interrupted replay.', state.say));
+  }
+}).catch(() => {});
+
+async function beginRun(run) {
+  const task = { tabId: run.tabId, controller: new AbortController(), progress: run.progress };
+  await publishRun({ status: 'running', message: run.progress ?? 'Starting…', say: run.say });
+  activeRun = task;
+  const { signal } = task.controller;
+  void replay(run, signal, state => {
+    task.progress = state.message;
+    return publishRun(state);
+  }).then(result => enqueue(async () => {
+    try {
+      await publishRun(signal.aborted ? cancelledOrFailed(signal, task.progress, '', run.say) : result);
+    } finally {
+      activeRun = undefined;
+    }
+  })).catch(() => {});
+}
+
+async function startRun(playbook) {
+  if ((await getRecording())?.active) throw new Error('Stop the current recording first.');
+  if (activeRun || (await runnerState())?.status === 'paused') throw new Error('Stop the current run first.');
+  validatePlaybook(playbook);
+  const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+  if (!webUrl(tab?.url)) throw new Error('Open an HTTP or HTTPS page to run a playbook.');
+  await beginRun({ tabId: tab.id, playbook, index: 0, say: [] });
+}
+
+async function continueRun() {
+  const state = await runnerState();
+  if (activeRun || state?.status !== 'paused') throw new Error('No sign-in step is waiting.');
+  await beginRun({ ...state.resume, say: state.say });
+}
+
+async function stopRun(reason, tabId) {
+  if (activeRun) {
+    if (tabId === undefined || activeRun.tabId === tabId) activeRun.controller.abort(reason);
+    return;
+  }
+  const state = await runnerState();
+  if (state?.status !== 'paused' || (tabId !== undefined && state.resume.tabId !== tabId)) return;
+  const controller = new AbortController();
+  controller.abort(reason);
+  await publishRun(cancelledOrFailed(controller.signal, state.resume.progress, '', state.say));
+}
 
 async function activate(recording, documentId) {
   const target = { tabId: recording.tabId, ...(documentId ? { documentIds: [documentId] } : {}) };
@@ -74,6 +131,7 @@ async function openLogins({ name, agentId }) {
 
 async function start() {
   if ((await getRecording())?.active) throw new Error('Stop the current recording first.');
+  if (activeRun || (await runnerState())?.status === 'paused') throw new Error('Stop the current run first.');
   await forgetCredential();
   const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
   const initial = makeStep({ type: 'navigate', url: tab?.url });
@@ -103,6 +161,14 @@ async function stop(recording, notice) {
 chrome.runtime.onMessage.addListener((message, sender, reply) => {
   const fromPanel = sender.url === panel;
   const fromTab = sender.tab && sender.frameId === 0;
+  if (fromPanel && ['runner.start', 'runner.stop', 'runner.continue'].includes(message.kind)) {
+    enqueue(() => {
+      if (message.kind === 'runner.start') return startRun(message.playbook);
+      if (message.kind === 'runner.continue') return continueRun();
+      return stopRun('Stopped');
+    }).then(() => reply({ ok: true }), error => reply({ error: error.message }));
+    return true;
+  }
   if (fromTab && sender.url?.startsWith(dashboard) && ['login.target', 'login.prefill', 'login.prefilled'].includes(message.kind)) {
     enqueue(async () => {
       const target = (await storage.get(prefillTarget))[prefillTarget];
@@ -224,6 +290,7 @@ chrome.tabs.onUpdated.addListener((tabId, change, tab) => {
 });
 chrome.tabs.onRemoved.addListener(tabId => {
   enqueue(async () => {
+    await stopRun('The replay tab closed.', tabId);
     const recording = await getRecording();
     if (recording?.active && recording.tabId === tabId) await stop(recording, 'Recording tab closed.');
   }).catch(() => {});

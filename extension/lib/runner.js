@@ -1,0 +1,213 @@
+import { webUrl } from '../core/playbook.js';
+
+const timeout = 5_000;
+const loginPrompt = 'Sign in on the page, then choose Continue';
+
+function stepLabel(step) {
+  switch (step.type) {
+    case 'open': return 'Open ' + step.url;
+    case 'click': return 'Click ' + (step.text ?? step.selector);
+    case 'type': return 'Type in ' + (step.target ?? step.selector);
+    case 'scroll': return 'Scroll ' + step.direction;
+    case 'key': return 'Press ' + step.keys;
+    case 'wait_for': return 'Wait for ' + (step.text ?? step.selector);
+    case 'say': return 'Say';
+    case 'login': return 'Log in to ' + step.name;
+  }
+}
+
+export async function replay(run, signal, publish) {
+  const { tabId, playbook, say } = run;
+  const total = playbook.steps.length;
+  let progress = run.progress;
+  try {
+    for (let index = run.index; index < total; index++) {
+      signal.throwIfAborted();
+      const step = playbook.steps[index];
+      progress = 'Step ' + (index + 1) + ' of ' + total + ': ' + stepLabel(step);
+      await publish({ status: 'running', message: progress, say });
+      signal.throwIfAborted();
+      if (step.type === 'say') {
+        say.push(step.text);
+      } else if (await replayStep(tabId, step, signal) === 'pause') {
+        signal.throwIfAborted();
+        return { status: 'paused', message: loginPrompt, say, resume: { tabId, playbook, index: index + 1, progress } };
+      }
+    }
+    return { status: 'finished', message: 'Finished', say };
+  } catch (error) {
+    return cancelledOrFailed(signal, progress, error.message, say);
+  }
+}
+
+export function cancelledOrFailed(signal, progress, reason, say) {
+  if (signal?.reason === 'Stopped') return { status: 'stopped', message: 'Stopped', say };
+  return { status: 'failed', message: [progress, signal?.reason || reason].filter(Boolean).join(' — '), say };
+}
+
+async function poll(deadline, signal, attempt) {
+  do {
+    signal.throwIfAborted();
+    const result = await attempt();
+    if (result !== 'pending') return result;
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) break;
+    await new Promise(resolve => setTimeout(resolve, Math.min(50, remaining)));
+  } while (Date.now() < deadline);
+  signal.throwIfAborted();
+  throw new Error('The page or target did not become ready before the timeout.');
+}
+
+async function replayStep(tabId, step, signal) {
+  const deadline = Date.now() + (step.type === 'wait_for' ? step.timeout_ms ?? timeout : timeout);
+  const frameOptions = { tabId, frameId: 0 };
+  let before;
+  if (step.type === 'open') {
+    before = await chrome.webNavigation.getFrame(frameOptions);
+    signal.throwIfAborted();
+    await chrome.tabs.update(tabId, { url: step.url });
+  }
+  return poll(deadline, signal, async () => {
+    const tab = await chrome.tabs.get(tabId).catch(() => {
+      throw new Error('The replay tab closed.');
+    });
+    if (tab.pendingUrl) return 'pending';
+    if (!webUrl(tab.url)) throw new Error('The tab is no longer on an HTTP or HTTPS page.');
+    const frame = await chrome.webNavigation.getFrame(frameOptions);
+    if (!frame || (before?.documentId === frame.documentId && before?.url === frame.url)) return 'pending';
+    if (frame.errorOccurred) throw new Error('The page could not be opened.');
+    signal.throwIfAborted();
+    const [injection] = await chrome.scripting.executeScript({
+      target: { tabId, documentIds: [frame.documentId] }, func: actOnPage, args: [step], injectImmediately: true
+    }).catch(async error => {
+      const current = await chrome.webNavigation.getFrame(frameOptions);
+      // If the browser never injected into this document, it is safe to try the next one.
+      if (current?.documentId !== frame.documentId && /No (?:document|frame) with id/i.test(error.message)) {
+        return [{ result: 'pending' }];
+      }
+      throw new Error('The page could not complete the action.');
+    });
+    if (injection?.result === 'http-error') throw new Error('The page returned an HTTP error.');
+    if (!injection?.result) throw new Error('The page could not complete the action.');
+    return injection.result;
+  });
+}
+
+// Runs in the main frame's isolated world. Return pending only before delivering an action.
+function actOnPage(step) {
+  if (document.readyState === 'loading') return 'pending';
+  function visible(node) {
+    const { width, height } = node.getBoundingClientRect();
+    return node.isConnected && width > 0 && height > 0 &&
+      !['hidden', 'collapse'].includes(getComputedStyle(node).visibility);
+  }
+  const suitable = node => !node.matches('script, style, head, input[type=password]');
+  const textOf = node => {
+    if (node.nodeType === Node.TEXT_NODE) return node.textContent;
+    if (node instanceof Element && !suitable(node)) return '';
+    if (node.matches?.('textarea, select, input:not([type=checkbox], [type=image], [type=radio])')) return node.value;
+    return Array.from(node.childNodes, textOf).join('') + (node.shadowRoot ? textOf(node.shadowRoot) : '');
+  };
+  function* byText(scope, text) {
+    let hasMatch = false;
+    for (const child of (scope.shadowRoot ?? scope).children) {
+      if (!suitable(child)) continue;
+      for (const match of byText(child, text)) {
+        hasMatch = true;
+        yield match;
+      }
+    }
+    if (!hasMatch && scope instanceof Element && textOf(scope).includes(text)) yield scope;
+  }
+  const normalize = value => value?.trim().replace(/\s+/g, ' ').toLowerCase();
+  function namedField(label) {
+    const expected = normalize(label);
+    return [...document.querySelectorAll('input, textarea, [contenteditable="true"]')].find(field => {
+      if (!visible(field) || field.disabled) return false;
+      const named = field.getAttribute('aria-labelledby')?.split(/\s+/)
+        .map(id => document.getElementById(id)?.textContent ?? '').join(' ');
+      return [field.getAttribute('aria-label'), named, field.getAttribute('placeholder'),
+        ...Array.from(field.labels ?? [], item => item.textContent)].some(value => normalize(value) === expected);
+    });
+  }
+  // shortcut: synthetic events are ignored by sites that require trusted input, move to chrome.debugger if that happens.
+  function pressKeys(keys, target = document.activeElement ?? document.body) {
+    const parts = keys.split('+');
+    const aliases = { Ctrl: 'Control', Cmd: 'Meta', Plus: '+', Space: ' ' };
+    const key = aliases[parts.at(-1)] ?? parts.at(-1);
+    const held = new Set(parts.slice(0, -1).map(part => aliases[part] ?? part));
+    const event = (type, pressed) => target.dispatchEvent(new KeyboardEvent(type, {
+      key: pressed, bubbles: true, cancelable: true, composed: true,
+      ctrlKey: held.has('Control'), metaKey: held.has('Meta'), shiftKey: held.has('Shift'), altKey: held.has('Alt')
+    }));
+    for (const modifier of held) event('keydown', modifier);
+    if (event('keydown', key) && !held.size && (key === 'Enter' || key === ' ')) {
+      const isEnter = key === 'Enter';
+      if (target.matches('button, input:is([type=button], [type=submit], [type=reset])') ||
+          (isEnter && target.matches('a[href]'))) target.click();
+      else if (isEnter && target.matches('input') && target.form) {
+        const submitter = [...target.form.elements].find(item => item.type === 'submit');
+        if (submitter) submitter.click();
+        else target.form.requestSubmit();
+      }
+    }
+    event('keyup', key);
+    for (const modifier of [...held].reverse()) {
+      held.delete(modifier);
+      event('keyup', modifier);
+    }
+  }
+
+  switch (step.type) {
+    case 'open': {
+      const status = performance.getEntriesByType('navigation')[0]?.responseStatus;
+      if (status && (status < 200 || status >= 300)) return 'http-error';
+      break;
+    }
+    case 'click':
+    case 'wait_for': {
+      const target = step.selector ? document.querySelector(step.selector) : byText(document, step.text).next().value;
+      if (!target || !visible(target)) return 'pending';
+      if (step.type === 'wait_for') break;
+      if (target.matches(':disabled')) return 'pending';
+      target.scrollIntoView({ block: 'center', inline: 'center' });
+      target.focus?.({ preventScroll: true });
+      if (!visible(target) || target.matches(':disabled')) return 'pending';
+      if (typeof target.click === 'function') target.click();
+      else target.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, composed: true }));
+      break;
+    }
+    case 'type': {
+      const field = step.target ? namedField(step.target) : document.querySelector(step.selector);
+      if (!field || !visible(field) || field.matches(':disabled, [readonly]')) return 'pending';
+      if (field.matches('input[type=password]')) throw new Error('Sign in manually.');
+      field.focus();
+      if (!field.isConnected) return 'pending';
+      if (field.isContentEditable) field.textContent = step.text;
+      else {
+        const prototype = field instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype
+          : field instanceof HTMLSelectElement ? HTMLSelectElement.prototype : HTMLInputElement.prototype;
+        Object.getOwnPropertyDescriptor(prototype, 'value').set.call(field, step.text);
+      }
+      field.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+      field.dispatchEvent(new Event('change', { bubbles: true }));
+      if (step.submit) pressKeys('Enter');
+      break;
+    }
+    case 'scroll': {
+      const { direction, amount = 'page' } = step;
+      if (direction === 'top' || direction === 'bottom') {
+        window.scrollTo(0, direction === 'top' ? 0 : document.documentElement.scrollHeight);
+      } else {
+        const pixels = { line: 40, half: innerHeight / 2, page: innerHeight };
+        window.scrollBy(0, direction === 'down' ? pixels[amount] : -pixels[amount]);
+      }
+      break;
+    }
+    case 'key': pressKeys(step.keys); break;
+    case 'login':
+      if ([...document.querySelectorAll('input[type=password]')].some(visible)) return 'pause';
+      break;
+  }
+  return 'done';
+}

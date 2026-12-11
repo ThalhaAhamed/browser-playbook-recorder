@@ -24,6 +24,15 @@ The panel warns when the selected template or existing agent reports a model out
 - **Save as NEW agent** creates a configuration and verifies the playbook on the returned ID. [MeetStream `POST /api/v1/mia`](https://docs.meetstream.ai/guides/mia/mia-api-guide#post-apiv1mia)
 - **Add to existing agent** and **Restore last backup** write the full `Agent` section by config ID. [MeetStream `PUT /api/v1/mia`](https://docs.meetstream.ai/guides/mia/mia-api-guide#put-apiv1mia)
 
+### Run a saved playbook in your browser
+
+1. Open the HTTP or HTTPS tab where you want to run the playbook.
+2. In **Run a playbook**, choose an agent and one of its saved playbooks.
+3. Leave **Where to run** set to **My browser** and select **Run**. The extension keeps using that tab across page loads and shows progress and Say steps in the side panel.
+4. If a login step finds a visible password field, sign in yourself and choose **Continue**. Choose **Stop** to end the run.
+
+Local replay covers browser pages. Some sites ignore synthetic input, and desktop apps are outside its scope. If you're presenting the replay in a meeting, share the tab yourself. For a run in the agent's browser, choose **MIA's browser (in a meeting)** and follow the instruction shown.
+
 ### How passwords work
 
 Save each site's password **once** in the MeetStream dashboard. Saved passwords are account-wide and matched by login name, so every agent with a login of that name reuses it. The public API accepts only login metadata, never usernames or passwords.
@@ -40,7 +49,7 @@ Run `node extension/build.mjs`, then run `node --test` from the repository root.
 
 ## Limits
 
-- MIA replays playbooks inside meetings only. Recording takes place in your own browser.
+- The browser extension records and runs playbooks in your own browser. MIA can also replay playbooks in a Google Meet call. [MeetStream screen tools](https://docs.meetstream.ai/guides/features/mia-screen-sharing-and-custom-agents)
 - MIA's cloud browser may not reach internal sites. The converter report marks private URLs it recognizes.
 - The recorder tracks one tab and its main frame. It records clicks, field changes, navigation, scrolling, and supported keys. Hover and drag are outside its scope.
 - The recorder uses CSS selectors for ambiguous clicks, adds waits for late-arriving click targets, and keeps click-driven History API navigation in the click step.

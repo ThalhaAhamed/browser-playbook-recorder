@@ -542,3 +542,179 @@ test('replays typing in a late placeholder-only field and a standalone focus cli
     { type: 'click', selector: '#filter' }
   ]);
 });
+
+async function setupRunner(t, playbook, respond) {
+  const extension = await launchExtension(t);
+  if (!extension) return;
+  const { browser, extensionId } = extension;
+  const server = createServer((request, response) => {
+    response.setHeader('Content-Type', 'text/html; charset=utf-8');
+    response.end(respond(request.url));
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => {
+    server.close();
+    server.closeAllConnections();
+  });
+  const base = 'http://127.0.0.1:' + server.address().port;
+  const saved = {
+    name: 'local-runner', description: 'Offline runner test',
+    steps: playbook.map(step => step.type === 'open' ? { ...step, url: new URL(step.url, base).href } : step)
+  };
+  const panel = await browser.newPage();
+  await panel.evaluateOnNewDocument(playbook => {
+    globalThis.fetch = async (url, options) => {
+      if (url !== 'https://api.meetstream.ai/api/v1/mia' || options?.method !== 'GET') {
+        throw new Error('Unexpected request in the local runner test.');
+      }
+      return Response.json({ agent_configs: [{ AgentConfigID: 'fixture-agent', AgentName: 'Fixture',
+        Agent: { playbooks: [playbook] } }] });
+    };
+  }, saved);
+  await panel.goto(`chrome-extension://${extensionId}/panel.html`);
+  await panel.evaluate(() => chrome.storage.local.set({ apiKey: 'fixture-key' }));
+  await panel.waitForSelector('#run-agent option[value="fixture-agent"]');
+  await panel.select('#run-agent', 'fixture-agent');
+  await panel.select('#run-playbook', '0');
+  const tab = await browser.newPage();
+  await tab.goto(base);
+  await tab.bringToFront();
+  const press = id => panel.evaluate(id => document.getElementById(id).click(), id);
+  const status = async text => {
+    try {
+      await panel.waitForFunction(text => document.querySelector('#run-status').textContent.includes(text), storedStep, text);
+    } catch {
+      const actual = await panel.$eval('#run-status', node => node.textContent);
+      assert.ok(actual.includes(text), `Expected "${text}", got "${actual}".`);
+    }
+  };
+  const message = kind => panel.evaluate((kind, playbook) => chrome.runtime.sendMessage({ kind, playbook }), kind, saved);
+  return { browser, panel, tab, base, press, status, message };
+}
+
+test('runs a saved playbook across two page loads in the originally active tab', { timeout: 45_000 }, async t => {
+  const run = await setupRunner(t, [
+    { type: 'open', url: '/form' },
+    { type: 'type', target: 'Search terms', text: 'reports', submit: true },
+    { type: 'wait_for', selector: 'output' },
+    { type: 'click', text: 'Reports' },
+    { type: 'key', keys: 'Control+Enter' },
+    { type: 'scroll', direction: 'bottom' },
+    { type: 'say', text: 'The report is ready' }
+  ], url => {
+    if (url === '/form') return '<form action="/result"><label>Search terms<input name="term"></label><button>Submit</button></form>';
+    if (url === '/result?term=reports') return `
+      <output>Found reports</output><button id="report">Reports</button><div style="height:2500px"></div>
+      <script>
+        report.addEventListener('focus', () => {
+          const next = report.cloneNode(true);
+          next.addEventListener('click', () => document.body.dataset.clicks = Number(document.body.dataset.clicks || 0) + 1);
+          report.replaceWith(next);
+        }, { once: true });
+        document.addEventListener('keydown', event => {
+          if (event.ctrlKey && event.key === 'Enter') document.body.dataset.shortcut = 'yes';
+        });
+      </script>`;
+    return '<p>Starting page</p>';
+  });
+  if (!run) return;
+  const { browser, panel, tab, base, press, status } = run;
+  await panel.select('#run-location', 'meeting');
+  assert.equal(await panel.$eval('#run-meeting', node => node.textContent), 'In the meeting, ask Mia to show it.');
+  assert.equal(await panel.$eval('#run-actions', node => node.hidden), true);
+  await panel.select('#run-location', 'local');
+  const unrelated = await browser.newPage();
+  await unrelated.goto(base + '/other');
+  await tab.bringToFront();
+  await press('run-start');
+  await status('Finished');
+  assert.equal(tab.url(), base + '/result?term=reports');
+  assert.equal(unrelated.url(), base + '/other');
+  assert.deepEqual(await tab.evaluate(() => [document.body.dataset.clicks, document.body.dataset.shortcut, scrollY > 0]),
+    ['1', 'yes', true]);
+  assert.equal(await panel.$eval('#run-say', node => node.textContent), 'The report is ready');
+  assert.equal(await tab.evaluate(() => document.body.textContent.includes('The report is ready')), false);
+});
+
+test('pauses on a sign-in page and continues after the user signs in', { timeout: 45_000 }, async t => {
+  const run = await setupRunner(t, [
+    { type: 'login', name: 'fixture-login' },
+    { type: 'click', selector: '#continue-here' }
+  ], url => url.split('?')[0] === '/signed-in'
+    ? '<button id="continue-here" onclick="this.textContent = \'Clicked\'">Continue here</button>'
+    : '<form action="/signed-in"><input type="password" required><button>Sign in</button></form>');
+  if (!run) return;
+  const { panel, tab, press, status } = run;
+  await press('run-start');
+  await status('Sign in on the page, then choose Continue');
+  assert.equal(await tab.$eval('input[type=password]', input => input.value), '');
+  assert.equal(await panel.$eval('#run-continue', node => node.hidden), false);
+  await tab.type('input[type=password]', 'fixture-only');
+  await Promise.all([tab.waitForNavigation(), tab.click('button')]);
+  await press('run-continue');
+  await status('Finished');
+  assert.equal(await tab.$eval('#continue-here', node => node.textContent), 'Clicked');
+});
+
+test('continues past a login step when no password field is visible', { timeout: 45_000 }, async t => {
+  const run = await setupRunner(t, [
+    { type: 'login', name: 'fixture-login' },
+    { type: 'click', selector: '#ready' }
+  ], () => '<input type="password" hidden><button id="ready" onclick="this.textContent = \'Clicked\'">Ready</button>');
+  if (!run) return;
+  await run.press('run-start');
+  await run.status('Finished');
+  assert.equal(await run.tab.$eval('#ready', node => node.textContent), 'Clicked');
+});
+
+test('stops a waiting playbook without delivering its next click', { timeout: 45_000 }, async t => {
+  const run = await setupRunner(t, [
+    { type: 'wait_for', selector: '#missing' },
+    { type: 'click', selector: '#ready' }
+  ], () => '<button id="ready" onclick="this.textContent = \'Clicked\'">Ready</button>');
+  if (!run) return;
+  await run.press('run-start');
+  await run.status('Step 1 of 2: Wait for #missing');
+  assert.deepEqual(await run.message('runner.start'), { error: 'Stop the current run first.' });
+  assert.deepEqual(await run.message('recorder.start'), { error: 'Stop the current run first.' });
+  await run.press('run-stop');
+  await run.status('Stopped');
+  await run.tab.evaluate(() => {
+    const element = document.createElement('div');
+    element.id = 'missing';
+    element.textContent = 'Visible after stop';
+    document.body.append(element);
+  });
+  assert.equal(await run.tab.$eval('#ready', node => node.textContent), 'Ready');
+});
+
+test('names the failed runner step and does not run following steps', { timeout: 45_000 }, async t => {
+  const run = await setupRunner(t, [
+    { type: 'wait_for', selector: '#missing', timeout_ms: 200 },
+    { type: 'say', text: 'Must not run' }
+  ], () => '<p>Fixture is ready.</p>');
+  if (!run) return;
+  await run.press('run-start');
+  await run.status('Step 1 of 2: Wait for #missing — The page or target did not become ready before the timeout.');
+  assert.equal(await run.panel.$eval('#run-say', node => node.textContent), '');
+});
+
+test('reports which step stopped when the replay tab closes', { timeout: 45_000 }, async t => {
+  const run = await setupRunner(t, [{ type: 'wait_for', selector: '#missing' }], () => '<p>Fixture is ready.</p>');
+  if (!run) return;
+  await run.press('run-start');
+  await run.status('Step 1 of 1: Wait for #missing');
+  await run.tab.close();
+  await run.status('Step 1 of 1: Wait for #missing — The replay tab closed.');
+});
+
+test('refuses to run while the recorder is active', { timeout: 45_000 }, async t => {
+  const run = await setupRunner(t, [{ type: 'click', selector: '#ready' }],
+    () => '<button id="ready" onclick="this.textContent = \'Clicked\'">Ready</button>');
+  if (!run) return;
+  assert.deepEqual(await run.message('recorder.start'), { ok: true });
+  assert.deepEqual(await run.message('runner.start'), { error: 'Stop the current recording first.' });
+  assert.equal(await run.tab.$eval('#ready', node => node.textContent), 'Ready');
+  assert.deepEqual(await run.message('recorder.stop'), { ok: true });
+});

@@ -9,6 +9,9 @@ const byId = id => document.getElementById(id);
 const storage = chrome.storage.local;
 const selectAgent = byId('agent');
 const selectLogin = byId('login');
+const runAgent = byId('run-agent');
+const runPlaybook = byId('run-playbook');
+const runLocation = byId('run-location');
 const stepList = byId('steps');
 const form = byId('playbook');
 const saveStatus = byId('save-status');
@@ -29,6 +32,10 @@ let steps = [];
 let acting = false;
 let recordingAction = false;
 let conversionError = false;
+let runner;
+let runnerAction = false;
+let runnerError = '';
+let savedPlaybooks = [];
 
 const node = (tag, text) => {
   const element = document.createElement(tag);
@@ -41,13 +48,43 @@ const agentLabel = config => `${config.AgentName || 'Unnamed agent'} (${shortId(
 const createsAgent = () => destination.value === 'new';
 
 function updateControls() {
-  byId('record').disabled = acting || recordingAction || Boolean(recording?.active);
+  const running = runner?.status === 'running' || runner?.status === 'paused';
+  byId('record').disabled = acting || recordingAction || runnerAction || running || Boolean(recording?.active);
   byId('stop').disabled = recordingAction || !recording?.active;
   byId('discard').disabled = acting || recordingAction || !recording;
   byId('save').disabled = acting || recordingAction || Boolean(recording?.active) || conversionError || !steps.length || !selectAgent.value;
   byId('restore').disabled = acting || createsAgent() || !selectAgent.value;
   destination.disabled = acting;
   byId('add-say').disabled = acting || recordingAction || Boolean(recording?.active) || conversionError;
+  runAgent.disabled = running || runnerAction;
+  runPlaybook.disabled = running || runnerAction || !savedPlaybooks.length;
+  runLocation.disabled = running || runnerAction;
+  byId('run-start').disabled = running || runnerAction || recordingAction || Boolean(recording?.active) || !runPlaybook.value;
+  byId('run-stop').disabled = !running || runnerAction;
+  byId('run-continue').hidden = runner?.status !== 'paused';
+  byId('run-continue').disabled = runnerAction;
+  const local = runLocation.value === 'local';
+  byId('run-actions').hidden = !local;
+  byId('run-meeting').hidden = local;
+  byId('run-status').hidden = !local;
+  byId('run-say').hidden = !local || !runner?.say?.length;
+}
+
+function renderRunner(value) {
+  runner = value;
+  byId('run-status').textContent = runnerError || runner?.message || '';
+  byId('run-say').replaceChildren(...(runner?.say ?? []).map(text => node('li', text)));
+  updateControls();
+}
+
+function renderSavedPlaybooks() {
+  const previous = runPlaybook.selectedOptions[0]?.textContent;
+  const list = agents.find(config => config.AgentConfigID === runAgent.value)?.Agent?.playbooks;
+  savedPlaybooks = Array.isArray(list) ? list.filter(item => typeof item?.name === 'string' && item.name) : [];
+  runPlaybook.replaceChildren(option('Choose a playbook', ''), ...savedPlaybooks.map((item, index) => option(item.name, String(index))));
+  const selected = savedPlaybooks.findIndex(item => item.name === previous);
+  if (selected >= 0) runPlaybook.value = String(selected);
+  updateControls();
 }
 
 function renderDestination() {
@@ -265,6 +302,10 @@ async function refreshAgents() {
     agents = (await (await client()).list()).filter(config => typeof config?.AgentConfigID === 'string' && config.AgentConfigID);
     selectAgent.replaceChildren(option('Choose an agent', ''), ...agents.map(config => option(agentLabel(config), config.AgentConfigID)));
     if (agents.some(config => config.AgentConfigID === selected)) selectAgent.value = selected;
+    const replayAgent = runAgent.value;
+    runAgent.replaceChildren(option('Choose an agent', ''), ...agents.map(config => option(agentLabel(config), config.AgentConfigID)));
+    if (agents.some(config => config.AgentConfigID === replayAgent)) runAgent.value = replayAgent;
+    renderSavedPlaybooks();
     renderLogins();
     renderDestination();
     status.textContent = agents.length ? '' : 'No agents found for this key.';
@@ -370,11 +411,38 @@ async function toggleRecording(action) {
   }
 }
 
+async function controlRunner(action) {
+  runnerAction = true;
+  runnerError = '';
+  renderRunner(runner);
+  try {
+    const result = await chrome.runtime.sendMessage({
+      kind: `runner.${action}`,
+      ...(action === 'start' ? { playbook: savedPlaybooks[runPlaybook.value] } : {})
+    });
+    if (!result?.ok) throw new Error(result?.error || 'Runner did not respond.');
+  } catch (error) {
+    runnerError = error.message;
+  } finally {
+    runnerAction = false;
+    renderRunner(runner);
+  }
+}
+
 byId('options').addEventListener('click', () => chrome.runtime.openOptionsPage());
 byId('refresh').addEventListener('click', refreshAgents);
 byId('record').addEventListener('click', () => toggleRecording('start'));
 byId('stop').addEventListener('click', () => toggleRecording('stop'));
 byId('discard').addEventListener('click', () => toggleRecording('discard'));
+runAgent.addEventListener('change', () => {
+  runPlaybook.value = '';
+  renderSavedPlaybooks();
+});
+runPlaybook.addEventListener('change', updateControls);
+runLocation.addEventListener('change', updateControls);
+byId('run-start').addEventListener('click', () => controlRunner('start'));
+byId('run-stop').addEventListener('click', () => controlRunner('stop'));
+byId('run-continue').addEventListener('click', () => controlRunner('continue'));
 destination.addEventListener('change', renderDestination);
 playbookName.addEventListener('input', () => { newAgentName.placeholder = playbookName.value; });
 selectAgent.addEventListener('change', renderLogins);
@@ -405,10 +473,15 @@ form.addEventListener('submit', event => { event.preventDefault(); void runMutat
 byId('restore').addEventListener('click', () => { if (!createsAgent()) void runMutation('restore'); });
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area === 'session' && changes.recording) renderRecording(changes.recording.newValue);
+  if (area === 'session' && changes.runner) {
+    runnerError = '';
+    renderRunner(changes.runner.newValue);
+  }
   if (area === 'local' && changes[keySetting]) void refreshAgents();
 });
 
-const initial = await chrome.storage.session.get('recording');
+const initial = await chrome.storage.session.get(['recording', 'runner']);
 renderRecording(initial.recording);
+renderRunner(initial.runner);
 renderDestination();
 void refreshAgents();
