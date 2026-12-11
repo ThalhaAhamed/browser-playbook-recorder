@@ -1202,6 +1202,34 @@ test('stops a paused walkthrough after address-bar navigation in the replay tab'
   assert.deepEqual(await run.message('runner.continue'), { error: 'No sign-in step is waiting.' });
 });
 
+test('same-document Back stops a running walkthrough', { timeout: 45_000 }, async t => {
+  const run = await setupRunner(t, [{ type: 'wait_for', selector: '#missing' }], () => '<p>Fixture is ready.</p>');
+  if (!run) return;
+  const timeOrigin = await run.tab.evaluate(() => {
+    history.pushState({}, '', '?step=next');
+    return performance.timeOrigin;
+  });
+  await run.press('run-start');
+  await run.status('Step 1 of 1: Wait for #missing');
+  await run.tab.goBack({ timeout: 5_000 });
+  assert.equal(await run.tab.evaluate(() => performance.timeOrigin), timeOrigin);
+  await run.status('Stopped: the tab was navigated away during the walkthrough.');
+});
+
+test('allows a replay click to navigate with pushState and continue', { timeout: 45_000 }, async t => {
+  const run = await setupRunner(t, [
+    { type: 'click', selector: '#next' },
+    { type: 'click', selector: '#ready' }
+  ], () => `
+    <button id="next" onclick="history.pushState({}, '', '?step=next'); document.querySelector('#ready').hidden = false">Next</button>
+    <button hidden id="ready" onclick="this.dataset.clicks = Number(this.dataset.clicks || 0) + 1">Ready</button>`);
+  if (!run) return;
+  await run.press('run-start');
+  await run.status('Finished');
+  assert.equal(new URL(run.tab.url()).search, '?step=next');
+  assert.equal(await clickCount(run), 1);
+});
+
 test('waits for a late sign-in form and continues after the user signs in', { timeout: 45_000 }, async t => {
   const run = await setupRunner(t, [
     { type: 'open', url: '/sign-in' },

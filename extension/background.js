@@ -392,8 +392,8 @@ storage.get(credentialKey).then(value => {
 function navigation(details, reinject) {
   if (details.frameId !== 0) return;
   const qualifiers = details.transitionQualifiers ?? [];
-  const userNavigation = reinject && (qualifiers.includes('from_address_bar') || qualifiers.includes('forward_back') ||
-    ['typed', 'auto_bookmark', 'generated', 'reload'].includes(details.transitionType));
+  const userNavigation = qualifiers.includes('from_address_bar') || qualifiers.includes('forward_back') ||
+    ['typed', 'auto_bookmark', 'generated', 'reload'].includes(details.transitionType);
   if (userNavigation && activeRun?.tabId === details.tabId) activeRun.controller.abort(navigationStop);
   enqueue(async () => {
     if (userNavigation) await stopRun(navigationStop, details.tabId);
