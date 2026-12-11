@@ -657,35 +657,62 @@ test('pauses on a sign-in page and continues after the user signs in', { timeout
   assert.equal(await tab.$eval('#continue-here', node => node.textContent), 'Clicked');
 });
 
-test('continues past a login step when no password field is visible', { timeout: 45_000 }, async t => {
+test('waits for a late sign-in form and continues after the user signs in', { timeout: 45_000 }, async t => {
+  const run = await setupRunner(t, [
+    { type: 'open', url: '/sign-in' },
+    { type: 'login', name: 'fixture-login' },
+    { type: 'click', selector: '#continue-here' }
+  ], url => {
+    if (url.split('?')[0] === '/signed-in') {
+      return '<button id="continue-here" onclick="this.textContent = \'Clicked\'">Continue here</button>';
+    }
+    if (url !== '/sign-in') return '<p>Starting page</p>';
+    return `
+      <p>Loading sign-in</p>
+      <template id="sign-in">
+        <form action="/signed-in"><input type="password" required><button>Sign in</button></form>
+      </template>
+      <script>
+        setTimeout(() => document.body.append(document.querySelector('template').content.cloneNode(true)), 1000);
+      </script>`;
+  });
+  if (!run) return;
+  const { tab, press, status } = run;
+  await press('run-start');
+  await status('Sign in on the page, then choose Continue');
+  await tab.type('input[type=password]', 'fixture-only');
+  await Promise.all([tab.waitForNavigation(), tab.click('button')]);
+  await press('run-continue');
+  await status('Finished');
+  assert.equal(await tab.$eval('#continue-here', node => node.textContent), 'Clicked');
+});
+
+test('continues promptly past a login step when its next target is visible', { timeout: 45_000 }, async t => {
   const run = await setupRunner(t, [
     { type: 'login', name: 'fixture-login' },
     { type: 'click', selector: '#ready' }
   ], () => '<input type="password" hidden><button id="ready" onclick="this.textContent = \'Clicked\'">Ready</button>');
   if (!run) return;
+  const started = Date.now();
   await run.press('run-start');
   await run.status('Finished');
+  assert.ok(Date.now() - started < 4_000, 'The visible next target should bypass the five-second login timeout.');
   assert.equal(await run.tab.$eval('#ready', node => node.textContent), 'Clicked');
 });
 
-test('stops a waiting playbook without delivering its next click', { timeout: 45_000 }, async t => {
+test('stops a playbook waiting for sign-in without delivering its next click', { timeout: 45_000 }, async t => {
   const run = await setupRunner(t, [
-    { type: 'wait_for', selector: '#missing' },
+    { type: 'login', name: 'fixture-login' },
     { type: 'click', selector: '#ready' }
-  ], () => '<button id="ready" onclick="this.textContent = \'Clicked\'">Ready</button>');
+  ], () => '<button id="ready" hidden onclick="this.textContent = \'Clicked\'">Ready</button>');
   if (!run) return;
   await run.press('run-start');
-  await run.status('Step 1 of 2: Wait for #missing');
+  await run.status('Step 1 of 2: Log in to fixture-login');
   assert.deepEqual(await run.message('runner.start'), { error: 'Stop the current run first.' });
   assert.deepEqual(await run.message('recorder.start'), { error: 'Stop the current run first.' });
   await run.press('run-stop');
   await run.status('Stopped');
-  await run.tab.evaluate(() => {
-    const element = document.createElement('div');
-    element.id = 'missing';
-    element.textContent = 'Visible after stop';
-    document.body.append(element);
-  });
+  await run.tab.$eval('#ready', node => { node.hidden = false; });
   assert.equal(await run.tab.$eval('#ready', node => node.textContent), 'Ready');
 });
 

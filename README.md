@@ -70,7 +70,7 @@ Open the browser tab where you want to run the playbook. In the side panel, open
 
 Local replay works on HTTP and HTTPS pages. Desktop apps are outside its scope. Some sites ignore synthetic input, which can prevent a step from working. To present a local run in a meeting, share the tab yourself.
 
-Choose **MIA's browser (in a meeting)** to see the meeting instruction. The user confirmed this mode in Google Meet with a public Grafana walkthrough.
+Choose **MIA's browser (in a meeting)** to see the meeting instruction.
 
 ### CLI
 

@@ -27,9 +27,10 @@ export async function replay(run, signal, publish) {
       progress = 'Step ' + (index + 1) + ' of ' + total + ': ' + stepLabel(step);
       await publish({ status: 'running', message: progress, say });
       signal.throwIfAborted();
+      const next = step.type === 'login' ? playbook.steps[index + 1] ?? null : null;
       if (step.type === 'say') {
         say.push(step.text);
-      } else if (await replayStep(tabId, step, signal) === 'pause') {
+      } else if (await replayStep(tabId, step, next, signal) === 'pause') {
         signal.throwIfAborted();
         return { status: 'paused', message: loginPrompt, say, resume: { tabId, playbook, index: index + 1, progress } };
       }
@@ -55,10 +56,10 @@ async function poll(deadline, signal, attempt) {
     await new Promise(resolve => setTimeout(resolve, Math.min(50, remaining)));
   } while (Date.now() < deadline);
   signal.throwIfAborted();
-  throw new Error('The page or target did not become ready before the timeout.');
+  return 'pending';
 }
 
-async function replayStep(tabId, step, signal) {
+async function replayStep(tabId, step, next, signal) {
   const deadline = Date.now() + (step.type === 'wait_for' ? step.timeout_ms ?? timeout : timeout);
   const frameOptions = { tabId, frameId: 0 };
   let before;
@@ -67,7 +68,7 @@ async function replayStep(tabId, step, signal) {
     signal.throwIfAborted();
     await chrome.tabs.update(tabId, { url: step.url });
   }
-  return poll(deadline, signal, async () => {
+  const result = await poll(deadline, signal, async () => {
     const tab = await chrome.tabs.get(tabId).catch(() => {
       throw new Error('The replay tab closed.');
     });
@@ -78,7 +79,7 @@ async function replayStep(tabId, step, signal) {
     if (frame.errorOccurred) throw new Error('The page could not be opened.');
     signal.throwIfAborted();
     const [injection] = await chrome.scripting.executeScript({
-      target: { tabId, documentIds: [frame.documentId] }, func: actOnPage, args: [step], injectImmediately: true
+      target: { tabId, documentIds: [frame.documentId] }, func: actOnPage, args: [step, next], injectImmediately: true
     }).catch(async error => {
       const current = await chrome.webNavigation.getFrame(frameOptions);
       // If the browser never injected into this document, it is safe to try the next one.
@@ -91,10 +92,13 @@ async function replayStep(tabId, step, signal) {
     if (!injection?.result) throw new Error('The page could not complete the action.');
     return injection.result;
   });
+  if (result !== 'pending') return result;
+  if (step.type === 'login') return 'done';
+  throw new Error('The page or target did not become ready before the timeout.');
 }
 
 // Runs in the main frame's isolated world. Return pending only before delivering an action.
-function actOnPage(step) {
+function actOnPage(step, next) {
   if (document.readyState === 'loading') return 'pending';
   function visible(node) {
     const { width, height } = node.getBoundingClientRect();
@@ -129,6 +133,11 @@ function actOnPage(step) {
       return [field.getAttribute('aria-label'), named, field.getAttribute('placeholder'),
         ...Array.from(field.labels ?? [], item => item.textContent)].some(value => normalize(value) === expected);
     });
+  }
+  function visibleTarget(action) {
+    const target = action.selector ? document.querySelector(action.selector)
+      : action.type === 'type' ? namedField(action.target) : byText(document, action.text).next().value;
+    return target && visible(target) ? target : undefined;
   }
   // shortcut: synthetic events are ignored by sites that require trusted input, move to chrome.debugger if that happens.
   function pressKeys(keys, target = document.activeElement ?? document.body) {
@@ -166,8 +175,8 @@ function actOnPage(step) {
     }
     case 'click':
     case 'wait_for': {
-      const target = step.selector ? document.querySelector(step.selector) : byText(document, step.text).next().value;
-      if (!target || !visible(target)) return 'pending';
+      const target = visibleTarget(step);
+      if (!target) return 'pending';
       if (step.type === 'wait_for') break;
       if (target.matches(':disabled')) return 'pending';
       target.scrollIntoView({ block: 'center', inline: 'center' });
@@ -178,8 +187,8 @@ function actOnPage(step) {
       break;
     }
     case 'type': {
-      const field = step.target ? namedField(step.target) : document.querySelector(step.selector);
-      if (!field || !visible(field) || field.matches(':disabled, [readonly]')) return 'pending';
+      const field = visibleTarget(step);
+      if (!field || field.matches(':disabled, [readonly]')) return 'pending';
       if (field.matches('input[type=password]')) throw new Error('Sign in manually.');
       field.focus();
       if (!field.isConnected) return 'pending';
@@ -205,9 +214,15 @@ function actOnPage(step) {
       break;
     }
     case 'key': pressKeys(step.keys); break;
-    case 'login':
+    case 'login': {
       if ([...document.querySelectorAll('input[type=password]')].some(visible)) return 'pause';
-      break;
+      try {
+        if (['click', 'type', 'wait_for'].includes(next?.type) && visibleTarget(next)) return 'done';
+      } catch {
+        // Leave an invalid selector's failure to the step that uses it.
+      }
+      return 'pending';
+    }
   }
   return 'done';
 }
