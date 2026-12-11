@@ -2,7 +2,7 @@ import { makeStep } from './lib/recorder.js';
 import { clearCredential, credentialKey, keepCredential, loginNamePattern, logInsUrl, takeCredential } from './lib/logins.js';
 import { validatePlaybook, webUrl } from './core/playbook.js';
 import { assertOutsideMeeting, cancelledOrFailed, isMeetingPage, navigationStop, replay } from './lib/runner.js';
-import { hasCurrentMyBrowserSetup } from './lib/save-browser.js';
+import { hasCurrentMyBrowserSetup, keySetting, miaClient } from './lib/save-browser.js';
 
 const panel = chrome.runtime.getURL('panel.html');
 const storage = chrome.storage.session;
@@ -21,6 +21,7 @@ const store = recording => storage.set({ recording });
 const runnerState = async () => (await storage.get('runner')).runner;
 const publishRun = runner => storage.set({ runner });
 let activeRun;
+let pendingMeetLookup;
 
 const getListening = async () => (await storage.get('meetListening')).meetListening;
 const publishListening = meetListening => storage.set({ meetListening });
@@ -37,7 +38,7 @@ async function attachToMeeting(listener) {
   });
   if (injection?.frameId !== 0) throw new Error('Could not listen in the Google Meet tab.');
   const attached = await chrome.tabs.sendMessage(tabId, {
-    kind: 'meet.attach', listenerId: listener.id, names: listener.playbooks.map(playbook => playbook.name)
+    kind: 'meet.attach', listenerId: listener.id, names: listener.playbookNames
   }, { documentId });
   if (!attached) throw new Error('Could not listen in the Google Meet tab.');
 }
@@ -63,7 +64,8 @@ async function startListening(agent) {
   }
   const listener = {
     active: true, id: crypto.randomUUID(), demoTabId: demo.id, demoTitle: demo.title || 'Untitled tab', meetTabId: meeting.id,
-    code: meetingCode(frame.url), documentId: frame.documentId, playbooks: agent.Agent.playbooks, recent: {}
+    code: meetingCode(frame.url), documentId: frame.documentId, agentId: agent.AgentConfigID,
+    playbookNames: agent.Agent.playbooks.map(playbook => playbook.name), recent: {}
   };
   await attachToMeeting(listener);
   await publishListening(listener);
@@ -101,31 +103,65 @@ async function onListeningNavigation(details, reinject) {
 }
 
 async function runFromMeeting({ name, listenerId }, sender) {
-  const listener = await getListening();
-  if (!listener?.active || listener.id !== listenerId || sender.frameId !== 0 || sender.tab?.id !== listener.meetTabId ||
-      sender.documentId !== listener.documentId || meetingCode(sender.url) !== listener.code) return;
-  if ((await getRecording())?.active) return stopListening(listener, 'Stopped listening because recording started.');
-  const playbook = listener.playbooks.find(item => item?.name === name);
-  if (!playbook) return;
-  validatePlaybook(playbook);
-  const now = Date.now();
-  if (Object.hasOwn(listener.recent, name) && now - listener.recent[name] < 10_000) return;
-  listener.recent[name] = now;
-  if (activeRun || (await runnerState())?.status === 'paused') {
-    listener.notice = 'Ignored: a walkthrough is already running.';
-    return publishListening(listener);
+  const request = await enqueue(async () => {
+    const listener = await getListening();
+    if (!listener?.active || listener.id !== listenerId || sender.frameId !== 0 || sender.tab?.id !== listener.meetTabId ||
+        sender.documentId !== listener.documentId || meetingCode(sender.url) !== listener.code ||
+        !listener.playbookNames.includes(name)) return;
+    if ((await getRecording())?.active) return stopListening(listener, 'Stopped listening because recording started.');
+    const now = Date.now();
+    if (Object.hasOwn(listener.recent, name) && now - listener.recent[name] < 10_000) return;
+    listener.recent[name] = now;
+    if (pendingMeetLookup === listenerId || activeRun || (await runnerState())?.status === 'paused') {
+      return publishListening({ ...listener, notice: 'Ignored: a walkthrough is already running.' });
+    }
+    delete listener.notice;
+    await publishListening(listener);
+    pendingMeetLookup = listenerId;
+    return listener;
+  });
+  if (!request) return;
+
+  // Keep the network request outside the queue so Stop listening can take effect immediately.
+  let fresh;
+  try {
+    const { [keySetting]: key } = await chrome.storage.local.get(keySetting);
+    fresh = await miaClient(key).get(request.agentId);
+  } catch {
+    // Without a fresh configuration the command cannot run.
   }
-  const demo = await chrome.tabs.get(listener.demoTabId);
-  if ([demo.url, demo.pendingUrl].some(isMeetingPage)) {
-    return stopListening(listener, 'Stopped listening because the demo tab opened Google Meet.');
-  }
-  if (!webUrl(demo.url)) {
-    listener.notice = 'Open an HTTP or HTTPS page in the demo tab to run a walkthrough.';
-    return publishListening(listener);
-  }
-  delete listener.notice;
-  await publishListening(listener);
-  await beginRun({ tabId: demo.id, playbook, index: 0, say: [] });
+  await enqueue(async () => {
+    try {
+      const listener = await getListening();
+      if (!listener?.active || listener.id !== listenerId || listener.documentId !== request.documentId) return;
+      if ((await getRecording())?.active) return stopListening(listener, 'Stopped listening because recording started.');
+      if (activeRun || (await runnerState())?.status === 'paused') {
+        return publishListening({ ...listener, notice: 'Ignored: a walkthrough is already running.' });
+      }
+      if (!fresh) return publishListening({ ...listener, notice: 'Could not check the agent; nothing ran.' });
+      const playbooks = fresh.Agent.playbooks;
+      const playbook = Array.isArray(playbooks) && playbooks.find(item => item?.name === name);
+      if (!playbook) return publishListening({ ...listener, notice: `Ignored: ${name} is no longer saved on this agent.` });
+      if (!hasCurrentMyBrowserSetup(fresh)) {
+        return publishListening({ ...listener, notice: 'Set up this agent for my browser again.' });
+      }
+      try {
+        validatePlaybook(playbook);
+      } catch {
+        return publishListening({ ...listener, notice: 'Could not check the agent; nothing ran.' });
+      }
+      const demo = await chrome.tabs.get(listener.demoTabId);
+      if ([demo.url, demo.pendingUrl].some(isMeetingPage)) {
+        return stopListening(listener, 'Stopped listening because the demo tab opened Google Meet.');
+      }
+      if (!webUrl(demo.url)) {
+        return publishListening({ ...listener, notice: 'Open an HTTP or HTTPS page in the demo tab to run a walkthrough.' });
+      }
+      await beginRun({ tabId: demo.id, playbook, index: 0, say: [] });
+    } finally {
+      if (pendingMeetLookup === listenerId) pendingMeetLookup = undefined;
+    }
+  });
 }
 
 // An interrupted worker cannot know whether its last action was delivered.
@@ -280,7 +316,7 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
     return true;
   }
   if (fromTab && message.kind === 'meet.run') {
-    enqueue(() => runFromMeeting(message, sender)).then(() => reply({ ok: true }), () => reply({ ok: false }));
+    runFromMeeting(message, sender).then(() => reply({ ok: true }), () => reply({ ok: false }));
     return true;
   }
   if (fromPanel && ['runner.start', 'runner.stop', 'runner.continue'].includes(message.kind)) {

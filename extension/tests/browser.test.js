@@ -20,7 +20,8 @@ async function launchExtension(t) {
     pipe: true,
     timeout: 15_000,
     enableExtensions: true,
-    args: branded ? [] : [`--load-extension=${extension}`]
+    args: ['--host-resolver-rules=MAP api.meetstream.ai ~NOTFOUND',
+      ...(branded ? [] : [`--load-extension=${extension}`])]
   });
   t.after(() => browser.close());
   // Branded Chrome 137+ uses Puppeteer's unpacked-install API in place of the flag.
@@ -807,13 +808,40 @@ async function setupMeetListener(t, { prepare, checkSetup = false, waitForTarget
   await run.panel.click('#confirm-action');
   await waitPanelText(run.panel, '#setup-run-status', 'Agent set up for my browser.');
   if (checkSetup) assert.equal(await run.panel.$eval('#meet-notice', node => node.textContent), '');
+  const fixtureAgent = await run.panel.evaluate(async () => {
+    const response = await fetch('https://api.meetstream.ai/api/v1/mia', { method: 'GET' });
+    return (await response.json()).agent_configs[0];
+  });
+  await setMeetingFixtureAgent(run, fixtureAgent);
   await run.tab.bringToFront();
   await run.press('meet-listen');
   await waitPanelText(run.panel, '#meet-status', 'Listening. Share this tab in the meeting, then ask Mia.');
   assert.equal(await run.panel.$eval('#meet-demo-title', node => node.textContent), 'Demo tab: Demo fixture');
   assert.equal(await run.panel.$eval('#meet-status', node => getComputedStyle(node, '::before').content), '""');
   await meet.bringToFront();
-  return { ...run, meet };
+  return { ...run, meet, fixtureAgent };
+}
+
+async function setMeetingFixtureAgent(run, agent) {
+  const url = new URL('background.js', run.panel.url()).href;
+  const target = await run.browser.waitForTarget(target => target.type() === 'service_worker' && target.url() === url);
+  const mockFetch = agent => {
+    globalThis.fetch = async (url, options) => {
+      if (url !== 'https://api.meetstream.ai/api/v1/mia' || options.method !== 'GET' ||
+          options.headers.Authorization !== 'Token fixture-key') throw new Error('Unexpected worker request');
+      return agent ? Response.json({ agent_configs: [agent] }) : new Response(null, { status: 503 });
+    };
+  };
+  // Do not keep a worker debugger attached, which can prevent Chrome from stopping it.
+  const session = await target.createCDPSession();
+  try {
+    const result = await session.send('Runtime.evaluate', {
+      expression: `(${mockFetch.toString()})(${JSON.stringify(agent)})`
+    });
+    assert.equal(result.exceptionDetails, undefined);
+  } finally {
+    await session.detach();
+  }
 }
 
 const popup = (meet, text) => meet.evaluate(text => {
@@ -925,6 +953,38 @@ test('ignores a second Meet command while a walkthrough is running', { timeout: 
   assert.equal(await clickCount(run, '#other'), 0);
 });
 
+test('uses the fresh saved playbook when Meet starts a walkthrough', { timeout: 45_000 }, async t => {
+  const run = await setupMeetListener(t);
+  if (!run) return;
+  run.fixtureAgent.Agent.playbooks[0].steps = [{ type: 'click', selector: '#other' }];
+  await setMeetingFixtureAgent(run, run.fixtureAgent);
+  await popup(run.meet, 'run local-runner');
+  await run.status('Finished');
+  assert.equal(await clickCount(run, '#other'), 1);
+  assert.equal(await clickCount(run), 0);
+});
+
+for (const { title, change, notice } of [
+  { title: 'the saved playbook was removed', change: agent => {
+    agent.Agent.playbooks.shift();
+    return agent;
+  }, notice: 'Ignored: local-runner is no longer saved on this agent.' },
+  { title: 'the local setup is stale', change: agent => {
+    agent.Model.system_prompt = 'Changed prompt';
+    return agent;
+  }, notice: 'Set up this agent for my browser again.' },
+  { title: 'the API read fails', change: () => null, notice: 'Could not check the agent; nothing ran.' }
+]) {
+  test(`refuses the Meet command when ${title}`, { timeout: 45_000 }, async t => {
+    const run = await setupMeetListener(t);
+    if (!run) return;
+    await setMeetingFixtureAgent(run, change(run.fixtureAgent));
+    await popup(run.meet, 'run local-runner');
+    await waitPanelText(run.panel, '#meet-notice', notice);
+    assert.equal(await clickCount(run), 0);
+  });
+}
+
 test('Stop listening disarms the Meet tab and allows setup for MIA’s browser', { timeout: 45_000 }, async t => {
   const run = await setupMeetListener(t);
   if (!run) return;
@@ -967,6 +1027,8 @@ test('keeps the Meet and demo pairing after an extension worker restart', { time
   });
   await Promise.all([stopped, session.send('ServiceWorker.stopAllWorkers')]);
   await session.detach();
+  assert.deepEqual(await run.message('runner.stop'), { ok: true });
+  await setMeetingFixtureAgent(run, run.fixtureAgent);
   await popup(run.meet, 'run local-runner');
   await run.status('Finished');
   assert.equal(await clickCount(run), 1);

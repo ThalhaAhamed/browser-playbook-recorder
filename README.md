@@ -112,6 +112,8 @@ For local `check`, set `PLAYBOOK_LOGIN_EXAMPLE_LOGIN_USERNAME` and `PLAYBOOK_LOG
 
 ### Limits
 
+- While listening in Google Meet, live captions could render an exact `run <saved-name>` match and trigger that playbook.
+
 - Playbook names must match `^[a-z0-9][a-z0-9_-]{0,39}$`. Each playbook has 1–50 steps, and each agent holds up to 20 playbooks.
 - Recorder supports interactions that playbooks cannot express, including multiple tabs or frames, select changes, hover, double-click, and arbitrary wait expressions. The conversion report identifies unsupported interactions it detects. Scroll distances are approximate.
 - MIA's cloud browser may not reach internal apps. A successful local replay only verifies local Chrome, and selectors may break when a page changes. [MeetStream screen tools limits](https://docs.meetstream.ai/guides/features/mia-screen-sharing-and-custom-agents)
