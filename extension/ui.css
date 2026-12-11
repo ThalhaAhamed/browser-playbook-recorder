@@ -7,21 +7,21 @@
 }
 
 :root {
-  color-scheme: light dark;
-  --color-page: light-dark(hsl(30 40% 98%), hsl(20 8% 7%));
-  --color-base-100: light-dark(#fff, hsl(20 8% 9%));
-  --color-base-200: light-dark(hsl(30 15% 95%), hsl(20 6% 14%));
-  --color-base-300: light-dark(hsl(30 10% 91%), rgb(255 255 255 / .09));
-  --color-base-content: light-dark(hsl(0 0% 6%), hsl(30 15% 95%));
-  --color-muted: light-dark(hsl(0 0% 33%), hsl(30 8% 65%));
-  --color-field: light-dark(#fff, #1c1a18);
-  --color-field-border: light-dark(#91867c, rgb(255 255 255 / .39));
+  color-scheme: dark;
+  --color-page: hsl(20 8% 7%);
+  --color-base-100: hsl(20 8% 9%);
+  --color-base-200: hsl(20 6% 14%);
+  --color-base-300: rgb(255 255 255 / .09);
+  --color-base-content: hsl(30 15% 95%);
+  --color-muted: hsl(30 8% 65%);
+  --color-field: #1c1a18;
+  --color-field-border: rgb(255 255 255 / .39);
   --color-primary: #f97316;
   --color-primary-hover: #fb893b;
   --color-primary-content: #0e0d0d;
-  --color-link: light-dark(#c2410c, #f97316);
-  --color-warning: light-dark(#8a4b0f, #fbc178);
-  --color-error: light-dark(#a5231b, #ff9c8a);
+  --color-link: #f97316;
+  --color-warning: #fbc178;
+  --color-error: #ff9c8a;
   font-size: 13.5px;
   color: var(--color-base-content);
   accent-color: var(--color-link);
@@ -30,7 +30,7 @@
 
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
-body { margin: 0; font: 13.5px/1.5 Geist, system-ui, sans-serif; }
+body { margin: 0; font: 13.5px/1.5 Geist, system-ui, sans-serif; background: var(--color-page); }
 main {
   display: grid;
   grid-template-columns: minmax(0, 1fr);

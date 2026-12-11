@@ -617,7 +617,7 @@ async function waitPanelText(panel, selector, expected) {
   }
 }
 
-test('the panel and Options theme meet contrast targets and fit a 320px viewport', { timeout: 45_000 }, async t => {
+test('the dark-only theme meets contrast targets and fits a 320px viewport', { timeout: 45_000 }, async t => {
   const loaded = await launchExtension(t);
   if (!loaded) return;
   const { browser, extensionId } = loaded;
@@ -634,88 +634,106 @@ test('the panel and Options theme meet contrast targets and fit a 320px viewport
     const page = await browser.newPage();
     await page.setViewport({ width: 320, height: 800 });
     await page.goto(`chrome-extension://${extensionId}/${file}`);
-    for (const scheme of ['light', 'dark']) {
-      await page.emulateMediaFeatures([
-        { name: 'prefers-color-scheme', value: scheme }, { name: 'prefers-reduced-motion', value: 'reduce' }
-      ]);
-      const result = await page.evaluate(async ({ colors, field }) => {
-        const faces = await document.fonts.load('400 13.5px Geist');
-        await document.fonts.ready;
-        const pixel = document.createElement('canvas');
-        pixel.width = pixel.height = 1;
-        const context = pixel.getContext('2d', { willReadFrequently: true });
-        function rgba(color) {
-          context.clearRect(0, 0, 1, 1);
-          context.fillStyle = color;
-          context.fillRect(0, 0, 1, 1);
-          return Array.from(context.getImageData(0, 0, 1, 1).data);
-        }
-        function blend([red, green, blue, alpha], base) {
-          return [red, green, blue].map((channel, index) => (channel * alpha + base[index] * (255 - alpha)) / 255);
-        }
-        function background(element) {
-          if (!element) return [255, 255, 255];
-          const color = rgba(getComputedStyle(element).backgroundColor);
-          return color[3] === 255 ? color.slice(0, 3) : blend(color, background(element.parentElement));
-        }
-        function contrast(first, second) {
-          const luminance = rgb => rgb.map(channel => channel / 255).map(value =>
-            value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4
-          ).reduce((sum, value, index) => sum + value * [0.2126, 0.7152, 0.0722][index], 0);
-          const [low, high] = [luminance(first), luminance(second)].sort((a, b) => a - b);
-          return (high + 0.05) / (low + 0.05);
-        }
-        for (const selector of ['#conversion-error', '#private-warning', '#status']) {
-          const element = document.querySelector(selector);
-          if (!element) continue;
-          element.hidden = false;
-          if (!element.textContent) element.textContent = 'Fixture status';
-        }
-        const ratios = Object.fromEntries(Object.entries(colors).map(([role, selector]) => {
-          const element = document.querySelector(selector);
-          const base = background(element);
-          return [role, contrast(blend(rgba(getComputedStyle(element).color), base), base)];
-        }));
-        const input = document.querySelector(field);
-        const border = blend(rgba(getComputedStyle(input).borderTopColor), background(input));
-        const typography = Object.fromEntries([
-          ['body', document.body], ['label', document.querySelector(colors.muted)],
-          ['button', document.querySelector(colors.primary)], ['input', document.querySelector('input.input')]
-        ].map(([role, element]) => {
-          const { fontFamily, fontSize } = getComputedStyle(element);
-          return [role, { family: fontFamily.split(',')[0].trim().replaceAll('"', ''), size: fontSize }];
-        }));
-        const links = [...document.querySelectorAll('#redraft, #refresh')].map(link => {
-          const { left, height } = link.getBoundingClientRect();
-          const { borderLeftWidth, paddingLeft } = getComputedStyle(link);
-          return { id: link.id, height, textLeft: left + parseFloat(borderLeftWidth) + parseFloat(paddingLeft) };
-        });
-        return {
-          ratios, fieldRatio: contrast(border, background(input.closest('.card'))),
-          typography, links, fieldLeft: document.querySelector('input.input').getBoundingClientRect().left,
-          width: document.documentElement.clientWidth, scrollWidth: document.documentElement.scrollWidth,
-          bodyWidth: document.body.scrollWidth, fontLoaded: faces.some(face => face.status === 'loaded'),
-          reducedMotion: getComputedStyle(document.querySelector(colors.primary)).transitionDuration === '0s'
-        };
-      }, { colors, field });
-      for (const [role, ratio] of Object.entries(result.ratios)) {
-        assert.ok(ratio >= 4.5, `${file} ${scheme} ${role} contrast was ${ratio.toFixed(2)}:1`);
+    const scheme = 'dark';
+    await page.emulateMediaFeatures([
+      { name: 'prefers-color-scheme', value: scheme }, { name: 'prefers-reduced-motion', value: 'reduce' }
+    ]);
+    const result = await page.evaluate(async ({ colors, field }) => {
+      const faces = await document.fonts.load('400 13.5px Geist');
+      await document.fonts.ready;
+      const pixel = document.createElement('canvas');
+      pixel.width = pixel.height = 1;
+      const context = pixel.getContext('2d', { willReadFrequently: true });
+      function rgba(color) {
+        context.clearRect(0, 0, 1, 1);
+        context.fillStyle = color;
+        context.fillRect(0, 0, 1, 1);
+        return Array.from(context.getImageData(0, 0, 1, 1).data);
       }
-      assert.ok(result.fieldRatio >= 3, `${file} ${scheme} field border contrast was ${result.fieldRatio.toFixed(2)}:1`);
-      assert.equal(result.width, 320);
-      assert.ok(Math.max(result.scrollWidth, result.bodyWidth) <= result.width, `${file} ${scheme} overflowed`);
-      assert.equal(result.fontLoaded, true, `${file} ${scheme} did not load the bundled Geist face`);
-      for (const [role, actual] of Object.entries(result.typography)) {
-        assert.deepEqual(actual, { family: 'Geist', size: role === 'label' ? '12.5px' : '13.5px' },
-          `${file} ${scheme} ${role} typography`);
+      function blend([red, green, blue, alpha], base) {
+        return [red, green, blue].map((channel, index) => (channel * alpha + base[index] * (255 - alpha)) / 255);
       }
-      for (const { id, height, textLeft } of result.links) {
-        assert.equal(textLeft, result.fieldLeft, `${file} ${scheme} #${id} should align with the fields`);
-        assert.ok(height >= 40, `${file} ${scheme} #${id} must be at least 40px high`);
+      function background(element) {
+        if (!element) return [255, 255, 255];
+        const color = rgba(getComputedStyle(element).backgroundColor);
+        return color[3] === 255 ? color.slice(0, 3) : blend(color, background(element.parentElement));
       }
-      assert.equal(result.reducedMotion, true);
-      t.diagnostic(`${file} ${scheme} minimum text contrast ${Math.min(...Object.values(result.ratios)).toFixed(2)}:1, field border ${result.fieldRatio.toFixed(2)}:1, no horizontal overflow`);
+      function contrast(first, second) {
+        const luminance = rgb => rgb.map(channel => channel / 255).map(value =>
+          value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4
+        ).reduce((sum, value, index) => sum + value * [0.2126, 0.7152, 0.0722][index], 0);
+        const [low, high] = [luminance(first), luminance(second)].sort((a, b) => a - b);
+        return (high + 0.05) / (low + 0.05);
+      }
+      for (const selector of ['#conversion-error', '#private-warning', '#status']) {
+        const element = document.querySelector(selector);
+        if (!element) continue;
+        element.hidden = false;
+        if (!element.textContent) element.textContent = 'Fixture status';
+      }
+      const ratios = Object.fromEntries(Object.entries(colors).map(([role, selector]) => {
+        const element = document.querySelector(selector);
+        const base = background(element);
+        return [role, contrast(blend(rgba(getComputedStyle(element).color), base), base)];
+      }));
+      const input = document.querySelector(field);
+      const border = blend(rgba(getComputedStyle(input).borderTopColor), background(input));
+      const typography = Object.fromEntries([
+        ['body', document.body], ['label', document.querySelector(colors.muted)],
+        ['button', document.querySelector(colors.primary)], ['input', document.querySelector('input.input')]
+      ].map(([role, element]) => {
+        const { fontFamily, fontSize } = getComputedStyle(element);
+        return [role, { family: fontFamily.split(',')[0].trim().replaceAll('"', ''), size: fontSize }];
+      }));
+      const links = [...document.querySelectorAll('#redraft, #refresh')].map(link => {
+        const { left, height } = link.getBoundingClientRect();
+        const { borderLeftWidth, paddingLeft } = getComputedStyle(link);
+        return { id: link.id, height, textLeft: left + parseFloat(borderLeftWidth) + parseFloat(paddingLeft) };
+      });
+      return {
+        ratios, fieldRatio: contrast(border, background(input.closest('.card'))),
+        typography, links, fieldLeft: document.querySelector('input.input').getBoundingClientRect().left,
+        width: document.documentElement.clientWidth, scrollWidth: document.documentElement.scrollWidth,
+        bodyWidth: document.body.scrollWidth, fontLoaded: faces.some(face => face.status === 'loaded'),
+        reducedMotion: getComputedStyle(document.querySelector(colors.primary)).transitionDuration === '0s'
+      };
+    }, { colors, field });
+    for (const [role, ratio] of Object.entries(result.ratios)) {
+      assert.ok(ratio >= 4.5, `${file} ${scheme} ${role} contrast was ${ratio.toFixed(2)}:1`);
     }
+    assert.ok(result.fieldRatio >= 3, `${file} ${scheme} field border contrast was ${result.fieldRatio.toFixed(2)}:1`);
+    assert.equal(result.width, 320);
+    assert.ok(Math.max(result.scrollWidth, result.bodyWidth) <= result.width, `${file} ${scheme} overflowed`);
+    assert.equal(result.fontLoaded, true, `${file} ${scheme} did not load the bundled Geist face`);
+    for (const [role, actual] of Object.entries(result.typography)) {
+      assert.deepEqual(actual, { family: 'Geist', size: role === 'label' ? '12.5px' : '13.5px' },
+        `${file} ${scheme} ${role} typography`);
+    }
+    for (const { id, height, textLeft } of result.links) {
+      assert.equal(textLeft, result.fieldLeft, `${file} ${scheme} #${id} should align with the fields`);
+      assert.ok(height >= 40, `${file} ${scheme} #${id} must be at least 40px high`);
+    }
+    assert.equal(result.reducedMotion, true);
+    t.diagnostic(`${file} ${scheme} minimum text contrast ${Math.min(...Object.values(result.ratios)).toFixed(2)}:1, field border ${result.fieldRatio.toFixed(2)}:1, no horizontal overflow`);
+    await page.emulateMediaFeatures([{ name: 'prefers-color-scheme', value: 'light' }]);
+    const lightPreference = await page.evaluate(() => {
+      const dialog = document.querySelector('dialog');
+      dialog?.showModal();
+      return {
+        prefersLight: matchMedia('(prefers-color-scheme: light)').matches,
+        background: getComputedStyle(document.body).backgroundColor,
+        text: getComputedStyle(document.body).color,
+        card: getComputedStyle(document.querySelector('main .card')).backgroundColor,
+        dialog: dialog ? getComputedStyle(dialog).backgroundColor : null
+      };
+    });
+    assert.deepEqual(lightPreference, {
+      prefersLight: true,
+      background: 'rgb(19, 17, 16)',
+      text: 'rgb(244, 242, 240)',
+      card: 'rgb(25, 22, 21)',
+      dialog: file === 'panel.html' ? 'rgb(25, 22, 21)' : null
+    }, `${file} should stay dark with a light system preference`);
     await page.close();
   }
 });
