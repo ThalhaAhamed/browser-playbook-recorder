@@ -1,7 +1,8 @@
 import { makeStep } from './lib/recorder.js';
 import { clearCredential, credentialKey, keepCredential, loginNamePattern, logInsUrl, takeCredential } from './lib/logins.js';
 import { validatePlaybook, webUrl } from './core/playbook.js';
-import { assertOutsideMeeting, cancelledOrFailed, replay } from './lib/runner.js';
+import { assertOutsideMeeting, cancelledOrFailed, isMeetingPage, replay } from './lib/runner.js';
+import { hasCurrentMyBrowserSetup } from './lib/save-browser.js';
 
 const panel = chrome.runtime.getURL('panel.html');
 const storage = chrome.storage.session;
@@ -20,6 +21,112 @@ const store = recording => storage.set({ recording });
 const runnerState = async () => (await storage.get('runner')).runner;
 const publishRun = runner => storage.set({ runner });
 let activeRun;
+
+const getListening = async () => (await storage.get('meetListening')).meetListening;
+const publishListening = meetListening => storage.set({ meetListening });
+
+function meetingCode(value) {
+  if (!isMeetingPage(value)) return;
+  return /^\/([a-z]{3}-[a-z]{4}-[a-z]{3})\/?$/i.exec(new URL(value).pathname)?.[1].toLowerCase();
+}
+
+async function attachToMeeting(listener) {
+  const { meetTabId: tabId, documentId } = listener;
+  const [injection] = await chrome.scripting.executeScript({
+    target: { tabId, documentIds: [documentId] }, files: ['lib/meet.js'], world: 'ISOLATED', injectImmediately: true
+  });
+  if (injection?.frameId !== 0) throw new Error('Could not listen in the Google Meet tab.');
+  const attached = await chrome.tabs.sendMessage(tabId, {
+    kind: 'meet.attach', listenerId: listener.id, names: listener.playbooks.map(playbook => playbook.name)
+  }, { documentId });
+  if (!attached) throw new Error('Could not listen in the Google Meet tab.');
+}
+
+async function startListening(agent) {
+  if ((await getRecording())?.active) throw new Error('Stop the current recording first.');
+  if ((await getListening())?.active) throw new Error('Stop listening before choosing another meeting or demo tab.');
+  if (!agent?.AgentConfigID) throw new Error('Choose an agent with saved playbooks.');
+  if (!Array.isArray(agent.Agent?.playbooks) || !agent.Agent.playbooks.length) {
+    throw new Error('The chosen agent has no saved playbooks.');
+  }
+  if (!hasCurrentMyBrowserSetup(agent)) throw new Error('Set up this agent for my browser first.');
+  const [demo] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+  assertOutsideMeeting(demo?.url, demo?.pendingUrl);
+  if (!webUrl(demo?.url)) throw new Error('Open the HTTP or HTTPS tab you want to share.');
+  const meetings = (await chrome.tabs.query({ url: 'https://meet.google.com/*' })).filter(tab => meetingCode(tab.url));
+  if (!meetings.length) throw new Error('Open one Google Meet meeting tab.');
+  if (meetings.length !== 1) throw new Error('Leave exactly one Google Meet meeting tab open.');
+  const [meeting] = meetings;
+  const frame = await chrome.webNavigation.getFrame({ tabId: meeting.id, frameId: 0 });
+  if (!frame?.documentId || meetingCode(frame.url) !== meetingCode(meeting.url)) {
+    throw new Error('Wait for the Google Meet tab to finish opening.');
+  }
+  const listener = {
+    active: true, id: crypto.randomUUID(), demoTabId: demo.id, demoTitle: demo.title || 'Untitled tab', meetTabId: meeting.id,
+    code: meetingCode(frame.url), documentId: frame.documentId, playbooks: agent.Agent.playbooks, recent: {}
+  };
+  await attachToMeeting(listener);
+  await publishListening(listener);
+}
+
+async function stopListening(listener, notice = 'Stopped listening.') {
+  if (!listener?.active) return;
+  await publishListening({ notice });
+  void chrome.tabs.sendMessage(listener.meetTabId, { kind: 'meet.detach', listenerId: listener.id },
+    { documentId: listener.documentId }).catch(() => {});
+}
+
+async function onListeningNavigation(details, reinject) {
+  const listener = await getListening();
+  if (!listener?.active) return;
+  if (details.tabId === listener.demoTabId && isMeetingPage(details.url)) {
+    return stopListening(listener, 'Stopped listening because the demo tab opened Google Meet.');
+  }
+  if (details.tabId !== listener.meetTabId) return;
+  if (meetingCode(details.url) !== listener.code) {
+    return stopListening(listener, 'Stopped listening because the Meet tab left the meeting.');
+  }
+  if (reinject && details.documentId !== listener.documentId) {
+    const next = { ...listener, documentId: details.documentId };
+    try {
+      await attachToMeeting(next);
+      await publishListening(next);
+    } catch {
+      const current = await chrome.webNavigation.getFrame({ tabId: listener.meetTabId, frameId: 0 }).catch(() => null);
+      if (current?.documentId === details.documentId) {
+        await stopListening(listener, 'Stopped listening because the Meet page could not be observed.');
+      }
+    }
+  }
+}
+
+async function runFromMeeting({ name, listenerId }, sender) {
+  const listener = await getListening();
+  if (!listener?.active || listener.id !== listenerId || sender.frameId !== 0 || sender.tab?.id !== listener.meetTabId ||
+      sender.documentId !== listener.documentId || meetingCode(sender.url) !== listener.code) return;
+  if ((await getRecording())?.active) return stopListening(listener, 'Stopped listening because recording started.');
+  const playbook = listener.playbooks.find(item => item?.name === name);
+  if (!playbook) return;
+  validatePlaybook(playbook);
+  const now = Date.now();
+  if (Object.hasOwn(listener.recent, name) && now - listener.recent[name] < 10_000) return;
+  listener.recent[name] = now;
+  if (activeRun || (await runnerState())?.status === 'paused') {
+    listener.notice = 'Ignored: a walkthrough is already running.';
+    return publishListening(listener);
+  }
+  const demo = await chrome.tabs.get(listener.demoTabId);
+  if ([demo.url, demo.pendingUrl].some(isMeetingPage)) {
+    return stopListening(listener, 'Stopped listening because the demo tab opened Google Meet.');
+  }
+  if (!webUrl(demo.url)) {
+    listener.notice = 'Open an HTTP or HTTPS page in the demo tab to run a walkthrough.';
+    return publishListening(listener);
+  }
+  delete listener.notice;
+  await publishListening(listener);
+  await beginRun({ tabId: demo.id, playbook, index: 0, say: [] });
+}
 
 // An interrupted worker cannot know whether its last action was delivered.
 enqueue(async () => {
@@ -145,6 +252,7 @@ async function start() {
   };
   await activate(recording);
   await store(recording);
+  await stopListening(await getListening(), 'Stopped listening because recording started.');
 }
 
 async function stop(recording, notice) {
@@ -164,6 +272,17 @@ async function stop(recording, notice) {
 chrome.runtime.onMessage.addListener((message, sender, reply) => {
   const fromPanel = sender.url === panel;
   const fromTab = sender.tab && sender.frameId === 0;
+  if (fromPanel && ['meet.start', 'meet.stop'].includes(message.kind)) {
+    enqueue(async () => {
+      if (message.kind === 'meet.start') return startListening(message.agent);
+      return stopListening(await getListening());
+    }).then(() => reply({ ok: true }), error => reply({ error: error.message }));
+    return true;
+  }
+  if (fromTab && message.kind === 'meet.run') {
+    enqueue(() => runFromMeeting(message, sender)).then(() => reply({ ok: true }), () => reply({ ok: false }));
+    return true;
+  }
   if (fromPanel && ['runner.start', 'runner.stop', 'runner.continue'].includes(message.kind)) {
     enqueue(() => {
       if (message.kind === 'runner.start') return startRun(message.playbook);
@@ -237,6 +356,7 @@ storage.get(credentialKey).then(value => {
 function navigation(details, reinject) {
   if (details.frameId !== 0) return;
   enqueue(async () => {
+    await onListeningNavigation(details, reinject);
     const recording = await getRecording();
     if (!recording?.active || details.tabId !== recording.tabId) return;
     const step = makeStep({ type: 'navigate', url: details.url, afterSecret: recording.afterSecret });
@@ -293,6 +413,10 @@ chrome.tabs.onUpdated.addListener((tabId, change, tab) => {
 });
 chrome.tabs.onRemoved.addListener(tabId => {
   enqueue(async () => {
+    const listener = await getListening();
+    if (listener?.active && [listener.meetTabId, listener.demoTabId].includes(tabId)) {
+      await stopListening(listener, 'Stopped listening because a paired tab closed.');
+    }
     await stopRun('The replay tab closed.', tabId);
     const recording = await getRecording();
     if (recording?.active && recording.tabId === tabId) await stop(recording, 'Recording tab closed.');

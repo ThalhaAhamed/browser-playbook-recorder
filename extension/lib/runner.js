@@ -6,12 +6,14 @@ const stepTimeouts = { open: 30_000, click: targetTimeout, type: targetTimeout }
 const loginPrompt = 'Sign in on the page, then choose Continue';
 
 export function assertOutsideMeeting(...urls) {
-  if (urls.some(value => {
-    const url = webUrl(value);
-    return url?.protocol === 'https:' && url.hostname === 'meet.google.com';
-  })) {
+  if (urls.some(isMeetingPage)) {
     throw new Error('Switch to the tab you want to share, not the meeting tab.');
   }
+}
+
+export function isMeetingPage(value) {
+  const url = webUrl(value);
+  return url?.protocol === 'https:' && url.hostname === 'meet.google.com';
 }
 
 function stepLabel(step) {

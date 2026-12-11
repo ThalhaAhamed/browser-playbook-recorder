@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Run a saved playbook in the active browser tab, with progress, Stop, and a prompt for manual sign-in.
+- Listen for walkthrough commands in Google Meet chat and run saved playbooks in a chosen demo tab.
 - Browser replay allows up to 15 seconds for click and type targets and for wait steps without a custom timeout.
 - Browser Playbook Recorder records a walkthrough, converts it to a MIA playbook, and saves it as a new agent or appends it to an existing one, with backup and restore.
 - Login steps with save-once passwords and a dashboard prefill helper.

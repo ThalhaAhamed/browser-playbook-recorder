@@ -543,7 +543,7 @@ test('replays typing in a late placeholder-only field and a standalone focus cli
   ]);
 });
 
-async function setupRunner(t, playbook, respond) {
+async function setupRunner(t, playbook, respond, { allowSetup = false, otherPlaybooks = [] } = {}) {
   const extension = await launchExtension(t);
   if (!extension) return;
   const { browser, extensionId } = extension;
@@ -563,15 +563,26 @@ async function setupRunner(t, playbook, respond) {
     steps: playbook.map(step => step.type === 'open' ? { ...step, url: new URL(step.url, base).href } : step)
   };
   const panel = await browser.newPage();
-  await panel.evaluateOnNewDocument(playbook => {
-    globalThis.fetch = async (url, options) => {
-      if (url !== 'https://api.meetstream.ai/api/v1/mia' || options?.method !== 'GET') {
-        throw new Error('Unexpected request in the local runner test.');
-      }
-      return Response.json({ agent_configs: [{ AgentConfigID: 'fixture-agent', AgentName: 'Fixture',
-        Agent: { playbooks: [playbook] } }] });
+  await panel.evaluateOnNewDocument((playbooks, canSetUp) => {
+    let revision = 0;
+    let agent = {
+      AgentConfigID: 'fixture-agent', AgentName: 'Fixture', UpdatedAt: 'fixture-0',
+      Model: { provider: 'fixture', system_prompt: 'Keep this prompt.' }, Agent: { playbooks }
     };
-  }, saved);
+    globalThis.fetch = async (url, options) => {
+      if (url === 'https://api.meetstream.ai/api/v1/mia') {
+        if (options?.method === 'GET') return Response.json({ agent_configs: [agent] });
+        if (options?.method === 'PUT' && canSetUp) {
+          const body = JSON.parse(options.body);
+          if (body.agent_config_id === agent.AgentConfigID && body.model && body.agent) {
+            agent = { ...agent, Model: body.model, Agent: body.agent, UpdatedAt: 'fixture-' + ++revision };
+            return new Response(null, { status: 200 });
+          }
+        }
+      }
+      throw new Error('Unexpected request in the local runner test.');
+    };
+  }, [saved, ...otherPlaybooks], allowSetup);
   await panel.goto(`chrome-extension://${extensionId}/panel.html`);
   await panel.evaluate(() => chrome.storage.local.set({ apiKey: 'fixture-key' }));
   await panel.waitForSelector('#run-agent option[value="fixture-agent"]');
@@ -597,11 +608,20 @@ async function setupRunner(t, playbook, respond) {
 const meetingUrl = 'https://meet.google.com/abc-defg-hij';
 const meetingWarning = 'Switch to the tab you want to share, not the meeting tab.';
 
-async function openMeetingFixture(tab) {
+async function waitPanelText(panel, selector, expected) {
+  try {
+    await panel.waitForFunction((selector, value) => document.querySelector(selector).textContent === value,
+      storedStep, selector, expected);
+  } catch {
+    assert.equal(await panel.$eval(selector, node => node.textContent), expected, selector);
+  }
+}
+
+async function openMeetingFixture(tab, body = '<h1>Meeting fixture</h1>') {
   await tab.setRequestInterception(true);
   tab.on('request', request => {
     if (new URL(request.url()).hostname === 'meet.google.com') {
-      return request.respond({ status: 200, contentType: 'text/html', body: '<h1>Meeting fixture</h1>' });
+      return request.respond({ status: 200, contentType: 'text/html', body });
     }
     return request.continue();
   });
@@ -629,6 +649,202 @@ test('refuses to continue a paused playbook in a Google Meet tab', { timeout: 45
   assert.deepEqual(await run.message('runner.continue'), { error: meetingWarning });
   assert.equal(run.tab.url(), meetingUrl);
   assert.equal(await run.tab.$eval('h1', node => node.textContent), 'Meeting fixture');
+});
+
+async function setupMeetListener(t, { prepare, checkSetup = false, waitForTarget = false } = {}) {
+  const steps = [{ type: 'click', selector: '#ready' }];
+  if (waitForTarget) steps.unshift({ type: 'wait_for', selector: '#unblock' });
+  const run = await setupRunner(t, steps, () => `
+    <title>Demo fixture</title>
+    <button id="ready" onclick="this.dataset.clicks = Number(this.dataset.clicks || 0) + 1">Ready</button>
+    <button id="other" onclick="this.dataset.clicks = Number(this.dataset.clicks || 0) + 1">Other</button>`,
+  { allowSetup: true, otherPlaybooks: [{ name: 'other', description: 'Other fixture walkthrough',
+    steps: [{ type: 'click', selector: '#other' }] }] });
+  if (!run) return;
+  const meet = await run.browser.newPage();
+  await openMeetingFixture(meet);
+  await prepare?.(meet);
+  await run.tab.bringToFront();
+  if (checkSetup) {
+    await run.press('meet-listen');
+    await waitPanelText(run.panel, '#meet-notice', 'Set up this agent for my browser first.');
+  }
+  await run.press('setup-run-agent');
+  await run.panel.waitForSelector('#confirm[open]');
+  assert.match(await run.panel.$eval('#confirm-agent', node => node.textContent), /Fixture/);
+  assert.match(await run.panel.$eval('#confirm-count', node => node.textContent), /system prompt.*chat input/);
+  await run.panel.bringToFront();
+  await run.panel.click('#confirm-action');
+  await waitPanelText(run.panel, '#setup-run-status', 'Agent set up for my browser.');
+  await run.tab.bringToFront();
+  await run.press('meet-listen');
+  await waitPanelText(run.panel, '#meet-status', 'Listening. Share this tab in the meeting, then ask Mia.');
+  assert.equal(await run.panel.$eval('#meet-demo-title', node => node.textContent), 'Demo tab: Demo fixture');
+  await meet.bringToFront();
+  return { ...run, meet };
+}
+
+const popup = (meet, text) => meet.evaluate(text => {
+  const button = document.createElement('button');
+  button.append(document.createTextNode('Mia'), document.createTextNode(text));
+  const announcement = document.createElement('div');
+  announcement.setAttribute('aria-live', 'polite');
+  announcement.textContent = 'Mia says this in chat: ' + text;
+  document.body.append(button, announcement);
+}, text);
+
+const openChat = (meet, history) => meet.evaluate(history => {
+  const panel = document.createElement('aside');
+  const rows = document.createElement('div');
+  rows.id = 'chat-rows';
+  for (const text of history) {
+    const row = document.createElement('div');
+    row.textContent = text;
+    rows.append(row);
+  }
+  const input = document.createElement('div');
+  input.id = 'chat-entry';
+  input.contentEditable = 'true';
+  input.setAttribute('role', 'textbox');
+  panel.append(rows, input);
+  document.body.append(panel);
+}, history);
+
+const chatRow = (meet, text) => meet.evaluate(text => {
+  const row = document.createElement('div');
+  row.textContent = text;
+  document.querySelector('#chat-rows').append(row);
+}, text);
+
+const clickCount = (run, selector = '#ready') => run.tab.$eval(selector, button => Number(button.dataset.clicks ?? 0));
+const settleMeet = (ms = 200) => new Promise(resolve => setTimeout(resolve, ms));
+
+test('a Meet popup starts the demo once, even if the chat history and a duplicate row appear', { timeout: 45_000 }, async t => {
+  const run = await setupMeetListener(t, { checkSetup: true });
+  if (!run) return;
+  await popup(run.meet, 'run local-runner');
+  await run.status('Finished');
+  assert.equal(await clickCount(run), 1);
+  assert.equal(run.meet.url(), meetingUrl);
+  await openChat(run.meet, ['run local-runner']);
+  await settleMeet(1_100);
+  await chatRow(run.meet, 'run local-runner');
+  await settleMeet();
+  assert.equal(await clickCount(run), 1);
+});
+
+test('a new senderless Meet row starts the demo while old messages, unknown names and drafts are ignored',
+  { timeout: 45_000 }, async t => {
+    const run = await setupMeetListener(t, { prepare: meet => popup(meet, 'run local-runner') });
+    if (!run) return;
+    await openChat(run.meet, ['Mia 10:00', 'run local-runner']);
+    await settleMeet(1_100);
+    await run.meet.$eval('#chat-rows', rows => rows.prepend(rows.lastElementChild));
+    await chatRow(run.meet, 'run unknown');
+    await chatRow(run.meet, 'please run local-runner');
+    await run.meet.type('#chat-entry', 'run local-runner');
+    await run.meet.$eval('#chat-entry', node => { node.textContent = 'run local-runner'; });
+    await settleMeet();
+    assert.equal(await clickCount(run), 0);
+    assert.equal(await run.panel.$eval('#run-status', node => node.textContent), '');
+    await chatRow(run.meet, 'run local-runner');
+    await run.status('Finished');
+    assert.equal(await clickCount(run), 1);
+  });
+
+test('ignores a second Meet command while a walkthrough is running', { timeout: 45_000 }, async t => {
+  const run = await setupMeetListener(t, { waitForTarget: true });
+  if (!run) return;
+  await popup(run.meet, 'run local-runner');
+  await run.status('Step 1 of 2: Wait for #unblock');
+  await popup(run.meet, 'run other');
+  await run.panel.waitForFunction(() => document.querySelector('#meet-notice').textContent ===
+    'Ignored: a walkthrough is already running.', storedStep);
+  await run.tab.evaluate(() => {
+    const target = document.createElement('p');
+    target.id = 'unblock';
+    target.textContent = 'Target ready';
+    document.body.append(target);
+  });
+  await run.status('Finished');
+  assert.equal(await clickCount(run), 1);
+  assert.equal(await clickCount(run, '#other'), 0);
+});
+
+test('Stop listening disarms the Meet tab and allows setup for MIA’s browser', { timeout: 45_000 }, async t => {
+  const run = await setupMeetListener(t);
+  if (!run) return;
+  await run.press('meet-listen');
+  await run.panel.waitForFunction(() => document.querySelector('#meet-notice').textContent === 'Stopped listening.', storedStep);
+  await popup(run.meet, 'run local-runner');
+  await settleMeet();
+  assert.equal(await clickCount(run), 0);
+  await run.panel.select('#run-location', 'meeting');
+  assert.equal(await run.panel.$eval('#setup-run-agent', node => node.textContent), "Set up agent for MIA's browser");
+  await run.press('setup-run-agent');
+  await run.panel.waitForSelector('#confirm[open]');
+  await run.panel.bringToFront();
+  await run.panel.click('#confirm-action');
+  await run.panel.waitForFunction(() => document.querySelector('#setup-run-status').textContent ===
+    "Agent set up for MIA's browser.", storedStep);
+  assert.equal(await run.panel.$eval('#setup-run-agent', node => node.hidden), true);
+});
+
+test('keeps the Meet and demo pairing after an extension worker restart', { timeout: 45_000 }, async t => {
+  const run = await setupMeetListener(t);
+  if (!run) return;
+  const worker = await run.browser.waitForTarget(target => target.type() === 'service_worker' &&
+    target.url() === new URL('background.js', run.panel.url()).href, { timeout: 5_000 });
+  const session = await run.panel.createCDPSession();
+  await session.send('ServiceWorker.enable');
+  const stopped = new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      run.browser.off('targetdestroyed', onDestroyed);
+      reject(new Error('The extension worker did not stop.'));
+    }, 5_000);
+    function onDestroyed(target) {
+      if (target !== worker) return;
+      clearTimeout(timer);
+      run.browser.off('targetdestroyed', onDestroyed);
+      resolve();
+    }
+    run.browser.on('targetdestroyed', onDestroyed);
+  });
+  await Promise.all([stopped, session.send('ServiceWorker.stopAllWorkers')]);
+  await session.detach();
+  await popup(run.meet, 'run local-runner');
+  await run.status('Finished');
+  assert.equal(await clickCount(run), 1);
+});
+
+test('stops listening when the Meet tab leaves the meeting or a paired tab closes', { timeout: 45_000 }, async t => {
+  const run = await setupMeetListener(t);
+  if (!run) return;
+  await run.meet.goto(run.base + '/away');
+  await waitPanelText(run.panel, '#meet-notice', 'Stopped listening because the Meet tab left the meeting.');
+  await run.meet.goto(meetingUrl);
+  await run.tab.bringToFront();
+  await run.press('meet-listen');
+  await waitPanelText(run.panel, '#meet-status', 'Listening. Share this tab in the meeting, then ask Mia.');
+  await run.tab.close();
+  await waitPanelText(run.panel, '#meet-notice', 'Stopped listening because a paired tab closed.');
+});
+
+test('stops listening when the demo tab opens Meet or recording starts', { timeout: 45_000 }, async t => {
+  const run = await setupMeetListener(t);
+  if (!run) return;
+  await openMeetingFixture(run.tab);
+  await waitPanelText(run.panel, '#meet-notice', 'Stopped listening because the demo tab opened Google Meet.');
+  await run.tab.goto(run.base);
+  await run.tab.bringToFront();
+  await run.press('meet-listen');
+  await waitPanelText(run.panel, '#meet-status', 'Listening. Share this tab in the meeting, then ask Mia.');
+  assert.deepEqual(await run.message('recorder.start'), { ok: true });
+  await waitPanelText(run.panel, '#meet-notice', 'Stopped listening because recording started.');
+  await popup(run.meet, 'run local-runner');
+  await settleMeet();
+  assert.equal(await clickCount(run), 0);
+  assert.deepEqual(await run.message('recorder.stop'), { ok: true });
 });
 
 test('opens a page that takes more than five seconds to respond', { timeout: 45_000 }, async t => {
