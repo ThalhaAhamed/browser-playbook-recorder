@@ -1,0 +1,544 @@
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import { once } from 'node:events';
+import { fileURLToPath } from 'node:url';
+import test from 'node:test';
+import { checkPlaybook } from '../../src/check.js';
+import { findTestChrome } from '../../tests/helpers/chrome.js';
+
+const extension = fileURLToPath(new URL('../', import.meta.url));
+
+async function launchExtension(t) {
+  const chrome = await findTestChrome(t);
+  if (!chrome) return;
+  const { puppeteer, executablePath, branded } = chrome;
+
+  const browser = await puppeteer.launch({
+    executablePath,
+    headless: true,
+    pipe: true,
+    timeout: 15_000,
+    enableExtensions: true,
+    args: branded ? [] : [`--load-extension=${extension}`]
+  });
+  t.after(() => browser.close());
+  // Branded Chrome 137+ uses Puppeteer's unpacked-install API in place of the flag.
+  const worker = branded ? null : await browser.waitForTarget(target =>
+    target.type() === 'service_worker' && target.url().startsWith('chrome-extension://'), { timeout: 8_000 });
+  const extensionId = worker ? new URL(worker.url()).host : await browser.installExtension(extension);
+  return { browser, extensionId };
+}
+
+test('Chrome loads the unpacked extension and records a single tab across navigation', { timeout: 45_000 }, async t => {
+  const loaded = await launchExtension(t);
+  if (!loaded) return;
+  const { browser, extensionId } = loaded;
+  const server = createServer((request, response) => {
+    response.setHeader('Content-Type', 'text/html; charset=utf-8');
+    response.end(request.url === '/next' ? '<button id="next">Next page action</button>' : `
+      <!doctype html><meta charset="utf-8">
+      <label for="user">Email</label><input id="user">
+      <label for="entry">Entry</label><input id="entry" type="password">
+      <button id="submit" type="button">Sign in</button>
+      <a id="navigate" href="/next">Open next page</a>
+      <div style="height: 1600px"></div>`);
+  });
+  server.listen(0, '127.0.0.1');
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  await once(server, 'listening');
+  const url = `http://127.0.0.1:${server.address().port}`;
+
+  const panel = await browser.newPage();
+  const errors = [];
+  const writes = [];
+  const agents = [{ AgentConfigID: 'fixture-agent', AgentName: 'Fixture', Mode: 'pipeline',
+    Model: { provider: 'openai', model: 'fixture' }, Agent: { logins: [{ name: 'local-test-login' }] } },
+  { AgentConfigID: 'vision-agent', AgentName: 'Vision', Model: { provider: 'openai', model: 'gpt-4o' } },
+  { AgentConfigID: 'unspecified-agent', AgentName: 'Unspecified model' }];
+  panel.on('pageerror', error => errors.push(error.message));
+  await panel.setRequestInterception(true);
+  panel.on('request', async request => {
+    if (request.url() !== 'https://api.meetstream.ai/api/v1/mia') return request.continue();
+    let body = { agent_configs: agents };
+    if (request.method() !== 'GET') {
+      const payload = JSON.parse(await request.fetchPostData());
+      writes.push({ method: request.method(), payload });
+      agents.push({ AgentConfigID: 'created-agent', AgentName: payload.agent_name, Agent: payload.agent });
+      body = { agent_config_id: 'created-agent' };
+    }
+    return request.respond({ status: 200, contentType: 'application/json', body: JSON.stringify(body) });
+  });
+  await panel.goto(`chrome-extension://${extensionId}/panel.html`);
+  await panel.waitForSelector('#record');
+  const fixture = await browser.newPage();
+  await fixture.goto(url);
+  await fixture.bringToFront();
+  // Every runtime message the side panel receives; sign-in values must never be among them.
+  await panel.evaluate(() => {
+    globalThis.panelMessages = [];
+    chrome.runtime.onMessage.addListener(message => { globalThis.panelMessages.push(message); });
+  });
+  const started = await panel.evaluate(() => chrome.runtime.sendMessage({ kind: 'recorder.start' }));
+  assert.deepEqual(started, { ok: true });
+  const poll = { polling: 50, timeout: 5_000 };
+  await panel.waitForFunction(() => document.querySelector('#recording-status').textContent.startsWith('Recording one tab'), poll);
+
+  await fixture.click('#user');
+  await fixture.type('#user', 'demo@example.test');
+  await fixture.keyboard.press('Tab');
+  await fixture.type('#entry', 'DUMMY_PASSWORD_DO_NOT_CAPTURE');
+  await fixture.$eval('#entry', input => { input.type = 'text'; });
+  await fixture.click('#submit');
+  await fixture.keyboard.down('Control');
+  await fixture.keyboard.press('a');
+  await fixture.keyboard.up('Control');
+  await fixture.mouse.wheel({ deltaY: 400 });
+  await panel.waitForFunction(async () => (await chrome.storage.session.get('recording')).recording.steps.some(step => step.type === 'scroll'), poll);
+
+  const unrelated = await browser.newPage();
+  await unrelated.goto(`${url}/next`);
+  await unrelated.click('#next');
+  await fixture.bringToFront();
+  await Promise.all([fixture.waitForNavigation(), fixture.click('#navigate')]);
+  await fixture.click('#next');
+  await panel.waitForFunction(async () => (await chrome.storage.session.get('recording')).recording.steps.some(step =>
+    step.selectors?.flat().includes('aria/Next page action')), poll);
+  await panel.$eval('#stop', button => button.click());
+  await panel.waitForFunction(() => document.querySelector('#recording-status').textContent.startsWith('Recording stopped'), poll);
+  assert.equal(await panel.$eval('#conversion-error', message => message.textContent),
+    'Choose a login below, or New login…, for the recorded sign-in.');
+  await panel.evaluate(() => chrome.storage.local.set({ apiKey: 'local-test-key' }));
+  await panel.waitForSelector('#agent option[value="fixture-agent"]', { timeout: 5_000 });
+  for (const id of ['vision-agent', 'unspecified-agent']) {
+    await panel.select('#agent', id);
+    assert.equal(await panel.$eval('#vision-warning', warning => warning.hidden), true);
+  }
+  await panel.select('#agent', 'fixture-agent');
+  const visionWarning = "This agent's model may not be able to see images. MIA needs that to share its screen. You can still save.";
+  assert.equal(await panel.$eval('#vision-warning:not([hidden])', warning => warning.textContent), visionWarning);
+  await panel.select('#login', 'local-test-login');
+  const reviewState = await panel.evaluate(async () => ({
+    error: document.querySelector('#conversion-error').textContent,
+    eventTypes: (await chrome.storage.session.get('recording')).recording.steps.map(step => [step.type,
+      step.selectors?.[0]?.[0] === 'aria/Password' ? 'secret field' : undefined])
+  }));
+  assert.equal(reviewState.error, '', JSON.stringify(reviewState.eventTypes));
+  await panel.bringToFront();
+  await panel.waitForSelector('#private-warning:not([hidden])', { timeout: 5_000 });
+  await panel.$eval('#add-say', button => button.click());
+  await panel.waitForSelector('#steps li:last-child textarea', { timeout: 5_000 });
+  assert.equal(await panel.$eval('#destination', select => select.value), 'new');
+  assert.equal(await panel.$eval('#restore', button => button.hidden), true);
+  await panel.type('#steps li:last-child textarea', 'Hello from the new agent');
+  await panel.type('#name', 'fixture-playbook');
+  assert.equal(await panel.$eval('#agent-name', input => input.placeholder), 'fixture-playbook');
+  await panel.type('#agent-name', 'New Fixture Agent');
+  await panel.$eval('#save', button => button.click());
+  await panel.waitForSelector('#confirm[open]', { timeout: 5_000 });
+  await panel.click('#confirm-action');
+  await panel.waitForFunction(() => Boolean(document.querySelector('#save-status').textContent), poll);
+  assert.match(await panel.$eval('#save-status', status => status.textContent), /Playbook saved and verified/);
+  await panel.waitForSelector('#login-reminders:not([hidden])', { timeout: 5_000 });
+  assert.equal(await panel.$eval('#login-reminders li', item => item.textContent),
+    'Save the password for local-test-login once. MIA reuses it on every agent with this login name. Open Logins tab (if not saved yet)');
+  assert.deepEqual(writes.map(write => write.method), ['POST']);
+  assert.equal(writes[0].payload.agent_name, 'New Fixture Agent');
+  assert.deepEqual(writes[0].payload.agent.tools, ['screen']);
+  assert.deepEqual(writes[0].payload.agent.logins, [{ name: 'local-test-login' }]);
+  assert(!JSON.stringify(writes).includes('DUMMY_PASSWORD'));
+  const panelMessages = await panel.evaluate(() => JSON.stringify(globalThis.panelMessages));
+  assert.match(panelMessages, /recorder\.step/);
+  assert(!panelMessages.includes('DUMMY_PASSWORD'));
+  await panel.select('#destination', 'existing');
+  assert.equal(await panel.$eval('#restore', button => button.hidden), false);
+  assert.equal(await panel.$eval('#vision-warning:not([hidden])', warning => warning.textContent), visionWarning);
+
+  const result = await panel.evaluate(async () => {
+    const { recording } = await chrome.storage.session.get('recording');
+    const { convertForReview } = await import(chrome.runtime.getURL('lib/review.js'));
+    return { recording, review: convertForReview(recording, 'local-test-login'), ui: document.body.innerText };
+  });
+  const { steps } = result.recording;
+  assert.deepEqual(steps[0], { type: 'navigate', url: `${url}/` });
+  assert(steps.some(step => step.type === 'change' && step.value === 'demo@example.test'));
+  assert.deepEqual(steps.filter(step => step.type === 'change' && step.selectors[0][0] === 'aria/Password'),
+    [{ type: 'change', selectors: [['aria/Password']], value: '' }]);
+  assert(steps.some(step => step.type === 'navigate' && step.url === `${url}/next`));
+  assert.equal(steps.filter(step => step.selectors?.flat().includes('aria/Next page action')).length, 1);
+  assert(result.review.steps.some(step => step.type === 'login' && step.name === 'local-test-login'));
+  assert(result.review.steps.some(step => step.type === 'key' && step.keys === 'Control+a'));
+  assert(!JSON.stringify(result).includes('DUMMY_PASSWORD_DO_NOT_CAPTURE'));
+  // The sign-in is held only under one session key, for the dashboard prefill.
+  const stored = await panel.evaluate(async () => ({
+    session: await chrome.storage.session.get(null), local: await chrome.storage.local.get(null)
+  }));
+  assert.equal(stored.session.pendingCredential?.password, 'DUMMY_PASSWORD_DO_NOT_CAPTURE');
+  assert.equal(stored.session.pendingCredential?.username, 'demo@example.test');
+  assert(!JSON.stringify({ ...stored.session, pendingCredential: undefined }).includes('DUMMY_PASSWORD'));
+  assert(!JSON.stringify(stored.local).includes('DUMMY_PASSWORD'));
+  assert.deepEqual(errors, []);
+});
+
+test('records and replays a dashboard with client-side routing, late controls and repeated Edit buttons',
+  { timeout: 45_000 }, async t => {
+    const loaded = await launchExtension(t);
+    if (!loaded) return;
+    const { browser, extensionId } = loaded;
+    const html = await readFile(new URL('./fixtures/dashboard.html', import.meta.url));
+    const server = createServer((_request, response) => {
+      response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }).end(html);
+    });
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    t.after(() => {
+      server.close();
+      server.closeAllConnections();
+    });
+    const url = `http://127.0.0.1:${server.address().port}/`;
+    const panel = await browser.newPage();
+    await panel.goto(`chrome-extension://${extensionId}/panel.html`);
+    const fixture = await browser.newPage();
+    await fixture.goto(url);
+    await fixture.bringToFront();
+    assert.deepEqual(await panel.evaluate(() => chrome.runtime.sendMessage({ kind: 'recorder.start' })), { ok: true });
+
+    await fixture.click('#reports');
+    await fixture.waitForSelector('#region', { visible: true });
+    await fixture.click('#region');
+    await fixture.click('[role=option]:nth-child(2) span');
+    await fixture.click('#accounts tr:nth-child(2) button');
+    const endState = page => page.evaluate(() => ({
+      route: location.pathname,
+      selected: document.querySelector('#selected').value,
+      edited: document.querySelector('#edited').value
+    }));
+    const expected = { route: '/reports', selected: 'South', edited: 'Account two' };
+    assert.deepEqual(await endState(fixture), expected);
+    await panel.waitForFunction(async () => (await chrome.storage.session.get('recording')).recording.steps
+      .some(step => step.type === 'click' && step.selectors.flat().includes('aria/Edit')),
+    { polling: 50, timeout: 5_000 });
+    assert.deepEqual(await panel.evaluate(() => chrome.runtime.sendMessage({ kind: 'recorder.stop' })), { ok: true });
+    const playbook = await panel.evaluate(async () => {
+      const { recording } = await chrome.storage.session.get('recording');
+      const { convertForReview } = await import(chrome.runtime.getURL('lib/review.js'));
+      return { name: 'reports', description: 'Update account reports', steps: convertForReview(recording).steps };
+    });
+
+    // Reuse the browser but keep the fresh replay tab open for end-state assertions.
+    const replay = await browser.newPage();
+    const messages = [];
+    const passed = await checkPlaybook(playbook, {
+      launch: async () => ({ newPage: async () => replay, close: async () => {} }),
+      log: message => messages.push(message)
+    });
+    assert.equal(passed, true, messages.join('\n'));
+    assert.deepEqual(await endState(replay), expected);
+    assert.deepEqual(playbook.steps.filter(step => step.type === 'open'), [{ type: 'open', url }]);
+    assert.deepEqual(playbook.steps[2], { type: 'wait_for', text: 'Choose region' });
+    assert.deepEqual(playbook.steps[3], { type: 'click', text: 'Choose region' });
+    const edit = playbook.steps.at(-1);
+    assert.equal(edit.type, 'click');
+    assert.equal(edit.text, undefined);
+    assert.equal(await fixture.$eval(edit.selector, element => element.closest('tr').rowIndex), 1);
+  });
+
+async function startReportsRecording(t) {
+  const loaded = await launchExtension(t);
+  if (!loaded) return;
+  const { browser, extensionId } = loaded;
+  const html = await readFile(new URL('./fixtures/reports.html', import.meta.url));
+  const server = createServer((_request, response) => {
+    response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }).end(html);
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => {
+    server.close();
+    server.closeAllConnections();
+  });
+  const url = `http://127.0.0.1:${server.address().port}/`;
+  const panel = await browser.newPage();
+  await panel.goto(`chrome-extension://${extensionId}/panel.html`);
+  const fixture = await browser.newPage();
+  await fixture.goto(url);
+  await fixture.bringToFront();
+  assert.deepEqual(await panel.evaluate(() => chrome.runtime.sendMessage({ kind: 'recorder.start' })), { ok: true });
+
+  await fixture.click('nav a');
+  await panel.waitForFunction(async route => (await chrome.storage.session.get('recording')).recording.steps
+    .some(step => step.type === 'navigate' && step.url === route),
+  { polling: 50, timeout: 5_000 }, new URL('/reports?tab=all', url).href);
+  return { browser, fixture, panel, url };
+}
+
+async function stopReportsRecording(panel) {
+  return panel.evaluate(async () => {
+    const result = await chrome.runtime.sendMessage({ kind: 'recorder.stop' });
+    if (!result.ok) throw new Error(result.error);
+    const { recording } = await chrome.storage.session.get('recording');
+    const { convertForReview } = await import(chrome.runtime.getURL('lib/review.js'));
+    return { name: 'export-reports', description: 'Export reports as CSV', steps: convertForReview(recording).steps };
+  });
+}
+
+test('replays generated-ID controls by text across chained History API updates', { timeout: 45_000 }, async t => {
+  const recording = await startReportsRecording(t);
+  if (!recording) return;
+  const { browser, fixture, panel, url } = recording;
+  await fixture.waitForSelector('main button', { visible: true });
+  await fixture.click('main button');
+  await panel.waitForFunction(async () => (await chrome.storage.session.get('recording')).recording.steps
+    .some(step => step.type === 'click' && step.selectors.flat().includes('aria/Export CSV')),
+  { polling: 50, timeout: 5_000 });
+  const playbook = await stopReportsRecording(panel);
+
+  const replay = await browser.newPage();
+  const messages = [];
+  const passed = await checkPlaybook(playbook, {
+    launch: async () => ({ newPage: async () => replay, close: async () => {} }),
+    log: message => messages.push(message)
+  });
+  assert.equal(passed, true, JSON.stringify({ steps: playbook.steps, messages }, null, 2));
+  assert.equal(replay.url(), new URL('/reports?tab=all', url).href);
+  assert.equal(await replay.$eval('output', output => output.value), 'CSV exported');
+  for (const selector of ['nav a', 'main button']) {
+    assert.notEqual(await replay.$eval(selector, element => element.id),
+      await fixture.$eval(selector, element => element.id));
+  }
+  assert.deepEqual(playbook.steps, [
+    { type: 'open', url },
+    { type: 'click', text: 'Reports' },
+    { type: 'wait_for', text: 'Export CSV' },
+    { type: 'click', text: 'Export CSV' }
+  ]);
+});
+
+test('records a typed address-bar navigation and browser Back as separate opens', { timeout: 45_000 }, async t => {
+  const recording = await startReportsRecording(t);
+  if (!recording) return;
+  const { fixture, panel, url } = recording;
+  const destination = new URL('/typed-destination', url).href;
+  const session = await fixture.createCDPSession();
+  await Promise.all([
+    fixture.waitForNavigation(),
+    session.send('Page.navigate', { url: destination, transitionType: 'typed' })
+  ]);
+  await panel.waitForFunction(async next => (await chrome.storage.session.get('recording')).recording.steps
+    .some(step => step.type === 'navigate' && step.url === next), { polling: 50, timeout: 5_000 }, destination);
+  const reports = new URL('/reports?tab=all', url).href;
+  await fixture.goBack();
+  await panel.waitForFunction(async previous => {
+    const last = (await chrome.storage.session.get('recording')).recording.steps.at(-1);
+    return last.type === 'navigate' && last.url === previous;
+  }, { polling: 50, timeout: 5_000 }, reports);
+  const playbook = await stopReportsRecording(panel);
+  assert.deepEqual(playbook.steps.filter(step => step.type === 'open'), [
+    { type: 'open', url },
+    { type: 'open', url: destination },
+    { type: 'open', url: reports }
+  ]);
+});
+
+async function startLocalRecording(t, respond, path = '/') {
+  const loaded = await launchExtension(t);
+  if (!loaded) return;
+  const { browser, extensionId } = loaded;
+  const server = createServer((request, response) => {
+    response.setHeader('Content-Type', 'text/html; charset=utf-8');
+    respond(request, response);
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => {
+    server.close();
+    server.closeAllConnections();
+  });
+  const url = new URL(path, `http://127.0.0.1:${server.address().port}`).href;
+  const panel = await browser.newPage();
+  await panel.goto(`chrome-extension://${extensionId}/panel.html`);
+  const fixture = await browser.newPage();
+  await fixture.goto(url);
+  await fixture.bringToFront();
+  assert.deepEqual(await panel.evaluate(() => chrome.runtime.sendMessage({ kind: 'recorder.start' })), { ok: true });
+  return { browser, fixture, panel, url };
+}
+
+const storedStep = { polling: 50, timeout: 5_000 };
+
+async function stopLocalRecording(panel, login) {
+  return panel.evaluate(async loginName => {
+    const result = await chrome.runtime.sendMessage({ kind: 'recorder.stop' });
+    if (!result.ok) throw new Error(result.error);
+    const { recording } = await chrome.storage.session.get('recording');
+    const { convertForReview } = await import(chrome.runtime.getURL('lib/review.js'));
+    const { steps, report } = convertForReview(recording, loginName);
+    return { playbook: { name: 'local-fixture', description: 'Local recorder regression', steps }, report };
+  }, login ?? null);
+}
+
+async function replayLocal(browser, playbook, env = {}) {
+  const context = await browser.createBrowserContext();
+  const replay = await context.newPage();
+  const messages = [];
+  const passed = await checkPlaybook(playbook, {
+    env,
+    launch: async () => ({ newPage: async () => replay, close: async () => {} }),
+    log: message => messages.push(message)
+  });
+  assert.equal(passed, true, messages.join('\n'));
+  assert.equal(messages.filter(message => /— PASS \(/.test(message)).length, playbook.steps.length);
+  return replay;
+}
+
+for (const login of [false, true]) {
+  for (const submit of ['click', 'Enter']) {
+    test(`replays a redirected ${login ? 'sign-in' : 'form'} POST submitted by ${submit}`,
+      { timeout: 45_000 }, async t => {
+        const html = await readFile(new URL('./fixtures/form-submit.html', import.meta.url));
+        const recording = await startLocalRecording(t, (request, response) => {
+          if (request.url === '/submit' && request.method === 'POST') {
+            request.resume();
+            return response.writeHead(302, { Location: '/confirmed', 'Set-Cookie': 'submitted=yes; Path=/' }).end();
+          }
+          if (request.url === '/confirmed') {
+            if (!request.headers.cookie?.includes('submitted=yes')) return response.writeHead(403).end();
+            return response.end('<button id="finish">Finish form</button><output></output>' +
+              '<script>document.querySelector("button").onclick = () => document.querySelector("output").value = "Submitted";</script>');
+          }
+          response.end(html);
+        }, login ? '/signin' : '/plain');
+        if (!recording) return;
+        const { browser, fixture, panel, url } = recording;
+        const visits = await panel.evaluateHandle(() => {
+          const results = [];
+          chrome.webNavigation.onCommitted.addListener(details => {
+            if (details.frameId === 0 && new URL(details.url).pathname === '/confirmed') {
+              results.push([details.transitionType, details.transitionQualifiers]);
+            }
+          });
+          return results;
+        });
+        const username = 'offline@example.test';
+        await fixture.focus('#username');
+        await fixture.type('#username', username);
+        const password = 'LOCAL_FORM_FIXTURE_ONLY';
+        if (login) {
+          await fixture.keyboard.press('Tab');
+          await fixture.type('#password', password);
+        }
+        await Promise.all([fixture.waitForNavigation(), submit === 'click'
+          ? fixture.click('form button') : fixture.keyboard.press('Enter')]);
+        await panel.waitForFunction(async () => (await chrome.storage.session.get('recording')).recording.steps
+          .some(step => step.type === 'navigate' && new URL(step.url).pathname === '/confirmed'), storedStep);
+        assert.deepEqual(await visits.jsonValue(), [['form_submit', ['server_redirect']]]);
+        await fixture.click('#finish');
+        await panel.waitForFunction(async () => (await chrome.storage.session.get('recording')).recording.steps
+          .some(step => step.type === 'click' && step.selectors.flat().includes('aria/Finish form')), storedStep);
+        const { playbook, report } = await stopLocalRecording(panel, login ? 'form-test' : undefined);
+        assert(!JSON.stringify({ playbook, report }).includes(password));
+        const replay = await replayLocal(browser, playbook, login
+          ? { PLAYBOOK_LOGIN_FORM_TEST_USERNAME: username, PLAYBOOK_LOGIN_FORM_TEST_PASSWORD: password }
+          : {});
+        assert.equal(await replay.$eval('output', output => output.value), 'Submitted');
+        const formSteps = login ? [{ type: 'login', name: 'form-test' }] : [
+          { type: 'type', target: 'Username', text: username, ...(submit === 'Enter' ? { submit: true } : {}) },
+          ...(submit === 'click' ? [{ type: 'click', text: 'Continue' }] : [])
+        ];
+        assert.deepEqual(playbook.steps, [
+          { type: 'open', url }, ...formSteps, { type: 'click', text: 'Finish form' }
+        ]);
+      });
+  }
+}
+
+test('replays one click that updates the fragment and then redirects', { timeout: 45_000 }, async t => {
+  const html = await readFile(new URL('./fixtures/fragment-redirect.html', import.meta.url));
+  const recording = await startLocalRecording(t, (request, response) => {
+    if (request.url === '/relay') return response.writeHead(302, { Location: '/reports' }).end();
+    if (request.url === '/reports') {
+      return response.end('<button>Show report</button><output></output>' +
+        '<script>document.querySelector("button").onclick = () => document.querySelector("output").value = "Report visible";</script>');
+    }
+    response.end(html);
+  });
+  if (!recording) return;
+  const { browser, fixture, panel, url } = recording;
+  const visits = await panel.evaluateHandle(origin => {
+    const results = [];
+    const capture = kind => details => {
+      const url = new URL(details.url);
+      if (details.frameId === 0 && url.origin === origin) {
+        results.push({ kind, type: details.transitionType, qualifiers: details.transitionQualifiers });
+      }
+    };
+    chrome.webNavigation.onReferenceFragmentUpdated.addListener(capture('fragment'));
+    chrome.webNavigation.onCommitted.addListener(capture('commit'));
+    return results;
+  }, new URL(url).origin);
+  await fixture.click('a');
+  await fixture.waitForSelector('button', { visible: true });
+  await panel.waitForFunction(async () => (await chrome.storage.session.get('recording')).recording.steps
+    .some(step => step.type === 'navigate' && new URL(step.url).pathname === '/reports'), storedStep);
+  const [fragment, redirect] = await visits.jsonValue();
+  assert.deepEqual(fragment, { kind: 'fragment', type: 'link', qualifiers: [] });
+  assert.equal(redirect.kind, 'commit');
+  assert.equal(redirect.type, 'link');
+  assert(redirect.qualifiers.includes('client_redirect'), JSON.stringify(redirect));
+
+  await fixture.click('button');
+  await panel.waitForFunction(async () => (await chrome.storage.session.get('recording')).recording.steps
+    .some(step => step.type === 'click' && step.selectors.flat().includes('aria/Show report')), storedStep);
+  const { playbook } = await stopLocalRecording(panel);
+  const replay = await replayLocal(browser, playbook);
+  assert.equal(await replay.$eval('output', output => output.value), 'Report visible');
+  assert.deepEqual(playbook.steps, [
+    { type: 'open', url }, { type: 'click', text: 'Reports' }, { type: 'click', text: 'Show report' }
+  ]);
+});
+
+test('keeps a client redirect without a click as an open', { timeout: 45_000 }, async t => {
+  const html = await readFile(new URL('./fixtures/fragment-redirect.html', import.meta.url));
+  const recording = await startLocalRecording(t, (request, response) => {
+    if (request.url === '/relay') return response.writeHead(302, { Location: '/reports' }).end();
+    response.end(request.url === '/reports' ? '<output>Report visible</output>' : html);
+  }, '/automatic');
+  if (!recording) return;
+  const { browser, panel, url } = recording;
+  const destination = new URL('/reports', url).href;
+  await panel.waitForFunction(async target => (await chrome.storage.session.get('recording')).recording.steps
+    .some(step => step.type === 'navigate' && step.url === target), storedStep, destination);
+  const { playbook } = await stopLocalRecording(panel);
+  const replay = await replayLocal(browser, playbook);
+  assert.equal(await replay.$eval('output', output => output.textContent), 'Report visible');
+  assert.deepEqual(playbook.steps, [{ type: 'open', url }, { type: 'open', url: destination }]);
+});
+
+test('replays typing in a late placeholder-only field and a standalone focus click', { timeout: 45_000 }, async t => {
+  const html = await readFile(new URL('./fixtures/search-focus.html', import.meta.url));
+  const recording = await startLocalRecording(t, (_request, response) => response.end(html));
+  if (!recording) return;
+  const { browser, fixture, panel, url } = recording;
+  await fixture.click('button');
+  await fixture.waitForSelector('#search', { visible: true });
+  await fixture.click('#search');
+  await fixture.type('#search', 'building status');
+  await fixture.click('#filter');
+  await panel.waitForFunction(async () => (await chrome.storage.session.get('recording')).recording.steps
+    .some(step => step.type === 'click' && step.selectors.flat().includes('aria/Narrow results')), storedStep);
+
+  const { playbook, report } = await stopLocalRecording(panel);
+  const replay = await replayLocal(browser, playbook);
+  assert.deepEqual(await replay.evaluate(() => ({
+    query: document.querySelector('output').value,
+    focused: document.activeElement.id
+  })), { query: 'building status', focused: 'filter' });
+  assert(report.some(line => /click.*focus-only/i.test(line)));
+  assert.deepEqual(playbook.steps, [
+    { type: 'open', url },
+    { type: 'click', text: 'Open search' },
+    { type: 'wait_for', selector: '#search' },
+    { type: 'type', target: 'Search for dashboards and folders', text: 'building status' },
+    { type: 'click', selector: '#filter' }
+  ]);
+});

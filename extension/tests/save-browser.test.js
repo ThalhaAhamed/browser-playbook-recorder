@@ -1,0 +1,176 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { createAgentWithPlaybook, miaClient, restoreLastBackup, savePlaybook } from '../lib/save-browser.js';
+
+const existing = { name: 'existing', description: '', steps: [{ type: 'say', text: 'Earlier playbook' }] };
+const added = { name: 'new-playbook', description: '', steps: [{ type: 'say', text: 'New playbook' }] };
+const id = 'agent-001';
+
+function fakeStorage() {
+  const values = {};
+  return {
+    values,
+    async get() { return structuredClone(values); },
+    async set(entries) { Object.assign(values, structuredClone(entries)); },
+    async remove(keys) { for (const key of keys) delete values[key]; }
+  };
+}
+
+function setup({ afterPut } = {}) {
+  const config = { AgentConfigID: id, AgentName: 'Repeated name', UpdatedAt: 'initial', Agent: {
+    instructions: 'Keep this configuration.',
+    logins: [{ name: 'saved-login', kind: 'password' }],
+    playbooks: [existing]
+  } };
+  const other = { ...structuredClone(config), AgentConfigID: 'agent-002' };
+  const original = structuredClone(config);
+  const storage = fakeStorage();
+  const puts = [];
+  const fetch = async (url, options) => {
+    assert.equal(url, 'https://api.meetstream.ai/api/v1/mia');
+    assert.equal(options.headers.Authorization, 'Token test-key');
+    if (options.method === 'GET') return Response.json({ agent_configs: [other, config] });
+    assert.equal(options.method, 'PUT');
+    const data = JSON.parse(options.body);
+    assert.equal(data.agent_config_id, id);
+    puts.push(structuredClone(data.agent));
+    config.Agent = data.agent;
+    config.UpdatedAt = `version-${puts.length}`;
+    afterPut?.(config, puts.length);
+    return new Response(null, { status: 200 });
+  };
+  const api = miaClient('test-key', fetch);
+  const args = { id, api, storage, confirm: async () => true };
+  return { config, original, other, puts, storage, args };
+}
+
+test('backs up before confirming and preserves existing playbooks and full Agent data', async () => {
+  const { config, original, other, puts, storage, args } = setup();
+  const key = await savePlaybook(added, { ...args, confirm: async info => {
+    assert.equal(info.config.AgentConfigID, id);
+    assert.deepEqual([info.before, info.after], [1, 2]);
+    assert.deepEqual(Object.values(storage.values), [original]);
+    assert.equal(puts.length, 0);
+    return true;
+  } });
+  assert.match(key, /^agent-backup:agent-001:\d{4}-\d{2}-\d{2}T/);
+  assert.deepEqual(config.Agent, { ...original.Agent, playbooks: [existing, added] });
+  assert.deepEqual(other.Agent, original.Agent);
+  assert.equal(puts.length, 1);
+});
+
+test('aborts on UpdatedAt changes after confirmation and retains the backup', async () => {
+  const { config, original, puts, storage, args } = setup();
+  await assert.rejects(savePlaybook(added, { ...args, confirm: async () => {
+    config.UpdatedAt = 'another-editor';
+    return true;
+  } }), /agent changed/);
+  assert.equal(puts.length, 0);
+  assert.deepEqual(Object.values(storage.values), [original]);
+});
+
+test('restores the full backup when the follow-up GET shows a lost playbook', async () => {
+  const { config, original, puts, storage, args } = setup({ afterPut(config, count) {
+    if (count === 1) config.Agent.playbooks.shift();
+  } });
+  await assert.rejects(savePlaybook(added, args), /restored from backup/);
+  assert.equal(puts.length, 2);
+  assert.deepEqual(puts[1], original.Agent);
+  assert.deepEqual(config.Agent, original.Agent);
+  assert.deepEqual(Object.values(storage.values), [original]);
+});
+
+test('keeps five latest backups per agent and restores the latest by ID', async () => {
+  const { config, original, other, puts, storage, args } = setup();
+  await storage.set({ 'agent-backup:agent-002:earlier': other });
+  let latest;
+  for (let second = 0; second < 7; second++) {
+    latest = await savePlaybook({ ...added, name: `playbook-${second}` }, {
+      ...args, now: () => new Date(Date.UTC(2026, 0, 1, 0, 0, second))
+    });
+  }
+  assert.equal(Object.keys(storage.values).filter(key => key.startsWith(`agent-backup:${id}:`)).length, 5);
+  assert.deepEqual(storage.values['agent-backup:agent-002:earlier'], other);
+  assert.deepEqual(storage.values[latest].Agent.playbooks[0], original.Agent.playbooks[0]);
+  await restoreLastBackup({ ...args, confirm: async info => {
+    assert.deepEqual([info.before, info.after], [8, 7]);
+    return true;
+  } });
+  assert.deepEqual(puts.at(-1), storage.values[latest].Agent);
+  assert.deepEqual(config.Agent, storage.values[latest].Agent);
+});
+
+test('rejects duplicate names, full agents, missing logins, and cancellation before a PUT', async () => {
+  const { config, puts, args } = setup();
+  const unexpectedConfirm = () => assert.fail('confirmation called on invalid playbook');
+  await assert.rejects(savePlaybook(existing, { ...args, confirm: unexpectedConfirm }), /already exists/);
+  await assert.rejects(savePlaybook({ ...added, steps: [{ type: 'login', name: 'unknown' }] },
+    { ...args, confirm: unexpectedConfirm }), /login is missing/);
+  await assert.rejects(savePlaybook(added, { ...args, confirm: () => false }), /cancelled/);
+  config.Agent.playbooks = Array.from({ length: 20 }, (_, index) => ({ ...existing, name: `pb-${index}` }));
+  await assert.rejects(savePlaybook(added, { ...args, confirm: unexpectedConfirm }), /at least 20 playbooks/);
+  assert.equal(puts.length, 0);
+});
+
+function setupCreate({ alterCreated, responseId = 'new-agent' } = {}) {
+  const template = { AgentConfigID: id, AgentName: 'Template', UserID: 'owner', UpdatedAt: 'initial',
+    Mode: 'pipeline', Model: { provider: 'openai', model: 'fixture' }, Voice: { voice_id: 'fixture' },
+    Transcriber: { provider: 'deepgram' }, WakeWord: { enabled: false }, Avatar: { enabled: true },
+    Agent: { instructions: 'Keep these settings', tools: ['current_time'], playbooks: [existing],
+      logins: [{ name: 'saved-login', kind: 'password' }] } };
+  const calls = [];
+  let created;
+  const api = miaClient('test-key', async (url, request) => {
+    assert.equal(url, 'https://api.meetstream.ai/api/v1/mia');
+    calls.push(request.method);
+    if (request.method === 'GET') return Response.json({ agent_configs: [template, ...(created ? [created] : [])] });
+    assert.equal(request.method, 'POST', 'Creating an agent must never write to another agent');
+    const body = JSON.parse(request.body);
+    created = { AgentConfigID: 'new-agent', AgentName: body.agent_name, Agent: structuredClone(body.agent) };
+    alterCreated?.(created);
+    calls.push(body);
+    return Response.json({ agent_config_id: responseId });
+  });
+  return { template, calls, args: { templateId: id, api, confirm: () => true } };
+}
+
+test('creates a new agent from selected settings and verifies the new ID', async () => {
+  const { template, calls, args } = setupCreate();
+  const original = structuredClone(template);
+  const playbook = { ...added, steps: [{ type: 'login', name: 'saved-login' }, ...added.steps,
+    { type: 'login', name: 'saved-login' }] };
+  const result = await createAgentWithPlaybook(playbook, { ...args, name: ' Renamed agent ', confirm: info => {
+    assert.deepEqual(calls, ['GET']);
+    assert.equal(info.name, 'Renamed agent');
+    assert.equal(info.template.AgentConfigID, id);
+    return true;
+  } });
+  assert.deepEqual(calls, ['GET', 'POST', {
+    agent_name: 'Renamed agent', mode: 'pipeline', model: template.Model, voice: template.Voice,
+    transcriber: template.Transcriber, wake_word: template.WakeWord,
+    agent: { instructions: 'Keep these settings', tools: ['current_time', 'screen'], playbooks: [playbook],
+      logins: [{ name: 'saved-login', kind: 'password' }] }
+  }, 'GET']);
+  assert.deepEqual(result, { id: 'new-agent', name: 'Renamed agent', logins: ['saved-login'] });
+  assert.deepEqual(template, original);
+});
+
+test('defaults the agent name to the playbook name and preserves a single screen tool', async () => {
+  const { template, calls, args } = setupCreate();
+  template.Mode = 'realtime';
+  template.Voice = template.Transcriber = template.WakeWord = null;
+  template.Agent.tools = ['screen', 'current_time'];
+  const result = await createAgentWithPlaybook(added, args);
+  assert.equal(result.name, added.name);
+  assert.deepEqual(result.logins, []);
+  assert.deepEqual(calls[2], { agent_name: added.name, mode: 'realtime', model: template.Model,
+    agent: { instructions: 'Keep these settings', tools: ['screen', 'current_time'], playbooks: [added] } });
+});
+
+test('does not POST after cancellation or modify any agent when a new agent fails verification', async () => {
+  const { calls, args } = setupCreate({ alterCreated(config) { config.Agent.playbooks = [existing]; } });
+  await assert.rejects(createAgentWithPlaybook(added, { ...args, confirm: () => false }), /cancelled/);
+  assert.deepEqual(calls, ['GET']);
+  await assert.rejects(createAgentWithPlaybook(added, args), /could not be verified.*new-agent/);
+  assert.deepEqual(calls.filter(item => typeof item === 'string'), ['GET', 'GET', 'POST', 'GET']);
+});

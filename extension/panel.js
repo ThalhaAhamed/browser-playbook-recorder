@@ -1,0 +1,414 @@
+import { validatePlaybook } from './core/playbook.js';
+import { draftDescription, nextDescription } from './lib/describe.js';
+import { hasSignIn, loginNamePattern, newLoginFor, referencedLogins } from './lib/logins.js';
+import { convertForReview, privateWarning } from './lib/review.js';
+import { createAgentWithPlaybook, keySetting, miaClient, restoreLastBackup, savePlaybook } from './lib/save-browser.js';
+import { shouldWarnAboutVision } from './lib/vision.js';
+
+const byId = id => document.getElementById(id);
+const storage = chrome.storage.local;
+const selectAgent = byId('agent');
+const selectLogin = byId('login');
+const stepList = byId('steps');
+const form = byId('playbook');
+const saveStatus = byId('save-status');
+const destination = byId('destination');
+const playbookName = byId('name');
+const newAgentName = byId('agent-name');
+const loginReminders = byId('login-reminders');
+const description = byId('description');
+const newLoginName = byId('new-login');
+const newLoginValue = '__new__';
+const loginValue = () => selectLogin.value === newLoginValue ? newLoginName.value.trim() : selectLogin.value;
+let descriptionWritten = false;
+let recording;
+let reviewedId;
+let reviewedLogin = '';
+let agents = [];
+let steps = [];
+let acting = false;
+let recordingAction = false;
+let conversionError = false;
+
+const node = (tag, text) => {
+  const element = document.createElement(tag);
+  if (text !== undefined) element.textContent = text;
+  return element;
+};
+const option = (label, value) => new Option(label, value);
+const shortId = id => id.length > 8 ? `${id.slice(0, 8)}…` : id;
+const agentLabel = config => `${config.AgentName || 'Unnamed agent'} (${shortId(config.AgentConfigID)})`;
+const createsAgent = () => destination.value === 'new';
+
+function updateControls() {
+  byId('record').disabled = acting || recordingAction || Boolean(recording?.active);
+  byId('stop').disabled = recordingAction || !recording?.active;
+  byId('discard').disabled = acting || recordingAction || !recording;
+  byId('save').disabled = acting || recordingAction || Boolean(recording?.active) || conversionError || !steps.length || !selectAgent.value;
+  byId('restore').disabled = acting || createsAgent() || !selectAgent.value;
+  destination.disabled = acting;
+  byId('add-say').disabled = acting || recordingAction || Boolean(recording?.active) || conversionError;
+}
+
+function renderDestination() {
+  const isNew = createsAgent();
+  byId('agent-name-label').hidden = !isNew;
+  byId('agent-name-help').hidden = !isNew;
+  byId('agent-label').textContent = isNew ? 'Template agent' : 'Existing agent';
+  selectAgent.options[0].textContent = isNew ? 'Choose a template agent' : 'Choose an agent';
+  byId('save').textContent = isNew ? 'Save as NEW agent' : 'Add to existing agent';
+  byId('restore').hidden = isNew;
+  updateControls();
+}
+
+const titles = { open: 'Open page', click: 'Click', type: 'Type', key: 'Press keys', scroll: 'Scroll',
+  wait_for: 'Wait', say: 'Say', login: 'Log in' };
+
+function renderSteps() {
+  stepList.replaceChildren(...steps.map((step, index) => {
+    const row = node('li');
+    row.append(node('strong', titles[step.type]));
+    const field = (labelText, input) => {
+      const label = node('label', labelText);
+      label.append(input);
+      row.append(label);
+      return input;
+    };
+    const text = (key, label, tag = 'input') => {
+      const control = node(tag);
+      control.className = tag === 'textarea' ? 'textarea' : 'input';
+      control.value = step[key] ?? '';
+      control.addEventListener('input', () => { step[key] = control.value; });
+      field(label, control);
+    };
+    const choice = (key, label, values) => {
+      const control = node('select');
+      control.className = 'select';
+      control.append(...values.map(([label, value]) => option(label, value)));
+      control.value = step[key] ?? '';
+      control.addEventListener('change', () => {
+        if (control.value) step[key] = control.value;
+        else delete step[key];
+      });
+      field(label, control);
+    };
+    const target = (textKey, cssLabel) => {
+      const key = Object.hasOwn(step, 'selector') ? 'selector' : textKey;
+      const control = node('select');
+      control.className = 'select';
+      control.append(option('Text or label', textKey), option('CSS selector', 'selector'));
+      control.value = key;
+      control.addEventListener('change', () => {
+        step[control.value] = step[key];
+        delete step[key];
+        renderSteps();
+        stepList.children[index]?.querySelector('select')?.focus();
+      });
+      field('Target by', control);
+      text(key, key === 'selector' ? cssLabel : 'Target text');
+    };
+
+    switch (step.type) {
+      case 'open': text('url', 'URL'); break;
+      case 'click': target('text', 'CSS selector'); break;
+      case 'type': {
+        target('target', 'CSS selector');
+        text('text', 'Text to type', 'textarea');
+        const submit = node('input');
+        submit.type = 'checkbox';
+        submit.checked = step.submit === true;
+        submit.addEventListener('change', () => {
+          if (submit.checked) step.submit = true;
+          else delete step.submit;
+        });
+        field('Submit with Enter', submit).parentElement.className = 'actions';
+        break;
+      }
+      case 'key': text('keys', 'Keys'); break;
+      case 'scroll':
+        choice('direction', 'Direction', [['Up', 'up'], ['Down', 'down'], ['Top', 'top'], ['Bottom', 'bottom']]);
+        choice('amount', 'Amount', [['Default', ''], ['Line', 'line'], ['Half page', 'half'], ['Page', 'page']]);
+        break;
+      case 'wait_for': {
+        target('text', 'CSS selector');
+        const timeout = node('input');
+        timeout.className = 'input';
+        timeout.type = 'number';
+        timeout.min = '1';
+        timeout.value = step.timeout_ms ?? '';
+        timeout.addEventListener('input', () => {
+          if (timeout.value) step.timeout_ms = timeout.valueAsNumber;
+          else delete step.timeout_ms;
+        });
+        field('Timeout (ms)', timeout);
+        break;
+      }
+      case 'say': text('text', 'Text to say', 'textarea'); break;
+      case 'login': text('name', 'Login name'); break;
+    }
+
+    const actions = node('div');
+    actions.className = 'actions';
+    function button(label, disabled, action) {
+      const control = node('button', label);
+      control.className = 'btn';
+      control.type = 'button';
+      control.disabled = disabled;
+      control.setAttribute('aria-label', `${label} step ${index + 1}`);
+      control.addEventListener('click', action);
+      actions.append(control);
+    }
+    function move(direction) {
+      const to = index + direction;
+      [steps[index], steps[to]] = [steps[to], steps[index]];
+      renderSteps();
+      stepList.children[to]?.querySelector('input, select, textarea')?.focus();
+    }
+    button('Move up', index === 0, () => move(-1));
+    button('Move down', index === steps.length - 1, () => move(1));
+    button('Delete', false, () => {
+      steps.splice(index, 1);
+      renderSteps();
+      updateControls();
+      (stepList.children[Math.min(index, steps.length - 1)]?.querySelector('input, select, textarea') ?? byId('add-say')).focus();
+    });
+    row.append(actions);
+    return row;
+  }));
+}
+
+function renderReview() {
+  const login = loginValue();
+  if (!recording || recording.active || (reviewedId === recording.id && reviewedLogin === login)) return;
+  if (reviewedId === recording.id && reviewedLogin && login && !conversionError) {
+    // Keep manual edits when switching between available logins.
+    for (const step of steps) if (step.type === 'login' && step.name === reviewedLogin) step.name = login;
+    reviewedLogin = login;
+    renderSteps();
+    return;
+  }
+  if (reviewedId !== recording.id) {
+    description.value = nextDescription(description.value, descriptionWritten, draftDescription(recording, { name: playbookName.value }));
+  }
+  reviewedId = recording.id;
+  reviewedLogin = login;
+  conversionError = false;
+  let lines = [];
+  let message = '';
+  try {
+    ({ steps, report: lines } = convertForReview(recording, login || undefined));
+  } catch (error) {
+    steps = [];
+    conversionError = true;
+    message = error.message.includes('Secret recorded in field')
+      ? 'Choose a login below, or New login…, for the recorded sign-in.'
+      : error.message;
+  }
+  byId('conversion-error').textContent = message;
+  byId('conversion-error').hidden = !message;
+  byId('report-lines').replaceChildren(...lines.map(line => node('li', line)));
+  byId('report').hidden = !lines.length;
+  const hasPrivate = lines.some(line => /cloud browser may not reach/i.test(line));
+  byId('private-warning').hidden = !hasPrivate;
+  byId('private-warning').textContent = privateWarning;
+  renderSteps();
+}
+
+function renderRecording(value) {
+  recording = value;
+  byId('recording-status').textContent = recording?.active
+    ? `Recording one tab · ${recording.steps.length} captured steps`
+    : recording?.notice || (recording ? 'Recording stopped. Review your playbook steps.' : 'Ready to record the active tab.');
+  if (!recording) {
+    steps = [];
+    reviewedId = undefined;
+    renderSteps();
+  }
+  renderLogins();
+  updateControls();
+}
+
+function renderNewLogin() {
+  const isNew = selectLogin.value === newLoginValue;
+  byId('new-login-label').hidden = !isNew;
+  byId('new-login-help').hidden = !isNew;
+  if (isNew && !newLoginName.value) newLoginName.value = newLoginFor(recording)?.name ?? '';
+}
+
+function renderLogins() {
+  const agent = agents.find(config => config.AgentConfigID === selectAgent.value);
+  const visionWarning = byId('vision-warning');
+  const warn = shouldWarnAboutVision(agent);
+  visionWarning.textContent = warn
+    ? "This agent's model may not be able to see images. MIA needs that to share its screen. You can still save."
+    : '';
+  visionWarning.hidden = !warn;
+  const logins = Array.isArray(agent?.Agent?.logins) ? agent.Agent.logins : [];
+  const previous = selectLogin.value;
+  selectLogin.replaceChildren(option('No login', ''), ...logins.filter(login => login?.name)
+    .map(login => option(login.name, login.name)),
+    ...(hasSignIn(recording) && !recording.active ? [option('New login…', newLoginValue)] : []));
+  if ([...selectLogin.options].some(item => item.value === previous)) selectLogin.value = previous;
+  renderNewLogin();
+  renderReview();
+  updateControls();
+}
+
+const client = async () => miaClient((await storage.get(keySetting))[keySetting]);
+
+async function refreshAgents() {
+  const status = byId('agents-status');
+  byId('refresh').disabled = true;
+  status.textContent = 'Loading agents…';
+  try {
+    const selected = selectAgent.value;
+    agents = (await (await client()).list()).filter(config => typeof config?.AgentConfigID === 'string' && config.AgentConfigID);
+    selectAgent.replaceChildren(option('Choose an agent', ''), ...agents.map(config => option(agentLabel(config), config.AgentConfigID)));
+    if (agents.some(config => config.AgentConfigID === selected)) selectAgent.value = selected;
+    renderLogins();
+    renderDestination();
+    status.textContent = agents.length ? '' : 'No agents found for this key.';
+  } catch (error) {
+    status.textContent = error.message;
+  } finally {
+    byId('refresh').disabled = false;
+  }
+}
+
+function confirmChange(action, { config, before, after, template, name }) {
+  const dialog = byId('confirm');
+  const title = { new: 'Create a new agent?', existing: 'Add playbook to this agent?', restore: 'Restore last backup?' };
+  const label = { new: 'Create agent', existing: 'Add playbook', restore: 'Restore' };
+  byId('confirm-title').textContent = title[action];
+  byId('confirm-agent').textContent = action === 'new' ? `Create ${name} using ${agentLabel(template)} as the template.` : agentLabel(config);
+  byId('confirm-count').textContent = action === 'new' ? 'Playbooks 0 → 1' : `Playbooks ${before} → ${after}`;
+  byId('confirm-description').hidden = action !== 'restore';
+  byId('confirm-action').textContent = label[action];
+  dialog.returnValue = '';
+  return new Promise(resolve => {
+    dialog.addEventListener('close', () => resolve(dialog.returnValue === 'confirm'), { once: true });
+    dialog.showModal();
+  });
+}
+
+// The extension cannot see whether the account already saved a password, so it always offers the tab.
+function renderPasswordReminders(agentId, names) {
+  loginReminders.replaceChildren(...names.map(name => {
+    const item = node('li', `Save the password for ${name} once. MIA reuses it on every agent with this login name. `);
+    const open = node('button', 'Open Logins tab (if not saved yet)');
+    open.className = 'btn btn-link';
+    open.type = 'button';
+    open.addEventListener('click', async () => {
+      const status = item.querySelector('[role=status]') ?? item.appendChild(node('span'));
+      status.setAttribute('role', 'status');
+      status.textContent = '';
+      const result = await chrome.runtime.sendMessage({ kind: 'login.open', name, agentId }).catch(() => null);
+      if (!result?.ok) status.textContent = ' Type the password on the Logins tab.';
+    });
+    item.append(open);
+    return item;
+  }));
+  loginReminders.hidden = !names.length;
+}
+
+// A playbook saved without a login step needs no password prefill.
+const forgetCredential = () => chrome.runtime.sendMessage({ kind: 'login.forget' }).catch(() => {});
+
+async function runMutation(action) {
+  if (acting) return;
+  acting = true;
+  updateControls();
+  saveStatus.textContent = '';
+  loginReminders.replaceChildren();
+  loginReminders.hidden = true;
+  const id = selectAgent.value;
+  try {
+    await navigator.locks.request(`mia-agent:${id}`, async () => {
+      const args = { id, api: await client(), storage, confirm: info => confirmChange(action, info) };
+      if (action === 'restore') {
+        await restoreLastBackup(args);
+        saveStatus.textContent = 'Agent restored from the last backup.';
+        return;
+      }
+      const playbook = validatePlaybook({ name: playbookName.value, description: description.value, steps: structuredClone(steps) });
+      let newLogin;
+      if (selectLogin.value === newLoginValue) {
+        if (!loginNamePattern.test(newLoginName.value.trim())) throw new Error('Enter a valid new login name.');
+        newLogin = newLoginFor(recording, newLoginName.value.trim());
+      }
+      if (action === 'new') {
+        const result = await createAgentWithPlaybook(playbook, { ...args, newLogin, templateId: id, name: newAgentName.value.trim() || playbook.name });
+        saveStatus.textContent = `Playbook saved and verified on ${result.name} (${shortId(result.id)}).`;
+        renderPasswordReminders(result.id, result.logins);
+        if (!result.logins.length) forgetCredential();
+        return;
+      }
+      await savePlaybook(playbook, { ...args, newLogin });
+      saveStatus.textContent = 'Playbook saved and verified.';
+      renderPasswordReminders(id, referencedLogins(playbook));
+      if (!referencedLogins(playbook).length) forgetCredential();
+    });
+  } catch (error) {
+    saveStatus.textContent = error.message;
+  } finally {
+    acting = false;
+    updateControls();
+  }
+}
+
+async function toggleRecording(action) {
+  recordingAction = true;
+  updateControls();
+  try {
+    const result = await chrome.runtime.sendMessage({ kind: `recorder.${action}` });
+    if (!result?.ok) throw new Error(result?.error || 'Recorder did not respond.');
+  } catch (error) {
+    byId('recording-status').textContent = error.message;
+  } finally {
+    recordingAction = false;
+    updateControls();
+  }
+}
+
+byId('options').addEventListener('click', () => chrome.runtime.openOptionsPage());
+byId('refresh').addEventListener('click', refreshAgents);
+byId('record').addEventListener('click', () => toggleRecording('start'));
+byId('stop').addEventListener('click', () => toggleRecording('stop'));
+byId('discard').addEventListener('click', () => toggleRecording('discard'));
+destination.addEventListener('change', renderDestination);
+playbookName.addEventListener('input', () => { newAgentName.placeholder = playbookName.value; });
+selectAgent.addEventListener('change', renderLogins);
+description.addEventListener('input', () => { descriptionWritten = true; });
+byId('redraft').addEventListener('click', () => {
+  if (!recording || recording.active) return;
+  description.value = draftDescription(recording, { name: playbookName.value });
+  descriptionWritten = false;
+});
+selectLogin.addEventListener('change', () => { renderNewLogin(); renderReview(); updateControls(); });
+newLoginName.addEventListener('input', () => { renderReview(); updateControls(); });
+// The prefill script on the Logins tab reports whether it found the form.
+chrome.runtime.onMessage.addListener(message => {
+  if (message?.kind !== 'login.prefilled') return;
+  const item = [...loginReminders.children].find(entry => entry.textContent.startsWith(`Save the password for ${message.name} `));
+  if (!item) return;
+  const status = item.querySelector('[role=status]') ?? item.appendChild(node('span'));
+  status.setAttribute('role', 'status');
+  status.textContent = message.ok ? ' Filled in. Check it and click Save password on the Logins tab.' : ' Type the password on the Logins tab.';
+});
+byId('add-say').addEventListener('click', () => {
+  steps.push({ type: 'say', text: '' });
+  renderSteps();
+  updateControls();
+  stepList.lastElementChild?.querySelector('textarea')?.focus();
+});
+form.addEventListener('submit', event => { event.preventDefault(); void runMutation(destination.value); });
+byId('restore').addEventListener('click', () => { if (!createsAgent()) void runMutation('restore'); });
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area === 'session' && changes.recording) renderRecording(changes.recording.newValue);
+  if (area === 'local' && changes[keySetting]) void refreshAgents();
+});
+
+const initial = await chrome.storage.session.get('recording');
+renderRecording(initial.recording);
+renderDestination();
+void refreshAgents();

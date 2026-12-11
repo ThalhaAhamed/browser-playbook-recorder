@@ -1,0 +1,10 @@
+# Changelog
+
+## Unreleased
+
+- Browser Playbook Recorder records a walkthrough, converts it to a MIA playbook, and saves it as a new agent or appends it to an existing one, with backup and restore.
+- Login steps with save-once passwords and a dashboard prefill helper.
+- CLI converter: `convert`, `check`, `save` and `restore` for Chrome DevTools Recorder exports.
+- The recorder handles repeated button text, late-loading content and client-side routing, and warns when an agent's model may not be able to see images.
+- Replay handles form submissions, redirect chains and focus-only text field clicks, and Logins prefill fills only the selected card's username and password.
+- Offline tests.

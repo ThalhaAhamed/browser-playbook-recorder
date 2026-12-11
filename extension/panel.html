@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Browser Playbook Recorder</title>
+  <link rel="stylesheet" href="ui.css">
+  <script type="module" src="panel.js"></script>
+</head>
+<body>
+  <main>
+    <header>
+      <h1>Browser Playbook Recorder</h1>
+      <button class="btn btn-link" id="options" type="button">Options</button>
+    </header>
+    <section aria-label="Recording">
+      <div class="actions">
+        <button class="btn btn-primary" id="record" type="button">Record</button>
+        <button class="btn" id="stop" type="button" disabled>Stop</button>
+        <button class="btn" id="discard" type="button" disabled>Discard recording</button>
+      </div>
+      <p id="recording-status" role="status">Ready to record the active tab.</p>
+    </section>
+    <form id="playbook">
+      <label>Playbook name
+        <input class="input" id="name" required maxlength="40" pattern="[a-z0-9][a-z0-9_\-]{0,39}" aria-describedby="name-help">
+      </label>
+      <small id="name-help">1–40 characters. Start with a lowercase letter or number. Use lowercase letters, numbers, underscores, or hyphens.</small>
+      <label>Description <textarea class="textarea" id="description" rows="2" aria-describedby="description-help"></textarea></label>
+      <small id="description-help">MIA uses this to decide when to run the playbook.</small>
+      <button class="btn btn-link" id="redraft" type="button">Redraft</button>
+      <label>Save destination
+        <select class="select" id="destination">
+          <option value="new" selected>Save as NEW agent</option>
+          <option value="existing">Add to existing agent</option>
+        </select>
+      </label>
+      <label id="agent-name-label">New agent name <input class="input" id="agent-name" aria-describedby="agent-name-help"></label>
+      <small id="agent-name-help">Defaults to the playbook name.</small>
+      <label><span id="agent-label">Template agent</span> <select class="select" id="agent" required><option value="">Choose a template agent</option></select></label>
+      <button class="btn btn-link" id="refresh" type="button">Refresh agents</button>
+      <p id="agents-status" role="status"></p>
+      <p id="vision-warning" class="warning" role="status" hidden></p>
+      <label>Login <select class="select" id="login"><option value="">No login</option></select></label>
+      <label id="new-login-label" hidden>New login name
+        <input class="input" id="new-login" maxlength="40" pattern="[a-z0-9][a-z0-9_\-]{0,39}" aria-describedby="new-login-help">
+      </label>
+      <small id="new-login-help" hidden>Saved on the agent with the sign-in page and its domain. Same rules as the playbook name.</small>
+      <section aria-labelledby="steps-title">
+        <header>
+          <h2 id="steps-title">Playbook steps</h2>
+          <button class="btn" id="add-say" type="button">Add Say step</button>
+        </header>
+        <p id="conversion-error" role="alert" hidden></p>
+        <ol id="steps"></ol>
+      </section>
+      <details id="report" open hidden>
+        <summary>Converter report</summary>
+        <p id="private-warning" class="warning" hidden>MIA's cloud browser may not reach this site</p>
+        <ul id="report-lines"></ul>
+      </details>
+      <div class="actions">
+        <button class="btn btn-primary" id="save" type="submit" disabled>Save as NEW agent</button>
+        <button class="btn" id="restore" type="button" disabled hidden>Restore last backup</button>
+      </div>
+      <p id="save-status" role="status"></p>
+      <ul id="login-reminders" aria-live="polite" hidden></ul>
+    </form>
+  </main>
+  <dialog class="modal" id="confirm" aria-labelledby="confirm-title">
+    <form method="dialog" class="modal-box">
+      <h2 id="confirm-title"></h2>
+      <p id="confirm-agent"></p>
+      <p id="confirm-count"></p>
+      <p id="confirm-description" hidden>Restoring replaces the entire Agent configuration with the local backup.</p>
+      <div class="modal-action actions">
+        <button class="btn" value="cancel" autofocus>Cancel</button>
+        <button class="btn btn-primary" id="confirm-action" value="confirm"></button>
+      </div>
+    </form>
+  </dialog>
+</body>
+</html>

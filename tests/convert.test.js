@@ -1,0 +1,110 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { fileURLToPath } from 'node:url';
+import test from 'node:test';
+import { mapRecording } from '../src/core/convert.js';
+
+const fixture = name => JSON.parse(readFileSync(new URL('./fixtures/' + name + '.json', import.meta.url), 'utf8'));
+const flags = { name: 'demo', description: 'Demo' };
+
+test('maps supported Recorder steps and reports every input in order', () => {
+  const recording = fixture('recorder-steps');
+  const { playbook, report } = mapRecording(recording, flags);
+  assert.deepEqual(playbook.steps, [
+    { type: 'open', url: 'https://example.com/' },
+    { type: 'click', text: 'Go' },
+    { type: 'click', selector: 'button.next' },
+    { type: 'click', text: 'Continue' },
+    { type: 'type', target: 'Search', text: 'hello', submit: true },
+    { type: 'type', selector: 'input.q', text: 'world' },
+    { type: 'key', keys: 'Control+A' },
+    { type: 'scroll', direction: 'down', amount: 'page' },
+    { type: 'wait_for', text: 'Ready', timeout_ms: 1234 },
+    { type: 'wait_for', selector: '#result' },
+    { type: 'wait_for', selector: '#done' },
+    { type: 'scroll', direction: 'up', amount: 'line' }
+  ]);
+  assert.equal(report.length, recording.steps.length);
+  assert.match(report[0], /dropped — Viewport/);
+  for (const index of [3, 8, 9, 11, 13, 14, 16]) assert.match(report[index], /— merged/);
+  for (const index of [6, 20, 21, 22, 23, 24, 25, 26, 27, 28, 30]) {
+    assert.match(report[index], /— dropped-with-warning/);
+  }
+});
+
+test('maps Space and waits with explicit default conditions', () => {
+  const steps = [
+    { type: 'keyDown', key: ' ' }, { type: 'keyUp', key: ' ' },
+    { type: 'waitForElement', selectors: [['#ready']], count: 1, operator: '>=', visible: true }
+  ];
+  const { playbook, report } = mapRecording({ steps }, flags);
+  assert.deepEqual(playbook.steps, [{ type: 'key', keys: 'Space' }, { type: 'wait_for', selector: '#ready' }]);
+  assert.match(report[1], /merged/);
+});
+
+test('rounds medium scrolls and warns on the specified private hosts', () => {
+  const hosts = ['localhost', '10.0.1.2', '172.16.0.1', '172.31.0.1', '192.168.9.4', '127.0.1.1',
+    'app.local', 'app.internal', 'app.lan', 'app.corp', '[0:0:0:0:0:0:0:1]',
+    '172.32.0.1', 'example.com', '[2001:db8::1]'];
+  const steps = hosts.map(host => ({ type: 'navigate', url: 'http://' + host + '/' }));
+  steps.push({ type: 'scroll', y: 300 });
+  const { playbook, report } = mapRecording({ steps }, flags);
+  assert.deepEqual(playbook.steps.at(-1), { type: 'scroll', direction: 'down', amount: 'half' });
+  assert.equal(report.filter(line => line.includes('cloud browser may not reach')).length, 11);
+});
+
+test('replaces a username, password and submit click, including its redundant navigation', () => {
+  const recording = fixture('recorder-login');
+  const result = mapRecording(recording, { ...flags, login: 'work-login' });
+  assert.deepEqual(result.playbook.steps, [
+    { type: 'open', url: 'https://example.com/login' }, { type: 'login', name: 'work-login' }
+  ]);
+  assert.equal(result.report.filter(line => line.includes('replaced-by-login')).length, 3);
+  assert.match(result.report[4], /merged/);
+  for (const step of recording.steps.slice(1, 3)) {
+    assert.equal(JSON.stringify(result).includes(step.value), false);
+  }
+});
+
+test('replaces a sign-in Enter pair and fails closed for secrets outside sign-in', () => {
+  const recording = fixture('recorder-login');
+  const password = recording.steps[2].value;
+  recording.steps.splice(3, 2, { type: 'keyDown', key: 'Enter' }, { type: 'keyUp', key: 'Enter' });
+  const withLogin = { ...flags, login: 'work-login' };
+  assert.equal(mapRecording(recording, withLogin).report.filter(line => line.includes('replaced-by-login')).length, 4);
+  const safeError = error => /Logins tab.*--login/.test(error.message) && !error.message.includes(password);
+  assert.throws(() => mapRecording(recording, flags), safeError);
+  assert.throws(() => mapRecording({ steps: [recording.steps[2]] }, withLogin), safeError);
+  assert.throws(() => mapRecording(recording, { ...withLogin, description: 'Repeated ' + password }), safeError);
+});
+
+test('matches secret fields in any selector, even unsupported frames and selectors', () => {
+  for (const field of ['pass', 'passcode', 'pwd', 'PIN', 'OTP', 'secret', 'token', 'api-key']) {
+    const steps = [{ type: 'change', frame: [0], selectors: [['#input'], ['xpath//' + field]], value: 'password-value' }];
+    assert.throws(() => mapRecording({ steps }, { ...flags, login: 'work-login' }), /Logins tab/);
+  }
+});
+
+test('CLI output and report files exclude recorded credentials', t => {
+  const cwd = mkdtempSync(tmpdir() + '/mia-convert-');
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const cli = fileURLToPath(new URL('../src/cli.js', import.meta.url));
+  const input = fileURLToPath(new URL('./fixtures/recorder-login.json', import.meta.url));
+  const args = [cli, 'convert', input, '--name', 'demo', '--description', 'Example'];
+  const secret = fixture('recorder-login').steps[2].value;
+  const denied = spawnSync(process.execPath, args, { cwd, encoding: 'utf8' });
+  assert.equal(denied.status, 1);
+  assert.match(denied.stderr, /Logins tab/);
+  assert.equal((denied.stdout + denied.stderr).includes(secret), false);
+  assert.deepEqual(readdirSync(cwd), []);
+
+  const converted = spawnSync(process.execPath, [...args, '--login', 'work-login'], { cwd, encoding: 'utf8' });
+  assert.equal(converted.status, 0, converted.stderr);
+  const report = readFileSync(cwd + '/playbook.report.txt', 'utf8');
+  const playbook = readFileSync(cwd + '/playbook.json', 'utf8');
+  assert.equal(converted.stdout.replace(/\r\n/g, '\n'), report);
+  assert.match(report, /replaced-by-login/);
+  assert.equal((playbook + report + converted.stderr).includes(secret), false);
+});

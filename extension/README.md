@@ -1,0 +1,47 @@
+# Browser Playbook Recorder for MeetStream MIA
+
+Record a workflow in Chrome, review it, and save it as a playbook on your MIA agent.
+
+[![Node.js 20+](https://img.shields.io/badge/Node.js-20%2B-339933)](https://nodejs.org/) [![License MIT](https://img.shields.io/badge/License-MIT-blue.svg)](../LICENSE) [![MeetStream](https://img.shields.io/badge/MeetStream-API-5755d9)](https://meetstream.ai)
+
+## Installation
+
+1. From the repository root, run `node extension/build.mjs`. This copies the shared converter and playbook helpers into the extension.
+2. In Chrome 116 or later, open `chrome://extensions`, turn on **Developer mode**, and select **Load unpacked**. Choose the `extension` folder.
+3. Open the extension's side panel from the toolbar, select **Options**, and enter your MeetStream API key. Save it and choose **Test key** to check how many agents the key can access. The key is masked and stored only in Chrome's local extension storage.
+
+## How it works
+
+1. Open the starting page, choose **Record**, and perform the workflow in that tab. Choose **Stop** when finished, or **Discard recording** to drop it.
+2. Name the playbook and add a description. Review the converter report and edit, delete, or reorder steps as needed. Use **Add Say step** for something MIA should say in the meeting.
+3. **Save as NEW agent** is selected by default. Choose a template agent by name and short ID. The new agent's name defaults to the playbook name and can be edited. Confirm to copy the template settings, enable the `screen` tool, and create a new agent with the reviewed playbook. Template playbooks stay on the template agent. Logins the playbook uses are copied as metadata (name, kind, start URL, allowed domains) and checked on the new agent after saving.
+4. To append to an agent, select **Add to existing agent** and choose the destination. Confirm the before-and-after count. The recorder backs up the full agent configuration, checks for changes made during confirmation, appends the playbook, and verifies that the existing playbooks are still there. If verification fails, it attempts to restore the backup.
+5. **Restore last backup** is available when adding to an existing agent. It replaces the selected agent's full `Agent` section with the latest local backup after confirmation. The extension retains the five latest backups for each agent.
+
+The panel warns when the selected template or existing agent reports a model outside the known image-capable families. You can still save the playbook.
+
+- **Test key**, the agent picker, and save verification read the agent list. [MeetStream `GET /api/v1/mia`](https://docs.meetstream.ai/guides/mia/mia-api-guide#get-apiv1mia)
+- **Save as NEW agent** creates a configuration and verifies the playbook on the returned ID. [MeetStream `POST /api/v1/mia`](https://docs.meetstream.ai/guides/mia/mia-api-guide#post-apiv1mia)
+- **Add to existing agent** and **Restore last backup** write the full `Agent` section by config ID. [MeetStream `PUT /api/v1/mia`](https://docs.meetstream.ai/guides/mia/mia-api-guide#put-apiv1mia)
+
+### How passwords work
+
+Save each site's password **once** in the MeetStream dashboard. Saved passwords are account-wide and matched by login name, so every agent with a login of that name reuses it. The public API accepts only login metadata, never usernames or passwords.
+
+1. Record the username, password, and submit action. The converter replaces them with a single `login` step, and the password never appears in steps, the report, or the description.
+2. In the **Login** picker, choose a login on the template or existing agent, or **New login…**. A new login is named after the site (for example `app-example-com`, editable) and saved on the agent with the sign-in page as its start URL and that host as its allowed domain. On an existing agent, the guarded append keeps all other logins.
+3. After saving, the panel says **Save the password for <name> once**. **Open Logins tab (if not saved yet)** opens the agent's Logins tab and fills in USERNAME and PASSWORD. Check them and click **Save password** yourself; the extension never clicks it. If the form isn't found, type the password there.
+
+While recording, the extension reads the sign-in's username and password only for that dashboard prefill. They go to the background worker and are kept in memory-only session storage under one key, never in the recording, local storage, logs, or API requests. Stop clears them unless a username and password pair was captured. A kept pair is deleted when the prefill runs (filled or not), on **Discard recording**, when a new recording starts, when the playbook is saved without a login step, or 10 minutes after capture. Only one pair is held at a time; a new capture replaces it. The extension cannot see whether a password is already saved, because that needs your dashboard session.
+
+## Running tests
+
+Run `node extension/build.mjs`, then run `node --test` from the repository root. Browser tests use local fixtures and look for Chrome in `PUPPETEER_EXECUTABLE_PATH`, Puppeteer's download cache, and the normal Chrome installation paths, in that order. A missing Chrome skips the tests locally and fails them in CI.
+
+## Limits
+
+- MIA replays playbooks inside meetings only. Recording takes place in your own browser.
+- MIA's cloud browser may not reach internal sites. The converter report marks private URLs it recognizes.
+- The recorder tracks one tab and its main frame. It records clicks, field changes, navigation, scrolling, and supported keys. Hover and drag are outside its scope.
+- The recorder uses CSS selectors for ambiguous clicks, adds waits for late-arriving click targets, and keeps click-driven History API navigation in the click step.
+- Playbooks can have up to 50 steps, and agents can have up to 20 playbooks.

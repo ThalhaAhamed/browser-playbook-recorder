@@ -1,0 +1,96 @@
+import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { readFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import test from 'node:test';
+import { checkPlaybook } from '../src/check.js';
+import { findTestChrome } from './helpers/chrome.js';
+
+test('replays all eight step types in Chrome against a local HTTP fixture', async t => {
+  const chrome = await findTestChrome(t);
+  if (!chrome) return;
+  const { puppeteer, executablePath } = chrome;
+  const launch = options => puppeteer.launch({ ...options, executablePath });
+
+  const html = await readFile(new URL('./fixtures/replay.html', import.meta.url));
+  const server = createServer((_request, response) => {
+    response.writeHead(200, { 'Content-Type': 'text/html' }).end(html);
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => {
+    server.close();
+    server.closeAllConnections();
+  });
+
+  const url = 'http://127.0.0.1:' + server.address().port;
+  const env = {
+    PLAYBOOK_LOGIN_LOCAL_TEST_USERNAME: 'sample-user@example.com',
+    PLAYBOOK_LOGIN_LOCAL_TEST_PASSWORD: 'Local-Only-Password-123'
+  };
+  const messages = [];
+  const passed = await checkPlaybook({ name: 'local-replay', description: 'Offline browser test', steps: [
+    { type: 'open', url },
+    { type: 'click', text: 'Show search' },
+    { type: 'type', target: 'Search', text: 'discard' },
+    { type: 'click', selector: '#clear' },
+    { type: 'type', selector: '#search', text: 'books' },
+    { type: 'key', keys: 'Enter' },
+    { type: 'wait_for', text: 'Found books' },
+    { type: 'scroll', direction: 'down', amount: 'half' },
+    { type: 'say', text: 'Looking good' },
+    { type: 'login', name: 'missing' },
+    { type: 'login', name: 'local-test' },
+    { type: 'wait_for', text: 'Signed in' }
+  ] }, { env, log: message => messages.push(message), launch });
+  const output = messages.join('\n');
+  assert.equal(passed, true, output);
+  assert.match(output, /Looking good/);
+  assert.match(output, /skipped \(no credentials\)/);
+  assert.match(output, /login — PASS/);
+  for (const value of Object.values(env)) assert.equal(output.includes(value), false);
+
+  const failureLog = [];
+  const failed = await checkPlaybook({ name: 'local-failure', description: 'Missing element', steps: [
+    { type: 'open', url },
+    { type: 'wait_for', selector: '#missing', timeout_ms: 50 }
+  ] }, { log: message => failureLog.push(message), launch });
+  assert.equal(failed, false);
+  assert.match(failureLog.at(-1), /FAIL \(wait target unavailable/);
+});
+
+test('uses a 1280 by 720 viewport for replay with the default launcher', async t => {
+  const chrome = await findTestChrome(t);
+  if (!chrome) return;
+  const { puppeteer, executablePath } = chrome;
+  const launch = puppeteer.launch.bind(puppeteer);
+  t.mock.method(puppeteer, 'launch', options => launch({ ...options, executablePath }));
+
+  const server = createServer((_request, response) => {
+    response.writeHead(200, { 'Content-Type': 'text/html' }).end(`
+      <!doctype html>
+      <style>
+        #desktop-action { display: none; }
+        @media (min-width: 1280px) and (min-height: 720px) {
+          #desktop-action { display: block; }
+        }
+      </style>
+      <button id="desktop-action">Desktop action</button>
+    `);
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => {
+    server.close();
+    server.closeAllConnections();
+  });
+
+  const url = 'http://127.0.0.1:' + server.address().port;
+  const messages = [];
+  const passed = await checkPlaybook({ name: 'desktop-replay', description: 'Responsive browser test', steps: [
+    { type: 'open', url },
+    { type: 'wait_for', selector: '#desktop-action', timeout_ms: 500 },
+    { type: 'click', selector: '#desktop-action' }
+  ] }, { log: message => messages.push(message) });
+  assert.equal(passed, true, messages.join('\n'));
+});

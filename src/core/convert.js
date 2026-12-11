@@ -1,0 +1,282 @@
+import { validatePlaybook, webUrl } from './playbook.js';
+
+const secretField = /pass(word|code)?|pwd|pin|otp|secret|token|api.?key/i;
+const userField = /user(?:name|.?id)?|e.?mail|login|account/i;
+const submitField = /submit|sign[\s_-]*in|log[\s_-]*in|continue|next/i;
+const supported = new Set([
+  'navigate', 'click', 'change', 'keyDown', 'keyUp', 'scroll', 'waitForElement',
+  'waitForExpression', 'setViewport', 'hover', 'doubleClick', 'close', 'custom'
+]);
+const modifiers = new Set(['Alt', 'Control', 'Meta', 'Shift']);
+
+function selectors(step) {
+  return Array.isArray(step?.selectors) ? step.selectors.flat().filter(value => typeof value === 'string') : [];
+}
+
+function label(step) {
+  return selectors(step).map(value => {
+    if (value.startsWith('aria/')) return value.slice(5).replace(/\[role=[^\]]*\]\s*$/, '').trim();
+    if (value.startsWith('text/')) return value.slice(5).trim();
+    return '';
+  }).find(Boolean);
+}
+
+function css(step) {
+  return step?.selectors?.find?.(parts => Array.isArray(parts) && parts.length === 1 &&
+    typeof parts[0] === 'string' && parts[0].trim() && !/^(aria|text|xpath|pierce)\//i.test(parts[0]))?.[0];
+}
+
+function topFrame(step) {
+  return (step.target === undefined || step.target === 'main') &&
+    (step.frame === undefined || (Array.isArray(step.frame) && step.frame.length === 0));
+}
+
+function canType(step) {
+  return step?.type === 'change' && topFrame(step) &&
+    !selectors(step).some(value => /(?:^|[\s>/])select(?=$|[\s#.\[:/])|\[role=["']?(?:combobox|listbox)\b/i.test(value));
+}
+
+function navigations(step) {
+  return Array.isArray(step?.assertedEvents)
+    ? step.assertedEvents.filter(event => event?.type === 'navigation')
+    : [];
+}
+
+function onlyFocuses(click, change) {
+  const selector = css(click);
+  return click?.type === 'click' && click.textEntry === true && selector && !navigations(click).length &&
+    canType(change) && typeof change.value === 'string' && css(change) === selector;
+}
+
+export function stripSecrets(steps, loginName) {
+  const secrets = new Set(steps.filter(step => step?.type === 'change' &&
+    selectors(step).some(selector => secretField.test(selector)))
+    .map(step => step.value).filter(value => typeof value === 'string' && value.length));
+  const replacements = new Map();
+
+  steps.forEach((step, index) => {
+    const fields = selectors(step);
+    if (step?.type !== 'change' || !fields.some(selector => secretField.test(selector))) return;
+
+    const username = steps[index - 1];
+    const submit = steps[index + 1];
+    const submitClick = submit?.type === 'click' &&
+      (selectors(submit).some(selector => submitField.test(selector)) || navigations(submit).length > 0);
+    const submitKey = submit?.type === 'keyDown' && submit.key === 'Enter';
+    if (!loginName?.trim() || !canType(step) || !canType(username) ||
+        !selectors(username).some(selector => userField.test(selector)) ||
+        selectors(username).some(selector => secretField.test(selector)) ||
+        !(submitClick || submitKey) || !topFrame(submit)) {
+      const field = label(step) ?? css(step) ?? 'secret field';
+      const safeField = [...secrets].some(value => field.includes(value))
+        ? 'secret field' : field.replace(/[\r\n\t\x00-\x1f\x7f]/g, ' ');
+      throw new Error('Secret recorded in field "' + safeField +
+        '". Create a login on the agent’s Logins tab and re-run with --login using a username, secret and submit sequence.');
+    }
+
+    replacements.set(index - 1, { type: 'login', name: loginName });
+    replacements.set(index, null);
+    replacements.set(index + 1, null);
+    const keyUp = steps[index + 2];
+    if (submitKey && keyUp?.type === 'keyUp' && keyUp.key === 'Enter' && topFrame(keyUp)) {
+      replacements.set(index + 2, null);
+    }
+  });
+  return { replacements, secrets };
+}
+
+function privateHost(url) {
+  const host = url.hostname.replace(/\.$/, '');
+  if (host === 'localhost' || host === '[::1]' || /\.(local|internal|lan|corp)$/.test(host)) return true;
+  // URL.hostname canonicalizes IPv4 literals to dotted decimal.
+  if (!/^(?:\d{1,3}\.){3}\d{1,3}$/.test(host)) return false;
+  const [first, second] = host.split('.').map(Number);
+  return first === 10 || first === 127 || (first === 172 && second >= 16 && second <= 31) ||
+    (first === 192 && second === 168);
+}
+
+const privateWarning = 'Warning: MIA’s cloud browser may not reach this private URL.';
+const scrollAmount = pixels => pixels >= 600 ? 'page' : pixels >= 200 ? 'half' : 'line';
+
+function waitTarget(step) {
+  if (step.type === 'waitForElement') {
+    const text = label(step);
+    if (text) return { text };
+    const selector = css(step);
+    return selector ? { selector } : undefined;
+  }
+  // Only recognize existence checks whose behavior can be represented by wait_for.
+  const match = /^\s*(?:!!\s*)?document\.querySelector\(\s*(['"])([^'"\\]+)\1\s*\)(?:\s*!==?\s*null)?\s*;?\s*$/
+    .exec(step.expression);
+  return match ? { selector: match[2] } : undefined;
+}
+
+export function mapRecording(recording, { name, description, login } = {}) {
+  if (!Array.isArray(recording?.steps)) throw new Error('Recorder export must contain a steps array.');
+  const { replacements, secrets } = stripSecrets(recording.steps, login);
+  const report = [];
+  const steps = [];
+  const pressed = new Map();
+  const positions = new Map();
+  let previous;
+  let scroll;
+  const record = (index, status, detail = '') => {
+    const type = recording.steps[index]?.type;
+    report[index] = (index + 1) + '. ' + (supported.has(type) ? type : 'unsupported') +
+      ' — ' + status + (detail ? ' — ' + detail : '');
+  };
+  const add = (index, step, detail) => {
+    steps.push(step);
+    record(index, 'converted', detail);
+  };
+  const drop = (index, detail) => record(index, 'dropped-with-warning', detail);
+
+  recording.steps.forEach((step, index) => {
+    if (step?.type !== 'scroll') scroll = undefined;
+    if (replacements.has(index)) {
+      const replacement = replacements.get(index);
+      if (replacement) steps.push(replacement);
+      record(index, 'replaced-by-login');
+      previous = undefined;
+      if (navigations(step).length) previous = step;
+      return;
+    }
+    const prior = previous;
+    previous = step;
+    if (!step || typeof step !== 'object') return drop(index, 'Invalid Recorder step.');
+    if (!topFrame(step)) return drop(index, 'Secondary tabs and frames are unsupported.');
+    switch (step.type) {
+      case 'setViewport':
+        record(index, 'dropped', 'Viewport settings are ignored.');
+        previous = prior;
+        return;
+      case 'navigate': {
+        const url = webUrl(step.url);
+        if (!url) return drop(index, 'Expected an HTTP or HTTPS URL without embedded credentials.');
+        const warning = privateHost(url) ? privateWarning : '';
+        if (step.fromSubmit === true) {
+          positions.clear();
+          return record(index, 'merged', ['The preceding submit already navigates.', warning].filter(Boolean).join(' '));
+        }
+        if (prior?.type === 'click' && navigations(prior).some(event => !event.url || event.url === step.url)) {
+          return record(index, 'merged', ['The preceding click already navigates.', warning].filter(Boolean).join(' '));
+        }
+        positions.clear();
+        return add(index, { type: 'open', url: step.url }, warning);
+      }
+      case 'click':
+      case 'change': {
+        const text = label(step);
+        const selector = css(step);
+        if (step.type === 'change' && !canType(step)) return drop(index, 'Select changes are unsupported.');
+        if (!text && !selector) return drop(index, 'No supported text, aria or CSS selector.');
+        if (step.type === 'change') {
+          if (typeof step.value !== 'string') return drop(index, 'Expected a text change.');
+          if (prior?.waitForTarget === true && onlyFocuses(prior, step)) steps.push({ type: 'wait_for', selector });
+          return add(index, { type: 'type', text: step.value, ...(text ? { target: text } : { selector }) });
+        }
+        if (onlyFocuses(step, recording.steps[index + 1])) return record(index, 'dropped', 'Focus-only click.');
+        if (step.textEntry === true && !selector) return drop(index, 'Text field click requires a CSS selector.');
+        if (navigations(step).length) positions.clear();
+        const warning = navigations(step).some(event => {
+          const url = webUrl(event.url);
+          return url && privateHost(url);
+        }) ? privateWarning : '';
+        const target = text && !step.textEntry && !(step.preferCss === true && selector) ? { text } : { selector };
+        if (step.waitForTarget === true) steps.push({ type: 'wait_for', ...target });
+        return add(index, { type: 'click', ...target }, warning);
+      }
+      case 'keyDown': {
+        if (typeof step.key !== 'string' || (!step.key.trim() && step.key !== ' ')) return drop(index, 'Missing key.');
+        const chord = [...pressed.keys()].filter(key => modifiers.has(key) && key !== step.key);
+        const last = steps.at(-1);
+        if (step.key === 'Enter' && !chord.length && prior?.type === 'change' && last?.type === 'type' &&
+            report[index - 1]?.includes(' — converted')) {
+          last.submit = true;
+          pressed.set(step.key, { index, used: true });
+          return record(index, 'merged', 'Enter submits the preceding type step.');
+        }
+        if (modifiers.has(step.key)) {
+          if (pressed.has(step.key)) return record(index, 'merged', 'Modifier already held.');
+          pressed.set(step.key, { index, position: steps.length, used: false });
+          return;
+        }
+        for (const key of chord) {
+          const modifier = pressed.get(key);
+          modifier.used = true;
+          record(modifier.index, 'merged', 'Modifier included in key chord.');
+        }
+        pressed.set(step.key, { index, used: true });
+        const key = step.key === '+' ? 'Plus' : step.key === ' ' ? 'Space' : step.key;
+        return add(index, { type: 'key', keys: [...chord, key].join('+') });
+      }
+      case 'keyUp': {
+        const down = pressed.get(step.key);
+        if (!down) return drop(index, 'No matching keyDown.');
+        pressed.delete(step.key);
+        if (!down.used) {
+          steps.splice(down.position, 0, { type: 'key', keys: step.key });
+          record(down.index, 'converted');
+        }
+        return record(index, 'merged', 'Paired with keyDown.');
+      }
+      case 'scroll': {
+        const target = css(step) ?? '';
+        const last = positions.get(target) ?? { x: 0, y: 0 };
+        const { x = last.x, y = last.y } = step;
+        if (!Number.isFinite(x) || !Number.isFinite(y)) {
+          scroll = undefined;
+          return drop(index, 'Invalid scroll coordinates.');
+        }
+        positions.set(target, { x, y });
+        const dy = y - last.y;
+        if (!dy) {
+          scroll = undefined;
+          return drop(index, 'No vertical displacement.');
+        }
+        const warning = x !== last.x || target ? 'Warning: only whole-page vertical scrolling is supported.' : '';
+        if (scroll?.target === target) {
+          scroll.dy += dy;
+          if (scroll.dy === 0) {
+            steps.pop();
+            record(scroll.index, 'merged', 'Net displacement is zero.');
+            scroll = undefined;
+          } else {
+            scroll.step.direction = scroll.dy < 0 ? 'up' : 'down';
+            scroll.step.amount = scrollAmount(Math.abs(scroll.dy));
+          }
+          return record(index, 'merged', warning || 'Combined with preceding scroll.');
+        }
+        const mapped = { type: 'scroll', direction: dy < 0 ? 'up' : 'down', amount: scrollAmount(Math.abs(dy)) };
+        scroll = { target, dy, step: mapped, index };
+        return add(index, mapped, warning);
+      }
+      case 'waitForElement':
+      case 'waitForExpression': {
+        const target = waitTarget(step);
+        if (!target) return drop(index, 'Wait cannot be represented as text or CSS.');
+        const timeout = Number.isSafeInteger(step.timeout) && step.timeout > 0 ? { timeout_ms: step.timeout } : {};
+        const extra = step.visible === false || (step.count !== undefined && step.count !== 1) ||
+          (step.operator !== undefined && step.operator !== '>=') ||
+          step.properties !== undefined || step.attributes !== undefined;
+        if (extra) return drop(index, 'Wait conditions beyond element presence are unsupported.');
+        return add(index, { type: 'wait_for', ...target, ...timeout });
+      }
+      default:
+        return drop(index, 'Unsupported Recorder step.');
+    }
+  });
+
+  for (const [key, entry] of pressed) {
+    if (!entry.used) drop(entry.index, 'Modifier ' + key + ' was never released or used.');
+  }
+  const playbook = { name, description, steps };
+  const containsSecret = value => {
+    if (typeof value === 'string') return [...secrets].some(secret => value.includes(secret));
+    return value && typeof value === 'object' && Object.values(value).some(containsSecret);
+  };
+  if (secrets.size && containsSecret({ playbook, report })) {
+    throw new Error('A recorded secret appears outside the login sequence. Create a login on the agent’s Logins tab and re-run with --login after removing the additional occurrence.');
+  }
+  return { playbook: validatePlaybook(playbook), report };
+}

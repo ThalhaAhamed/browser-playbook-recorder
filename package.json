@@ -1,0 +1,19 @@
+{
+  "name": "browser-playbook-recorder",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=20"
+  },
+  "bin": {
+    "playbook": "src/cli.js"
+  },
+  "scripts": {
+    "test": "node --test"
+  },
+  "dependencies": {
+    "puppeteer": "24.37.5"
+  }
+}
