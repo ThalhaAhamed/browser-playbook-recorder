@@ -1145,6 +1145,53 @@ test('waits for a late sign-in form and continues after the user signs in', { ti
   assert.equal(await tab.$eval('#continue-here', node => node.textContent), 'Clicked');
 });
 
+test('pauses for sign-in when a form takes six seconds to appear', { timeout: 45_000 }, async t => {
+  const run = await setupRunner(t, [
+    { type: 'open', url: '/sign-in' },
+    { type: 'login', name: 'fixture-login' },
+    { type: 'click', selector: '#continue-here' }
+  ], url => {
+    if (url.split('?')[0] === '/signed-in') {
+      return '<button id="continue-here" onclick="this.textContent = \'Clicked\'">Continue here</button>';
+    }
+    if (url !== '/sign-in') return '<p>Starting page</p>';
+    return `
+      <template><form action="/signed-in"><input type="password" required><button>Sign in</button></form></template>
+      <script>setTimeout(() => document.body.append(document.querySelector('template').content.cloneNode(true)), 6000);</script>`;
+  });
+  if (!run) return;
+  await run.press('run-start');
+  await run.status('Sign in on the page, then choose Continue', 8_000);
+  await run.tab.waitForSelector('input[type=password]');
+  await run.tab.type('input[type=password]', 'fixture-only');
+  await Promise.all([run.tab.waitForNavigation(), run.tab.click('button')]);
+  await run.press('run-continue');
+  await run.status('Finished');
+  assert.equal(await run.tab.$eval('#continue-here', node => node.textContent), 'Clicked');
+});
+
+test('clicks a checkbox addressed by its accessible name once', { timeout: 45_000 }, async t => {
+  const run = await setupRunner(t, [{ type: 'click', text: 'Alerts' }], () => `
+    <input type="checkbox" aria-label="  ALERTS  " onclick="this.dataset.clicks = Number(this.dataset.clicks || 0) + 1">`);
+  if (!run) return;
+  await run.press('run-start');
+  await run.status('Finished');
+  assert.deepEqual(await run.tab.$eval('input', field => [field.checked, field.dataset.clicks]), [true, '1']);
+});
+
+test('clicks the first visible text match when an earlier one is hidden', { timeout: 45_000 }, async t => {
+  const run = await setupRunner(t, [{ type: 'click', text: 'Ready' }], () => `
+    <button id="hidden" hidden onclick="this.dataset.clicks = 1">Ready</button>
+    <button id="ready" onclick="this.dataset.clicks = Number(this.dataset.clicks || 0) + 1">Ready</button>
+    <button id="later" onclick="this.dataset.clicks = 1">Ready</button>`);
+  if (!run) return;
+  await run.press('run-start');
+  await run.status('Finished');
+  assert.equal(await clickCount(run), 1);
+  assert.equal(await clickCount(run, '#hidden'), 0);
+  assert.equal(await clickCount(run, '#later'), 0);
+});
+
 test('continues promptly past a login step when its next target is visible', { timeout: 45_000 }, async t => {
   const run = await setupRunner(t, [
     { type: 'login', name: 'fixture-login' },

@@ -117,7 +117,7 @@ async function replayStep(tabId, step, next, signal) {
     return injection.result;
   });
   if (result !== 'pending') return result;
-  if (step.type === 'login') return 'done';
+  if (step.type === 'login') return 'pause';
   throw new Error('The page or target did not become ready before the timeout.');
 }
 
@@ -148,20 +148,30 @@ function actOnPage(step, next) {
     if (!hasMatch && scope instanceof Element && textOf(scope).includes(text)) yield scope;
   }
   const normalize = value => value?.trim().replace(/\s+/g, ' ').toLowerCase();
+  function accessibleNames(element) {
+    const named = element.getAttribute('aria-labelledby')?.split(/\s+/)
+      .map(id => document.getElementById(id)?.textContent ?? '').join(' ');
+    return [element.getAttribute('aria-label'), named, ...Array.from(element.labels ?? [], label => label.textContent)];
+  }
   function namedField(label) {
     const expected = normalize(label);
     return [...document.querySelectorAll('input, textarea, [contenteditable="true"]')].find(field => {
       if (!visible(field) || field.disabled) return false;
-      const named = field.getAttribute('aria-labelledby')?.split(/\s+/)
-        .map(id => document.getElementById(id)?.textContent ?? '').join(' ');
-      return [field.getAttribute('aria-label'), named, field.getAttribute('placeholder'),
-        ...Array.from(field.labels ?? [], item => item.textContent)].some(value => normalize(value) === expected);
+      return [...accessibleNames(field), field.getAttribute('placeholder')].some(value => normalize(value) === expected);
     });
   }
   function visibleTarget(action) {
-    const target = action.selector ? document.querySelector(action.selector)
-      : action.type === 'type' ? namedField(action.target) : byText(document, action.text).next().value;
-    return target && visible(target) ? target : undefined;
+    if (action.selector) {
+      const target = document.querySelector(action.selector);
+      return target && visible(target) ? target : undefined;
+    }
+    if (action.type === 'type') return namedField(action.target);
+    for (const target of byText(document, action.text)) if (visible(target)) return target;
+    if (action.type !== 'click') return;
+    const expected = normalize(action.text);
+    const candidates = '[aria-label], [aria-labelledby], button, input:is([type=checkbox], [type=radio], [type=button], [type=submit], [type=reset])';
+    return [...document.querySelectorAll(candidates)].find(target => visible(target) && !target.matches(':disabled') &&
+      accessibleNames(target).some(value => normalize(value) === expected));
   }
   // shortcut: synthetic events are ignored by sites that require trusted input, move to chrome.debugger if that happens.
   function pressKeys(keys, target = document.activeElement ?? document.body) {
