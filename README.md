@@ -72,6 +72,8 @@ Local replay works on HTTP and HTTPS pages. Desktop apps are outside its scope. 
 
 To start a local walkthrough from chat, keep exactly one Google Meet meeting tab open in the same browser as the extension. Select the agent, choose **Set up agent for my browser**, and review and confirm the prompt and chat settings. Open the demo tab, choose **Listen for Mia in Google Meet**, then share that tab yourself and ask Mia for a walkthrough. The extension looks for an exact `run <playbook-name>` message. Choose **Stop listening** to disarm chat commands, or **Stop** to end a run.
 
+On December 12, 2026, a typed request in a live Google Meet call in Chrome prompted Mia to post the command, and the extension ran the public Grafana walkthrough in the shared tab.
+
 A Meet display name cannot prove who sent a command. Anyone in the meeting who sends a matching command can start a walkthrough while listening is on. The extension only runs saved playbooks from the chosen agent, in the demo tab selected when listening began.
 
 For agent-side replay, choose **MIA's browser (in a meeting)**. If you previously set up the agent for local replay, choose **Set up agent for MIA's browser** and confirm the prompt change. In Google Meet, ask Mia to show the playbook. [MeetStream screen tools](https://docs.meetstream.ai/guides/features/mia-screen-sharing-and-custom-agents)
@@ -129,7 +131,6 @@ Run `node extension/build.mjs`, then `npm test`. It runs the offline tests, incl
 ## Not tested yet
 
 - Password prefill on the live MeetStream Logins tab.
-- Running in my browser during a live meeting.
 - Asking by voice in this mode.
 - Microsoft Teams and Zoom.
 
@@ -158,6 +159,8 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) and [AGENTS.md](AGENTS.md). Report securi
 ## License
 
 [MIT](LICENSE)
+
+The bundled Geist font is licensed under the SIL Open Font License 1.1. [Geist license](extension/fonts/LICENSE)
 
 ## About MeetStream
 

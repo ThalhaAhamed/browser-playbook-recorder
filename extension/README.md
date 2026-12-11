@@ -40,6 +40,8 @@ Local replay covers browser pages. Some sites ignore synthetic input, and deskto
 3. Switch to the demo tab and choose **Listen for Mia in Google Meet**. Check the displayed tab title and share that tab yourself. Ask Mia to show a walkthrough so it posts the exact command `run <playbook-name>`.
 4. Choose **Stop** to end a run or **Stop listening** to disarm chat commands. If the saved playbook list changes, run agent setup again before listening.
 
+On December 12, 2026, a typed request in a live Google Meet call in Chrome prompted Mia to post the command, and the extension ran the public Grafana walkthrough in the shared tab.
+
 Meet display names cannot verify who sent a command. While listening is on, any participant who sends a matching command can start a saved playbook from the selected agent in the pinned demo tab. The extension matches new command text in the Meet page and passes only the matched playbook name to the runner.
 
 ### Run in MIA's browser
@@ -62,7 +64,6 @@ Run `node extension/build.mjs`, then run `node --test` from the repository root.
 
 ## Not tested yet
 
-- Running in my browser during a live meeting.
 - Asking by voice in this mode.
 
 ## Limits
