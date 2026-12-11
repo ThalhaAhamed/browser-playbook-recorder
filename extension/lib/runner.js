@@ -4,6 +4,7 @@ const timeout = 5_000;
 const targetTimeout = 15_000;
 const stepTimeouts = { open: 30_000, click: targetTimeout, type: targetTimeout };
 const loginPrompt = 'Sign in on the page, then choose Continue';
+export const navigationStop = 'Stopped: the tab was navigated away during the walkthrough.';
 
 export function assertOutsideMeeting(...urls) {
   if (urls.some(isMeetingPage)) {
@@ -55,7 +56,9 @@ export async function replay(run, signal, publish) {
 }
 
 export function cancelledOrFailed(signal, progress, reason, say) {
-  if (signal?.reason === 'Stopped') return { status: 'stopped', message: 'Stopped', say };
+  if (signal?.reason === 'Stopped' || signal?.reason === navigationStop) {
+    return { status: 'stopped', message: signal.reason, say };
+  }
   return { status: 'failed', message: [progress, signal?.reason || reason].filter(Boolean).join(' — '), say };
 }
 

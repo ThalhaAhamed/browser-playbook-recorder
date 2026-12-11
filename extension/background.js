@@ -1,7 +1,7 @@
 import { makeStep } from './lib/recorder.js';
 import { clearCredential, credentialKey, keepCredential, loginNamePattern, logInsUrl, takeCredential } from './lib/logins.js';
 import { validatePlaybook, webUrl } from './core/playbook.js';
-import { assertOutsideMeeting, cancelledOrFailed, isMeetingPage, replay } from './lib/runner.js';
+import { assertOutsideMeeting, cancelledOrFailed, isMeetingPage, navigationStop, replay } from './lib/runner.js';
 import { hasCurrentMyBrowserSetup } from './lib/save-browser.js';
 
 const panel = chrome.runtime.getURL('panel.html');
@@ -355,14 +355,18 @@ storage.get(credentialKey).then(value => {
 
 function navigation(details, reinject) {
   if (details.frameId !== 0) return;
+  const qualifiers = details.transitionQualifiers ?? [];
+  const userNavigation = reinject && (qualifiers.includes('from_address_bar') || qualifiers.includes('forward_back') ||
+    ['typed', 'auto_bookmark', 'generated', 'reload'].includes(details.transitionType));
+  if (userNavigation && activeRun?.tabId === details.tabId) activeRun.controller.abort(navigationStop);
   enqueue(async () => {
+    if (userNavigation) await stopRun(navigationStop, details.tabId);
     await onListeningNavigation(details, reinject);
     const recording = await getRecording();
     if (!recording?.active || details.tabId !== recording.tabId) return;
     const step = makeStep({ type: 'navigate', url: details.url, afterSecret: recording.afterSecret });
     if (!step) return stop(recording, 'Recording stopped on a page Chrome does not allow the extension to record.');
     const previous = recording.steps.at(-1);
-    const qualifiers = details.transitionQualifiers ?? [];
     const followsClick = !reinject || qualifiers.includes('client_redirect');
     const continuesChain = followsClick && previous?.fromClick === true;
     const trigger = continuesChain ? recording.steps.at(-2) : previous;

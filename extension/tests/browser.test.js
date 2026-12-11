@@ -738,7 +738,7 @@ test('the dark-only theme meets contrast targets and fits a 320px viewport', { t
   }
 });
 
-async function openMeetingFixture(tab, body = '<h1>Meeting fixture</h1>') {
+async function interceptMeetingFixture(tab, body = '<h1>Meeting fixture</h1>') {
   await tab.setRequestInterception(true);
   tab.on('request', request => {
     if (new URL(request.url()).hostname === 'meet.google.com') {
@@ -746,6 +746,10 @@ async function openMeetingFixture(tab, body = '<h1>Meeting fixture</h1>') {
     }
     return request.continue();
   });
+}
+
+async function openMeetingFixture(tab) {
+  await interceptMeetingFixture(tab);
   await tab.goto(meetingUrl);
 }
 
@@ -766,7 +770,12 @@ test('refuses to continue a paused playbook in a Google Meet tab', { timeout: 45
   if (!run) return;
   await run.press('run-start');
   await run.status('Sign in on the page, then choose Continue');
-  await openMeetingFixture(run.tab);
+  await interceptMeetingFixture(run.tab);
+  await Promise.all([run.tab.waitForNavigation(), run.tab.evaluate(url => {
+    const link = document.createElement('a');
+    link.href = url;
+    link.click();
+  }, meetingUrl)]);
   assert.deepEqual(await run.message('runner.continue'), { error: meetingWarning });
   assert.equal(run.tab.url(), meetingUrl);
   assert.equal(await run.tab.$eval('h1', node => node.textContent), 'Meeting fixture');
@@ -1113,6 +1122,22 @@ test('pauses on a sign-in page and continues after the user signs in', { timeout
   await press('run-continue');
   await status('Finished');
   assert.equal(await tab.$eval('#continue-here', node => node.textContent), 'Clicked');
+});
+
+test('stops a paused walkthrough after address-bar navigation in the replay tab', { timeout: 45_000 }, async t => {
+  const run = await setupRunner(t, [
+    { type: 'login', name: 'fixture-login' },
+    { type: 'click', selector: '#continue-here' }
+  ], url => url === '/elsewhere'
+    ? '<button id="continue-here">Unrelated page</button>' : '<input type="password">');
+  if (!run) return;
+  await run.press('run-start');
+  await run.status('Sign in on the page, then choose Continue');
+  const session = await run.tab.createCDPSession();
+  await session.send('Page.navigate', { url: run.base + '/elsewhere', transitionType: 'typed' });
+  await run.tab.waitForSelector('#continue-here');
+  await run.status('Stopped: the tab was navigated away during the walkthrough.');
+  assert.deepEqual(await run.message('runner.continue'), { error: 'No sign-in step is waiting.' });
 });
 
 test('waits for a late sign-in form and continues after the user signs in', { timeout: 45_000 }, async t => {
