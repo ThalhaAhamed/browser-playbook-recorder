@@ -1,56 +1,137 @@
+@font-face {
+  font-family: Geist;
+  src: url("fonts/geist-latin-wght-normal.woff2") format("woff2");
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+}
+
 :root {
   color-scheme: light dark;
-  --color-base-100: light-dark(#fff, #151824);
-  --color-base-200: light-dark(#f6f7fb, #202436);
-  --color-base-300: light-dark(#cbd1df, #4e566f);
-  --color-base-content: light-dark(#20243b, #eff1fa);
-  --color-primary: light-dark(#4138aa, #b9b2ff);
-  --color-primary-content: light-dark(#fff, #211861);
-  --color-warning: light-dark(#7a4600, #ffd48b);
-  --color-error: light-dark(#9e1933, #ffb3c1);
-  font: 14px/1.5 system-ui, sans-serif;
+  --color-page: light-dark(hsl(30 40% 98%), hsl(20 8% 7%));
+  --color-base-100: light-dark(#fff, hsl(20 8% 9%));
+  --color-base-200: light-dark(hsl(30 15% 95%), hsl(20 6% 14%));
+  --color-base-300: light-dark(hsl(30 10% 91%), rgb(255 255 255 / .09));
+  --color-base-content: light-dark(hsl(0 0% 6%), hsl(30 15% 95%));
+  --color-muted: light-dark(hsl(0 0% 33%), hsl(30 8% 65%));
+  --color-field: light-dark(#fff, #1c1a18);
+  --color-field-border: light-dark(#91867c, rgb(255 255 255 / .39));
+  --color-primary: #f97316;
+  --color-primary-hover: #fb893b;
+  --color-primary-content: #0e0d0d;
+  --color-link: light-dark(#c2410c, #f97316);
+  --color-warning: light-dark(#8a4b0f, #fbc178);
+  --color-error: light-dark(#a5231b, #ff9c8a);
+  font: 13.5px/1.5 Geist, system-ui, sans-serif;
   color: var(--color-base-content);
-  background: var(--color-base-100);
+  accent-color: var(--color-link);
+  background: var(--color-page);
 }
 
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
 body { margin: 0; }
-main { max-width: 42rem; margin: 0 auto; padding: 1rem; }
-header, .actions { display: flex; align-items: center; gap: .5rem; flex-wrap: wrap; }
-header { justify-content: space-between; }
-h1 { font-size: 1.3rem; }
-h2 { font-size: 1.05rem; }
-h1, h2, p { margin: 0; }
-section, form, label { display: grid; gap: .5rem; }
-section, form { margin-top: 1rem; }
-label { min-width: 0; }
-small { font-size: .85rem; }
-p, li { overflow-wrap: anywhere; }
-p:empty { display: none; }
+main {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: .75rem;
+  max-width: 42rem;
+  margin: 0 auto;
+  padding: .75rem;
+}
 
-.btn, .input, .textarea, .select {
+.card, .modal {
   color: inherit;
   background: var(--color-base-100);
   border: 1px solid var(--color-base-300);
-  border-radius: .45rem;
-  padding: .45rem .65rem;
-  font: inherit;
+  border-radius: 12px;
+  padding: 1rem;
 }
-.input, .textarea, .select { width: 100%; }
-.textarea { resize: vertical; }
-.btn { min-height: 2.35rem; cursor: pointer; }
-.btn-primary { background: var(--color-primary); color: var(--color-primary-content); }
-.btn-link { justify-self: start; text-decoration: underline; border-color: transparent; }
-.btn:disabled { opacity: .55; cursor: default; }
-:focus-visible { outline: 2px solid var(--color-primary); outline-offset: 2px; }
 
-#steps, #report-lines { margin: .25rem 0 .75rem; padding-left: 1.65rem; }
-#steps li { background: var(--color-base-200); border-radius: .55rem; padding: .7rem; margin: .45rem 0; }
+.card-accent { position: relative; }
+.card-accent::before {
+  content: "";
+  position: absolute;
+  inset: -1px -1px auto;
+  height: 3px;
+  border-radius: 12px 12px 0 0;
+  background: linear-gradient(90deg, var(--color-primary), transparent);
+  pointer-events: none;
+}
+
+header, .actions { display: flex; align-items: center; gap: .5rem; flex-wrap: wrap; }
+header { justify-content: space-between; }
+.recording-header { flex-wrap: nowrap; }
+.brand { display: flex; align-items: center; gap: .6rem; min-width: 0; }
+.brand img { flex: none; }
+h1 { font-size: 1.35rem; font-weight: 700; line-height: 1.2; letter-spacing: -.025em; }
+h2 { font-size: 1.15rem; line-height: 1.3; letter-spacing: -.01em; }
+h3 { color: var(--color-muted); font-size: 12.5px; font-weight: 600; }
+h1, h2, h3, p { margin: 0; }
+section, form, label, .meet-controls {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: .5rem;
+}
+label { min-width: 0; color: var(--color-muted); font-size: 12.5px; font-weight: 600; }
+small, #stored, #meet-demo-title { color: var(--color-muted); }
+small { font-size: 12px; }
+h1, p, li, label, small { overflow-wrap: anywhere; }
+p:empty { display: none; }
+.meet-controls { margin-top: .25rem; padding-top: .75rem; border-top: 1px solid var(--color-base-300); }
+.meet-controls:not(:has(button:not([hidden]))) { display: none; }
+
+.btn, .input, .textarea, .select {
+  min-height: 40px;
+  max-width: 100%;
+  color: var(--color-base-content);
+  background: var(--color-base-100);
+  border: 1px solid var(--color-field-border);
+  border-radius: 10px;
+  padding: .5rem .75rem;
+  font: inherit;
+  transition: color 150ms, background-color 150ms, border-color 150ms;
+}
+.input, .textarea, .select {
+  width: 100%;
+  min-width: 0;
+  background: var(--color-field);
+  font-size: 1rem;
+  font-weight: 400;
+}
+.textarea { resize: vertical; }
+.btn { justify-self: start; font-weight: 600; cursor: pointer; }
+.btn:hover:not(:disabled) { background: var(--color-base-200); }
+.btn-primary { background: var(--color-primary); color: var(--color-primary-content); border-color: var(--color-primary); }
+.btn-primary:hover:not(:disabled) { background: var(--color-primary-hover); border-color: var(--color-primary-hover); }
+.btn-link { color: var(--color-link); background: transparent; border-color: transparent; text-decoration: underline; }
+.btn:disabled { background: var(--color-base-200); border-color: var(--color-base-300); color: var(--color-muted); cursor: default; }
+.input:hover, .textarea:hover, .select:hover { border-color: var(--color-muted); }
+a { color: var(--color-link); }
+:focus-visible { outline: 2px solid var(--color-link); outline-offset: 2px; }
+
+@media (prefers-reduced-motion: reduce) {
+  .btn, .input, .textarea, .select { transition: none; }
+}
+
+#meet-status:not(:empty)::before,
+.card:has(#run-stop:enabled, #run-continue:not([hidden])) #run-status:not(:empty)::before {
+  content: "";
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  margin-inline-end: .5rem;
+  vertical-align: .08em;
+  border-radius: 50%;
+  background: var(--color-primary);
+}
+
+#steps, #report-lines, #run-say, #login-reminders { margin: .25rem 0 .5rem; padding-inline-start: 1.4rem; }
+#steps li { background: var(--color-base-200); border-radius: 10px; padding: .7rem; margin-block: .4rem; }
 #steps label, #steps .actions { margin-top: .45rem; }
 summary { cursor: pointer; font-weight: 600; }
 .warning { color: var(--color-warning); font-weight: 700; }
 #conversion-error { color: var(--color-error); }
-.modal { color: inherit; background: var(--color-base-100); max-width: calc(100% - 2rem); border: 1px solid var(--color-base-300); border-radius: .75rem; }
-.modal::backdrop { background: #15182480; }
+.modal { width: min(30rem, calc(100% - 1.5rem)); }
+.modal::backdrop { background: rgb(14 13 13 / .6); }
 .modal-box { margin: 0; gap: .75rem; }

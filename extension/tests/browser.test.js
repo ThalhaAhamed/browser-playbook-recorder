@@ -617,6 +617,88 @@ async function waitPanelText(panel, selector, expected) {
   }
 }
 
+test('the panel and Options theme meet contrast targets and fit a 320px viewport', { timeout: 45_000 }, async t => {
+  const loaded = await launchExtension(t);
+  if (!loaded) return;
+  const { browser, extensionId } = loaded;
+  const pages = [
+    { file: 'panel.html', field: '#run-agent', colors: {
+      primary: '#record', body: '#recording-status', muted: 'label', link: '#options',
+      error: '#conversion-error', warning: '#private-warning'
+    } },
+    { file: 'options.html', field: '#key', colors: {
+      primary: '#settings [type=submit]', body: '#status', muted: 'label'
+    } }
+  ];
+  for (const { file, field, colors } of pages) {
+    const page = await browser.newPage();
+    await page.setViewport({ width: 320, height: 800 });
+    await page.goto(`chrome-extension://${extensionId}/${file}`);
+    for (const scheme of ['light', 'dark']) {
+      await page.emulateMediaFeatures([
+        { name: 'prefers-color-scheme', value: scheme }, { name: 'prefers-reduced-motion', value: 'reduce' }
+      ]);
+      const result = await page.evaluate(async ({ colors, field }) => {
+        const faces = await document.fonts.load('400 13.5px Geist');
+        await document.fonts.ready;
+        const pixel = document.createElement('canvas');
+        pixel.width = pixel.height = 1;
+        const context = pixel.getContext('2d', { willReadFrequently: true });
+        function rgba(color) {
+          context.clearRect(0, 0, 1, 1);
+          context.fillStyle = color;
+          context.fillRect(0, 0, 1, 1);
+          return Array.from(context.getImageData(0, 0, 1, 1).data);
+        }
+        function blend([red, green, blue, alpha], base) {
+          return [red, green, blue].map((channel, index) => (channel * alpha + base[index] * (255 - alpha)) / 255);
+        }
+        function background(element) {
+          if (!element) return [255, 255, 255];
+          const color = rgba(getComputedStyle(element).backgroundColor);
+          return color[3] === 255 ? color.slice(0, 3) : blend(color, background(element.parentElement));
+        }
+        function contrast(first, second) {
+          const luminance = rgb => rgb.map(channel => channel / 255).map(value =>
+            value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4
+          ).reduce((sum, value, index) => sum + value * [0.2126, 0.7152, 0.0722][index], 0);
+          const [low, high] = [luminance(first), luminance(second)].sort((a, b) => a - b);
+          return (high + 0.05) / (low + 0.05);
+        }
+        for (const selector of ['#conversion-error', '#private-warning', '#status']) {
+          const element = document.querySelector(selector);
+          if (!element) continue;
+          element.hidden = false;
+          if (!element.textContent) element.textContent = 'Fixture status';
+        }
+        const ratios = Object.fromEntries(Object.entries(colors).map(([role, selector]) => {
+          const element = document.querySelector(selector);
+          const base = background(element);
+          return [role, contrast(blend(rgba(getComputedStyle(element).color), base), base)];
+        }));
+        const input = document.querySelector(field);
+        const border = blend(rgba(getComputedStyle(input).borderTopColor), background(input));
+        return {
+          ratios, fieldRatio: contrast(border, background(input.closest('.card'))),
+          width: document.documentElement.clientWidth, scrollWidth: document.documentElement.scrollWidth,
+          bodyWidth: document.body.scrollWidth, fontLoaded: faces.some(face => face.status === 'loaded'),
+          reducedMotion: getComputedStyle(document.querySelector(colors.primary)).transitionDuration === '0s'
+        };
+      }, { colors, field });
+      for (const [role, ratio] of Object.entries(result.ratios)) {
+        assert.ok(ratio >= 4.5, `${file} ${scheme} ${role} contrast was ${ratio.toFixed(2)}:1`);
+      }
+      assert.ok(result.fieldRatio >= 3, `${file} ${scheme} field border contrast was ${result.fieldRatio.toFixed(2)}:1`);
+      assert.equal(result.width, 320);
+      assert.ok(Math.max(result.scrollWidth, result.bodyWidth) <= result.width, `${file} ${scheme} overflowed`);
+      assert.equal(result.fontLoaded, true, `${file} ${scheme} did not load the bundled Geist face`);
+      assert.equal(result.reducedMotion, true);
+      t.diagnostic(`${file} ${scheme} minimum text contrast ${Math.min(...Object.values(result.ratios)).toFixed(2)}:1, field border ${result.fieldRatio.toFixed(2)}:1, no horizontal overflow`);
+    }
+    await page.close();
+  }
+});
+
 async function openMeetingFixture(tab, body = '<h1>Meeting fixture</h1>') {
   await tab.setRequestInterception(true);
   tab.on('request', request => {
@@ -681,6 +763,7 @@ async function setupMeetListener(t, { prepare, checkSetup = false, waitForTarget
   await run.press('meet-listen');
   await waitPanelText(run.panel, '#meet-status', 'Listening. Share this tab in the meeting, then ask Mia.');
   assert.equal(await run.panel.$eval('#meet-demo-title', node => node.textContent), 'Demo tab: Demo fixture');
+  assert.equal(await run.panel.$eval('#meet-status', node => getComputedStyle(node, '::before').content), '""');
   await meet.bringToFront();
   return { ...run, meet };
 }
@@ -768,6 +851,7 @@ test('ignores a second Meet command while a walkthrough is running', { timeout: 
   if (!run) return;
   await popup(run.meet, 'run local-runner');
   await run.status('Step 1 of 2: Wait for #unblock');
+  assert.equal(await run.panel.$eval('#run-status', node => getComputedStyle(node, '::before').content), '""');
   await popup(run.meet, 'run other');
   await run.panel.waitForFunction(() => document.querySelector('#meet-notice').textContent ===
     'Ignored: a walkthrough is already running.', storedStep);
@@ -799,6 +883,7 @@ test('Stop listening disarms the Meet tab and allows setup for MIA’s browser',
   await run.panel.waitForFunction(() => document.querySelector('#setup-run-status').textContent ===
     "Agent set up for MIA's browser.", storedStep);
   assert.equal(await run.panel.$eval('#setup-run-agent', node => node.hidden), true);
+  assert.equal(await run.panel.$eval('.meet-controls', node => getComputedStyle(node).display), 'none');
 });
 
 test('keeps the Meet and demo pairing after an extension worker restart', { timeout: 45_000 }, async t => {

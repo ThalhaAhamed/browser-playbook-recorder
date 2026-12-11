@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The panel and Options page follow the system light or dark theme and use a bundled Geist font and recorder icon.
 - Run a saved playbook in the active browser tab, with progress, Stop, and a prompt for manual sign-in.
 - Listen for walkthrough commands in Google Meet chat and run saved playbooks in a chosen demo tab.
 - Browser replay allows up to 15 seconds for click and type targets and for wait steps without a custom timeout.
