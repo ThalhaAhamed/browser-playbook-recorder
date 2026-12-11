@@ -94,3 +94,40 @@ test('uses a 1280 by 720 viewport for replay with the default launcher', async t
   ] }, { log: message => messages.push(message) });
   assert.equal(passed, true, messages.join('\n'));
 });
+
+test('reacquires a replaced click target and clicks its replacement once', async t => {
+  const chrome = await findTestChrome(t);
+  if (!chrome) return;
+  const { puppeteer, executablePath } = chrome;
+  const server = createServer((_request, response) => {
+    response.writeHead(200, { 'Content-Type': 'text/html' }).end(`
+      <!doctype html>
+      <button id="report" style="position:absolute;left:50px;top:50px">Reports</button>
+      <output id="result" data-clicks="0">Click count</output>
+      <script>
+        const button = document.querySelector('#report');
+        const result = document.querySelector('#result');
+        button.addEventListener('pointerenter', () => {
+          const replacement = button.cloneNode(true);
+          replacement.style.left = '300px';
+          replacement.addEventListener('click', () => result.dataset.clicks = Number(result.dataset.clicks) + 1);
+          button.replaceWith(replacement);
+        }, { once: true });
+      </script>
+    `);
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => {
+    server.close();
+    server.closeAllConnections();
+  });
+
+  const messages = [];
+  const passed = await checkPlaybook({ name: 'replace-target', description: 'Click a re-rendered report', steps: [
+    { type: 'open', url: 'http://127.0.0.1:' + server.address().port },
+    { type: 'click', text: 'Reports' },
+    { type: 'wait_for', selector: '#result[data-clicks="1"]', timeout_ms: 500 }
+  ] }, { log: message => messages.push(message), launch: options => puppeteer.launch({ ...options, executablePath }) });
+  assert.equal(passed, true, messages.join('\n'));
+});
