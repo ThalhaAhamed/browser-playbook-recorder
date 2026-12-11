@@ -547,9 +547,9 @@ async function setupRunner(t, playbook, respond) {
   const extension = await launchExtension(t);
   if (!extension) return;
   const { browser, extensionId } = extension;
-  const server = createServer((request, response) => {
+  const server = createServer(async (request, response) => {
     response.setHeader('Content-Type', 'text/html; charset=utf-8');
-    response.end(respond(request.url));
+    response.end(await respond(request.url));
   });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
@@ -581,9 +581,10 @@ async function setupRunner(t, playbook, respond) {
   await tab.goto(base);
   await tab.bringToFront();
   const press = id => panel.evaluate(id => document.getElementById(id).click(), id);
-  const status = async text => {
+  const status = async (text, timeout = storedStep.timeout) => {
     try {
-      await panel.waitForFunction(text => document.querySelector('#run-status').textContent.includes(text), storedStep, text);
+      await panel.waitForFunction(text => document.querySelector('#run-status').textContent.includes(text),
+        { ...storedStep, timeout }, text);
     } catch {
       const actual = await panel.$eval('#run-status', node => node.textContent);
       assert.ok(actual.includes(text), `Expected "${text}", got "${actual}".`);
@@ -628,6 +629,46 @@ test('refuses to continue a paused playbook in a Google Meet tab', { timeout: 45
   assert.deepEqual(await run.message('runner.continue'), { error: meetingWarning });
   assert.equal(run.tab.url(), meetingUrl);
   assert.equal(await run.tab.$eval('h1', node => node.textContent), 'Meeting fixture');
+});
+
+test('opens a page that takes more than five seconds to respond', { timeout: 45_000 }, async t => {
+  const run = await setupRunner(t, [
+    { type: 'open', url: '/slow' },
+    { type: 'click', selector: '#ready' }
+  ], async url => {
+    if (url !== '/slow') return '<p>Starting page</p>';
+    await new Promise(resolve => setTimeout(resolve, 5_500));
+    return '<button id="ready" onclick="this.textContent = \'Clicked\'">Ready</button>';
+  });
+  if (!run) return;
+  await run.press('run-start');
+  await run.status('Finished', 10_000);
+  assert.equal(await run.tab.$eval('#ready', node => node.textContent), 'Clicked');
+});
+
+test('stops during a pending page load without delivering the next step', { timeout: 45_000 }, async t => {
+  let requested;
+  const requestStarted = new Promise(resolve => { requested = resolve; });
+  let sendPage;
+  const response = new Promise(resolve => { sendPage = resolve; });
+  const html = '<button id="ready" onclick="this.textContent = \'Clicked\'">Ready</button>';
+  t.after(() => sendPage(html));
+  const run = await setupRunner(t, [
+    { type: 'open', url: '/slow' },
+    { type: 'click', selector: '#ready' }
+  ], url => {
+    if (url !== '/slow') return '<p>Starting page</p>';
+    requested();
+    return response;
+  });
+  if (!run) return;
+  await run.press('run-start');
+  await requestStarted;
+  await run.press('run-stop');
+  await run.status('Stopped', 1_500);
+  sendPage(html);
+  await run.tab.waitForSelector('#ready');
+  assert.equal(await run.tab.$eval('#ready', node => node.textContent), 'Ready');
 });
 
 test('runs a saved playbook across two page loads in the originally active tab', { timeout: 45_000 }, async t => {

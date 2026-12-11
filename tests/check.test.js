@@ -131,3 +131,27 @@ test('reacquires a replaced click target and clicks its replacement once', async
   ] }, { log: message => messages.push(message), launch: options => puppeteer.launch({ ...options, executablePath }) });
   assert.equal(passed, true, messages.join('\n'));
 });
+
+test('allows a slow page to open after more than five seconds', async t => {
+  const chrome = await findTestChrome(t);
+  if (!chrome) return;
+  const { puppeteer, executablePath } = chrome;
+  const server = createServer((_request, response) => {
+    const timer = setTimeout(() => response.writeHead(200, { 'Content-Type': 'text/html' })
+      .end('<button id="ready">Ready</button>'), 5_500);
+    response.once('close', () => clearTimeout(timer));
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => {
+    server.close();
+    server.closeAllConnections();
+  });
+
+  const messages = [];
+  const passed = await checkPlaybook({ name: 'slow-page', description: 'Open a slow local page', steps: [
+    { type: 'open', url: 'http://127.0.0.1:' + server.address().port },
+    { type: 'click', selector: '#ready' }
+  ] }, { log: message => messages.push(message), launch: options => puppeteer.launch({ ...options, executablePath }) });
+  assert.equal(passed, true, messages.join('\n'));
+});

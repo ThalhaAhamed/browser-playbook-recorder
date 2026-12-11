@@ -2,6 +2,7 @@ import puppeteer from 'puppeteer';
 import { validatePlaybook } from './core/playbook.js';
 
 const timeout = 5_000;
+const openTimeout = 30_000;
 const loginPrefix = name => 'PLAYBOOK_LOGIN_' + name.toUpperCase().replace(/[^A-Z0-9_]/g, '_');
 
 function textSelector(text) {
@@ -139,7 +140,7 @@ export async function checkPlaybook(playbook, {
       try {
         switch (step.type) {
           case 'open': {
-            const response = await page.goto(step.url, { waitUntil: 'domcontentloaded' });
+            const response = await page.goto(step.url, { waitUntil: 'domcontentloaded', timeout: openTimeout });
             if (!response?.ok()) throw new Error();
             reason = 'page opened';
             break;
