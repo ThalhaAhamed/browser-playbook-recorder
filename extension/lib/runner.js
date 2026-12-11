@@ -3,6 +3,15 @@ import { webUrl } from '../core/playbook.js';
 const timeout = 5_000;
 const loginPrompt = 'Sign in on the page, then choose Continue';
 
+export function assertOutsideMeeting(...urls) {
+  if (urls.some(value => {
+    const url = webUrl(value);
+    return url?.protocol === 'https:' && url.hostname === 'meet.google.com';
+  })) {
+    throw new Error('Switch to the tab you want to share, not the meeting tab.');
+  }
+}
+
 function stepLabel(step) {
   switch (step.type) {
     case 'open': return 'Open ' + step.url;
@@ -59,23 +68,32 @@ async function poll(deadline, signal, attempt) {
   return 'pending';
 }
 
+async function replayTab(tabId) {
+  const tab = await chrome.tabs.get(tabId).catch(() => {
+    throw new Error('The replay tab closed.');
+  });
+  assertOutsideMeeting(tab.url, tab.pendingUrl);
+  return tab;
+}
+
 async function replayStep(tabId, step, next, signal) {
   const deadline = Date.now() + (step.type === 'wait_for' ? step.timeout_ms ?? timeout : timeout);
   const frameOptions = { tabId, frameId: 0 };
   let before;
   if (step.type === 'open') {
+    await replayTab(tabId);
     before = await chrome.webNavigation.getFrame(frameOptions);
+    assertOutsideMeeting(before?.url, step.url);
     signal.throwIfAborted();
     await chrome.tabs.update(tabId, { url: step.url });
   }
   const result = await poll(deadline, signal, async () => {
-    const tab = await chrome.tabs.get(tabId).catch(() => {
-      throw new Error('The replay tab closed.');
-    });
+    const tab = await replayTab(tabId);
     if (tab.pendingUrl) return 'pending';
     if (!webUrl(tab.url)) throw new Error('The tab is no longer on an HTTP or HTTPS page.');
     const frame = await chrome.webNavigation.getFrame(frameOptions);
     if (!frame || (before?.documentId === frame.documentId && before?.url === frame.url)) return 'pending';
+    assertOutsideMeeting(frame.url);
     if (frame.errorOccurred) throw new Error('The page could not be opened.');
     signal.throwIfAborted();
     const [injection] = await chrome.scripting.executeScript({

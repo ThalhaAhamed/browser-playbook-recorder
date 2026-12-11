@@ -593,6 +593,43 @@ async function setupRunner(t, playbook, respond) {
   return { browser, panel, tab, base, press, status, message };
 }
 
+const meetingUrl = 'https://meet.google.com/abc-defg-hij';
+const meetingWarning = 'Switch to the tab you want to share, not the meeting tab.';
+
+async function openMeetingFixture(tab) {
+  await tab.setRequestInterception(true);
+  tab.on('request', request => {
+    if (new URL(request.url()).hostname === 'meet.google.com') {
+      return request.respond({ status: 200, contentType: 'text/html', body: '<h1>Meeting fixture</h1>' });
+    }
+    return request.continue();
+  });
+  await tab.goto(meetingUrl);
+}
+
+test('refuses to start a playbook in a Google Meet tab', { timeout: 45_000 }, async t => {
+  const run = await setupRunner(t, [{ type: 'open', url: '/elsewhere' }], () => '<p>Local fixture</p>');
+  if (!run) return;
+  await openMeetingFixture(run.tab);
+  assert.deepEqual(await run.message('runner.start'), { error: meetingWarning });
+  assert.equal(run.tab.url(), meetingUrl);
+  assert.equal(await run.tab.$eval('h1', node => node.textContent), 'Meeting fixture');
+});
+
+test('refuses to continue a paused playbook in a Google Meet tab', { timeout: 45_000 }, async t => {
+  const run = await setupRunner(t, [
+    { type: 'login', name: 'fixture-login' },
+    { type: 'open', url: '/elsewhere' }
+  ], () => '<input type="password">');
+  if (!run) return;
+  await run.press('run-start');
+  await run.status('Sign in on the page, then choose Continue');
+  await openMeetingFixture(run.tab);
+  assert.deepEqual(await run.message('runner.continue'), { error: meetingWarning });
+  assert.equal(run.tab.url(), meetingUrl);
+  assert.equal(await run.tab.$eval('h1', node => node.textContent), 'Meeting fixture');
+});
+
 test('runs a saved playbook across two page loads in the originally active tab', { timeout: 45_000 }, async t => {
   const run = await setupRunner(t, [
     { type: 'open', url: '/form' },

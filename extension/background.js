@@ -1,7 +1,7 @@
 import { makeStep } from './lib/recorder.js';
 import { clearCredential, credentialKey, keepCredential, loginNamePattern, logInsUrl, takeCredential } from './lib/logins.js';
 import { validatePlaybook, webUrl } from './core/playbook.js';
-import { cancelledOrFailed, replay } from './lib/runner.js';
+import { assertOutsideMeeting, cancelledOrFailed, replay } from './lib/runner.js';
 
 const panel = chrome.runtime.getURL('panel.html');
 const storage = chrome.storage.session;
@@ -51,6 +51,7 @@ async function startRun(playbook) {
   if (activeRun || (await runnerState())?.status === 'paused') throw new Error('Stop the current run first.');
   validatePlaybook(playbook);
   const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+  assertOutsideMeeting(tab?.url, tab?.pendingUrl);
   if (!webUrl(tab?.url)) throw new Error('Open an HTTP or HTTPS page to run a playbook.');
   await beginRun({ tabId: tab.id, playbook, index: 0, say: [] });
 }
@@ -58,6 +59,8 @@ async function startRun(playbook) {
 async function continueRun() {
   const state = await runnerState();
   if (activeRun || state?.status !== 'paused') throw new Error('No sign-in step is waiting.');
+  const tab = await chrome.tabs.get(state.resume.tabId);
+  assertOutsideMeeting(tab.url, tab.pendingUrl);
   await beginRun({ ...state.resume, say: state.say });
 }
 
