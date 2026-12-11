@@ -7,21 +7,7 @@
   "permissions": ["storage", "activeTab", "scripting", "tabs", "webNavigation", "sidePanel", "alarms"],
   "host_permissions": ["https://api.meetstream.ai/*", "<all_urls>"],
   "background": { "service_worker": "background.js", "type": "module" },
-  "icons": {
-    "16": "icons/recorder-16.png",
-    "32": "icons/recorder-32.png",
-    "48": "icons/recorder-48.png",
-    "128": "icons/recorder-128.png"
-  },
-  "action": {
-    "default_title": "Browser Playbook Recorder",
-    "default_icon": {
-      "16": "icons/recorder-16.png",
-      "32": "icons/recorder-32.png",
-      "48": "icons/recorder-48.png",
-      "128": "icons/recorder-128.png"
-    }
-  },
+  "action": { "default_title": "Browser Playbook Recorder" },
   "side_panel": { "default_path": "panel.html" },
   "options_ui": { "page": "options.html", "open_in_tab": true },
   "web_accessible_resources": [{ "resources": ["lib/recorder.js"], "matches": ["<all_urls>"] }]

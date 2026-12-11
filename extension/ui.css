@@ -62,8 +62,6 @@ main {
 header, .actions { display: flex; align-items: center; gap: .5rem; flex-wrap: wrap; }
 header { justify-content: space-between; }
 .recording-header { flex-wrap: nowrap; }
-.brand { display: flex; align-items: center; gap: .6rem; min-width: 0; }
-.brand img { flex: none; }
 h1 { font-size: 1.35rem; font-weight: 700; line-height: 1.2; letter-spacing: -.025em; }
 h2 { font-size: 1.15rem; line-height: 1.3; letter-spacing: -.01em; }
 h3 { color: var(--color-muted); font-size: 12.5px; font-weight: 600; }
