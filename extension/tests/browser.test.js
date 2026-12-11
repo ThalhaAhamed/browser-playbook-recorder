@@ -543,7 +543,7 @@ test('replays typing in a late placeholder-only field and a standalone focus cli
   ]);
 });
 
-async function setupRunner(t, playbook, respond, { allowSetup = false, otherPlaybooks = [] } = {}) {
+async function setupRunner(t, playbook, respond, { allowSetup = false, otherPlaybooks = [], otherAgents = [] } = {}) {
   const extension = await launchExtension(t);
   if (!extension) return;
   const { browser, extensionId } = extension;
@@ -563,7 +563,7 @@ async function setupRunner(t, playbook, respond, { allowSetup = false, otherPlay
     steps: playbook.map(step => step.type === 'open' ? { ...step, url: new URL(step.url, base).href } : step)
   };
   const panel = await browser.newPage();
-  await panel.evaluateOnNewDocument((playbooks, canSetUp) => {
+  await panel.evaluateOnNewDocument((playbooks, canSetUp, additionalAgents) => {
     let revision = 0;
     let agent = {
       AgentConfigID: 'fixture-agent', AgentName: 'Fixture', UpdatedAt: 'fixture-0',
@@ -571,7 +571,7 @@ async function setupRunner(t, playbook, respond, { allowSetup = false, otherPlay
     };
     globalThis.fetch = async (url, options) => {
       if (url === 'https://api.meetstream.ai/api/v1/mia') {
-        if (options?.method === 'GET') return Response.json({ agent_configs: [agent] });
+        if (options?.method === 'GET') return Response.json({ agent_configs: [agent, ...additionalAgents] });
         if (options?.method === 'PUT' && canSetUp) {
           const body = JSON.parse(options.body);
           if (body.agent_config_id === agent.AgentConfigID && body.model && body.agent) {
@@ -582,7 +582,7 @@ async function setupRunner(t, playbook, respond, { allowSetup = false, otherPlay
       }
       throw new Error('Unexpected request in the local runner test.');
     };
-  }, [saved, ...otherPlaybooks], allowSetup);
+  }, [saved, ...otherPlaybooks], allowSetup, otherAgents);
   await panel.goto(`chrome-extension://${extensionId}/panel.html`);
   await panel.evaluate(() => chrome.storage.local.set({ apiKey: 'fixture-key' }));
   await panel.waitForSelector('#run-agent option[value="fixture-agent"]');
@@ -676,6 +676,7 @@ async function setupMeetListener(t, { prepare, checkSetup = false, waitForTarget
   await run.panel.bringToFront();
   await run.panel.click('#confirm-action');
   await waitPanelText(run.panel, '#setup-run-status', 'Agent set up for my browser.');
+  if (checkSetup) assert.equal(await run.panel.$eval('#meet-notice', node => node.textContent), '');
   await run.tab.bringToFront();
   await run.press('meet-listen');
   await waitPanelText(run.panel, '#meet-status', 'Listening. Share this tab in the meeting, then ask Mia.');
@@ -731,6 +732,16 @@ test('a Meet popup starts the demo once, even if the chat history and a duplicat
   await chatRow(run.meet, 'run local-runner');
   await settleMeet();
   assert.equal(await clickCount(run), 1);
+});
+
+test('clears the listening setup warning after selecting another agent', { timeout: 45_000 }, async t => {
+  const run = await setupRunner(t, [{ type: 'say', text: 'Fixture walkthrough' }], () => '<title>Demo fixture</title>',
+    { otherAgents: [{ AgentConfigID: 'other-agent', AgentName: 'Other fixture', Agent: { playbooks: [] } }] });
+  if (!run) return;
+  await run.press('meet-listen');
+  await waitPanelText(run.panel, '#meet-notice', 'Set up this agent for my browser first.');
+  await run.panel.select('#run-agent', 'other-agent');
+  assert.equal(await run.panel.$eval('#meet-notice', node => node.textContent), '');
 });
 
 test('a new senderless Meet row starts the demo while old messages, unknown names and drafts are ignored',

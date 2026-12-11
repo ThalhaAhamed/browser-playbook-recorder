@@ -111,6 +111,12 @@ function renderListening(value) {
   updateControls();
 }
 
+function clearListenSetupWarning() {
+  if (listenError !== 'Set up this agent for my browser first.') return;
+  listenError = '';
+  renderListening(listening);
+}
+
 function renderDestination() {
   const isNew = createsAgent();
   byId('agent-name-label').hidden = !isNew;
@@ -489,6 +495,7 @@ async function setupRunAgent() {
       id, local, api: await client(), storage, confirm: info => confirmChange(local ? 'setup-local' : 'setup-meeting', info)
     }));
     agents = agents.map(config => config.AgentConfigID === id ? saved : config);
+    if (local) clearListenSetupWarning();
     status.textContent = local ? 'Agent set up for my browser.' : "Agent set up for MIA's browser.";
   } catch (error) {
     status.textContent = error.message;
@@ -506,6 +513,7 @@ byId('discard').addEventListener('click', () => toggleRecording('discard'));
 runAgent.addEventListener('change', () => {
   runPlaybook.value = '';
   byId('setup-run-status').textContent = '';
+  clearListenSetupWarning();
   renderSavedPlaybooks();
 });
 runPlaybook.addEventListener('change', updateControls);
