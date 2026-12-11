@@ -283,6 +283,21 @@ test('restores only Agent if Model matches and reports a failed read-back', asyn
   assert.deepEqual(payloads[1], { agent_config_id: id, agent: original.Agent });
 });
 
+test('asks for confirmation with restoresModel true only when the backed-up Model differs', async () => {
+  const { config, original, storage, args, payloads } = setup();
+  await storage.set({ 'agent-backup:agent-001:fixture': original });
+  const flags = [];
+  const confirm = ({ restoresModel }) => {
+    flags.push(restoresModel);
+    return false;
+  };
+  await assert.rejects(restoreLastBackup({ ...args, confirm }), /Restore cancelled/);
+  config.Model.system_prompt = 'Changed prompt';
+  await assert.rejects(restoreLastBackup({ ...args, confirm }), /Restore cancelled/);
+  assert.deepEqual(flags, [false, true]);
+  assert.equal(payloads.length, 0);
+});
+
 const managedPrompt = 'Keep this prompt.\n\n[browser-playbook-recorder:my-browser]\nRun existing.\n[/browser-playbook-recorder:my-browser]';
 
 test('creates a new agent without inheriting the template’s my-browser prompt', async () => {

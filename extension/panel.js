@@ -346,7 +346,7 @@ async function refreshAgents() {
   }
 }
 
-function confirmChange(action, { config, before, after, template, name, addScreen }) {
+function confirmChange(action, { config, before, after, template, name, addScreen, restoresModel }) {
   const dialog = byId('confirm');
   const title = { new: 'Create a new agent?', existing: 'Add playbook to this agent?', restore: 'Restore last backup?',
     'setup-local': 'Set up agent for my browser?', 'setup-meeting': "Set up agent for MIA's browser?" };
@@ -361,6 +361,7 @@ function confirmChange(action, { config, before, after, template, name, addScree
   byId('confirm-agent').textContent = action === 'new' ? `Create ${name} using ${agentLabel(template)} as the template.` : agentLabel(config);
   byId('confirm-count').textContent = changes[action] ?? (action === 'new' ? 'Playbooks 0 → 1' : `Playbooks ${before} → ${after}`);
   byId('confirm-description').hidden = action !== 'restore';
+  byId('confirm-model-description').hidden = action !== 'restore' || !restoresModel;
   byId('confirm-action').textContent = label[action];
   dialog.returnValue = '';
   return new Promise(resolve => {

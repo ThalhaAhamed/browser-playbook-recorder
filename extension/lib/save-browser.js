@@ -257,10 +257,10 @@ export async function restoreLastBackup({ id, api, storage, confirm }) {
     throw new Error('No valid local backup is available for this agent.');
   }
   const current = await api.get(id);
-  if (!await confirm({ config: current, before: current.Agent.playbooks?.length ?? 0,
-    after: backup.Agent.playbooks?.length ?? 0 })) throw new Error('Restore cancelled.');
   const expectedModel = isRecord(backup.Model) ? backup.Model : current.Model;
   const model = comparableValue(expectedModel) !== comparableValue(current.Model) ? expectedModel : undefined;
+  if (!await confirm({ config: current, before: current.Agent.playbooks?.length ?? 0,
+    after: backup.Agent.playbooks?.length ?? 0, restoresModel: model !== undefined })) throw new Error('Restore cancelled.');
   await assertUnchanged(api, current);
   await api.put(id, backup.Agent, model);
   const saved = await api.get(id).catch(() => null);
