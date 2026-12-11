@@ -79,6 +79,8 @@ export async function createAgentWithPlaybook(playbook, { templateId, name = pla
   if (!['pipeline', 'realtime'].includes(Mode) || !Model || typeof Model !== 'object' || Array.isArray(Model)) {
     throw new Error('The template is missing a valid mode or model.');
   }
+  const inheritedSetup = hasMyBrowserBlock(template);
+  const model = inheritedSetup ? { ...Model, system_prompt: updatePrompt(Model.system_prompt, '') } : Model;
   const agent = { ...template.Agent, playbooks: [playbook] };
   // Copy only the referenced logins' metadata. Saved passwords are matched by login name.
   const names = referencedLogins(playbook);
@@ -92,20 +94,22 @@ export async function createAgentWithPlaybook(playbook, { templateId, name = pla
   if (!await confirm({ template, name: agentName })) throw new Error('Save cancelled.');
 
   const id = await api.create({
-    agent_name: agentName, mode: Mode, model: Model,
+    agent_name: agentName, mode: Mode, model,
     ...(Voice == null ? {} : { voice: Voice }),
     ...(Transcriber == null ? {} : { transcriber: Transcriber }),
     ...(WakeWord == null ? {} : { wake_word: WakeWord }),
     agent
   });
-  let saved;
+  let created;
   try {
-    if (id !== templateId) saved = (await api.get(id)).Agent;
+    if (id !== templateId) created = await api.get(id);
   } catch {
     // A missing result or unsuccessful read does not verify a create request.
   }
+  const saved = created?.Agent;
   if (saved?.playbooks?.length !== 1 || !verifySave({}, saved, playbook) || !hasLogins(saved, names) ||
-      !Array.isArray(saved.tools) || !saved.tools.includes('screen')) {
+      !Array.isArray(saved.tools) || !saved.tools.includes('screen') || hasMyBrowserBlock(created) ||
+      (inheritedSetup && !isRecord(created.Model))) {
     throw new Error(`The new agent could not be verified. Check the dashboard for agent ID ${id} before retrying.`);
   }
   return { id, name: agentName, logins: names };
@@ -172,9 +176,13 @@ function updatePrompt(prompt, instructions) {
   return (after ? before : before.replace(/(?:\r?\n){2}$/, '')) + after;
 }
 
-function comparableConfig({ UpdatedAt, ...config }) {
-  return JSON.stringify(config, (_key, value) => isRecord(value)
+function comparableValue(data) {
+  return JSON.stringify(data, (_key, value) => isRecord(value)
     ? Object.fromEntries(Object.keys(value).sort().map(key => [key, value[key]])) : value);
+}
+
+function comparableConfig({ UpdatedAt, ...config }) {
+  return comparableValue(config);
 }
 
 export async function setAgentRunMode({ id, local, api, storage, confirm, now = () => new Date() }) {
@@ -193,7 +201,11 @@ export async function setAgentRunMode({ id, local, api, storage, confirm, now = 
   if (!await confirm({ config: before, addScreen })) throw new Error('Setup cancelled.');
   await keepBackup(storage, before, now);
   await assertUnchanged(api, before);
-  await api.put(id, agent, model);
+  try {
+    await api.put(id, agent, model);
+  } catch {
+    // A failed response can arrive after the service applied all or part of the write.
+  }
 
   const saved = await api.get(id).catch(() => null);
   if (saved && comparableConfig(saved) === comparableConfig({ ...before, Agent: agent, Model: model })) return saved;
@@ -247,6 +259,13 @@ export async function restoreLastBackup({ id, api, storage, confirm }) {
   const current = await api.get(id);
   if (!await confirm({ config: current, before: current.Agent.playbooks?.length ?? 0,
     after: backup.Agent.playbooks?.length ?? 0 })) throw new Error('Restore cancelled.');
+  const expectedModel = isRecord(backup.Model) ? backup.Model : current.Model;
+  const model = comparableValue(expectedModel) !== comparableValue(current.Model) ? expectedModel : undefined;
   await assertUnchanged(api, current);
-  await api.put(id, backup.Agent);
+  await api.put(id, backup.Agent, model);
+  const saved = await api.get(id).catch(() => null);
+  if (!saved || comparableValue(saved.Agent) !== comparableValue(backup.Agent) ||
+      comparableValue(saved.Model) !== comparableValue(expectedModel)) {
+    throw new Error('Restore verification failed. The local backup is still available.');
+  }
 }

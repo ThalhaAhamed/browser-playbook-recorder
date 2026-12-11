@@ -132,7 +132,8 @@ function setupCreate({ alterCreated, responseId = 'new-agent' } = {}) {
     if (request.method === 'GET') return Response.json({ agent_configs: [template, ...(created ? [created] : [])] });
     assert.equal(request.method, 'POST', 'Creating an agent must never write to another agent');
     const body = JSON.parse(request.body);
-    created = { AgentConfigID: 'new-agent', AgentName: body.agent_name, Agent: structuredClone(body.agent) };
+    created = { AgentConfigID: 'new-agent', AgentName: body.agent_name,
+      Agent: structuredClone(body.agent), Model: structuredClone(body.model) };
     alterCreated?.(created);
     calls.push(body);
     return Response.json({ agent_config_id: responseId });
@@ -233,4 +234,67 @@ test('restores both stored sections when run-mode setup verification fails', asy
   assert.deepEqual(config.Model, original.Model);
   assert.deepEqual(config.Agent, original.Agent);
   assert.deepEqual(Object.values(storage.values), [original]);
+});
+
+test('accepts a run-mode PUT that applied before the request failed', async () => {
+  const { config, payloads, args } = setup({ afterPut(_config, count) {
+    if (count === 1) throw new Error('Connection closed after write');
+  } });
+  assert.deepEqual(await setAgentRunMode({ ...args, local: true }), config);
+  assert.equal(hasCurrentMyBrowserSetup(config), true);
+  assert.equal(payloads.length, 1);
+});
+
+test('restores and verifies both sections when a throwing PUT only partly applied', async () => {
+  const { config, original, payloads, args } = setup({ afterPut(current, count) {
+    if (count === 1) {
+      current.Agent.playbooks = [];
+      throw new Error('Connection closed during write');
+    }
+  } });
+  await assert.rejects(setAgentRunMode({ ...args, local: true }), /Model and Agent sections were restored from backup/);
+  assert.deepEqual(payloads[1], { agent_config_id: id, model: original.Model, agent: original.Agent });
+  assert.deepEqual(config.Model, original.Model);
+  assert.deepEqual(config.Agent, original.Agent);
+});
+
+test('restores both backed-up sections when the Model changed', async () => {
+  const { config, original, payloads, storage, args } = setup();
+  await storage.set({ 'agent-backup:agent-001:fixture': original });
+  config.Model.system_prompt = 'Changed prompt';
+  config.Agent.playbooks = [added];
+  await restoreLastBackup(args);
+  assert.deepEqual(payloads, [{ agent_config_id: id, model: original.Model, agent: original.Agent }]);
+  assert.deepEqual(config.Model, original.Model);
+  assert.deepEqual(config.Agent, original.Agent);
+});
+
+test('restores only Agent if Model matches and reports a failed read-back', async () => {
+  const { config, original, payloads, storage, args } = setup({ afterPut(current, count) {
+    if (count === 2) current.Agent.playbooks = [];
+  } });
+  await storage.set({ 'agent-backup:agent-001:fixture': original });
+  config.Agent.playbooks = [added];
+  await restoreLastBackup(args);
+  assert.deepEqual(payloads[0], { agent_config_id: id, agent: original.Agent });
+  assert.deepEqual(config.Agent, original.Agent);
+  assert.deepEqual(config.Model, original.Model);
+  await assert.rejects(restoreLastBackup(args), /Restore verification failed/);
+  assert.deepEqual(payloads[1], { agent_config_id: id, agent: original.Agent });
+});
+
+const managedPrompt = 'Keep this prompt.\n\n[browser-playbook-recorder:my-browser]\nRun existing.\n[/browser-playbook-recorder:my-browser]';
+
+test('creates a new agent without inheriting the template’s my-browser prompt', async () => {
+  const { template, calls, args } = setupCreate();
+  template.Model.system_prompt = managedPrompt;
+  await createAgentWithPlaybook(added, args);
+  assert.deepEqual(calls[2].model, { ...template.Model, system_prompt: 'Keep this prompt.' });
+  assert.equal(template.Model.system_prompt, managedPrompt);
+});
+
+test('rejects a new agent when its verified prompt still has the my-browser block', async () => {
+  const { template, args } = setupCreate({ alterCreated(config) { config.Model.system_prompt = managedPrompt; } });
+  template.Model.system_prompt = managedPrompt;
+  await assert.rejects(createAgentWithPlaybook(added, args), /could not be verified/);
 });
