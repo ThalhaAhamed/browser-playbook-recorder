@@ -50,14 +50,18 @@ async function readErrorBody(response) {
   }
 }
 
-function requestToolHeaderValues(agent) {
+const sensitiveHeader = name => /authorization|cookie|key|token|secret|password/i.test(name);
+const maskedHeader = value => typeof value === 'string' && value.startsWith('****');
+
+function sensitiveToolHeaderValues(agent) {
   const values = new Set();
   for (const section of [agent?.custom_functions, agent?.mcp_servers]) {
     if (!Array.isArray(section) && !isRecord(section)) continue;
     for (const tool of Object.values(section)) {
       if (!isRecord(tool?.headers)) continue;
-      for (const value of Object.values(tool.headers)) {
-        if (typeof value === 'string' && value.trim()) values.add(value.trim());
+      for (const [name, value] of Object.entries(tool.headers)) {
+        if (!sensitiveHeader(name)) continue;
+        if (typeof value === 'string' && value.trim().length >= 6) values.add(value.trim());
       }
     }
   }
@@ -76,17 +80,17 @@ async function responseErrorReason(response, apiKey, requestBody) {
   // Header dumps can span lines and include arbitrary header names.
   const headerDump = reason.search(/\bheaders?["']?[ \t]*[:=]/i);
   if (headerDump !== -1) reason = `${reason.slice(0, headerDump)} [redacted]`;
-  for (const value of requestToolHeaderValues(requestBody?.agent)) {
-    if (reason.includes(value)) return '';
-  }
-  const credentialLine = /\b(?:authorization|proxy-authorization|content-type|cookies?|[\w-]{0,64}(?:password|api[_-]?key|secret|token))["']?[ \t]*[:=]([^\r\n]*)/gi;
+  const credentialLine = /\b(?:authorization|proxy-authorization|cookies?|[\w-]{0,64}(?:password|api[_-]?key|secret|token))["']?[ \t]*[:=]([^\r\n]*)/gi;
   for (const match of reason.matchAll(credentialLine)) {
     const end = match.index + match[0].length;
     const following = reason.slice(end, end + 3);
     if (!match[1].trim() || /^(?:\r\n|\r|\n)[ \t]/.test(following)) return '';
   }
-  return reason.replace(credentialLine, '[redacted]')
-    .replaceAll(apiKey.trim(), '[redacted]')
+  reason = reason.replace(credentialLine, '[redacted]');
+  const secrets = sensitiveToolHeaderValues(requestBody?.agent);
+  secrets.add(apiKey.trim());
+  for (const value of [...secrets].sort((a, b) => b.length - a.length)) reason = reason.replaceAll(value, '[redacted]');
+  return reason
     .replace(/\b(?:Bearer|Token)[ \t]+[^\s'",;}]+/g, '[redacted]')
     .replace(/\s+/g, ' ').trim().slice(0, 300);
 }
@@ -148,11 +152,25 @@ export function miaClient(apiKey, fetchImpl = fetch) {
 const hasLogins = (agent, names) => names.every(name => agent?.logins?.some?.(login => login?.name === name));
 
 // MeetStream masks stored credentials on GET and rejects those placeholders on POST.
-function copyToolForCreate(tool) {
+function copyToolForCreate(tool, fallbackName, missingToolHeaders) {
   if (!isRecord(tool?.headers)) return tool;
-  const headers = Object.fromEntries(Object.entries(tool.headers)
-    .filter(([, value]) => typeof value !== 'string' || !value.startsWith('****')));
+  const omitted = [];
+  const headers = Object.fromEntries(Object.entries(tool.headers).filter(([name, value]) => {
+    if (!maskedHeader(value)) return true;
+    omitted.push(name);
+    return false;
+  }));
+  if (omitted.length) {
+    const toolName = typeof tool.name === 'string' && tool.name.trim();
+    missingToolHeaders.push({ tool: toolName || fallbackName, headers: omitted });
+  }
   return { ...tool, headers };
+}
+
+export function toolCredentialsWarning(missingToolHeaders = [], { created = false } = {}) {
+  if (!missingToolHeaders.length) return '';
+  const tools = missingToolHeaders.map(({ tool, headers }) => `${tool} (${headers.join(', ')})`);
+  return `These tools ${created ? 'were' : 'will be'} created without their saved credentials; re-enter them in the dashboard: ${tools.join(', ')}.`;
 }
 
 // Add a new login's metadata unless the agent already has one with that name.
@@ -176,11 +194,17 @@ export async function createAgentWithPlaybook(playbook, { templateId, name = pla
   const inheritedSetup = hasMyBrowserBlock(template);
   const model = inheritedSetup ? { ...Model, system_prompt: updatePrompt(Model.system_prompt, '') } : Model;
   const agent = { ...template.Agent, playbooks: [playbook] };
-  if (Array.isArray(agent.custom_functions)) agent.custom_functions = agent.custom_functions.map(copyToolForCreate);
-  if (Array.isArray(agent.mcp_servers)) agent.mcp_servers = agent.mcp_servers.map(copyToolForCreate);
-  else if (isRecord(agent.mcp_servers)) {
+  const missingToolHeaders = [];
+  if (Array.isArray(agent.custom_functions)) {
+    agent.custom_functions = agent.custom_functions.map((tool, index) =>
+      copyToolForCreate(tool, `Custom function ${index + 1}`, missingToolHeaders));
+  }
+  if (Array.isArray(agent.mcp_servers)) {
+    agent.mcp_servers = agent.mcp_servers.map((server, index) =>
+      copyToolForCreate(server, `MCP server ${index + 1}`, missingToolHeaders));
+  } else if (isRecord(agent.mcp_servers)) {
     agent.mcp_servers = Object.fromEntries(Object.entries(agent.mcp_servers)
-      .map(([name, server]) => [name, copyToolForCreate(server)]));
+      .map(([name, server]) => [name, copyToolForCreate(server, name, missingToolHeaders)]));
   }
   // Copy only the referenced logins' metadata. Saved passwords are matched by login name.
   const names = referencedLogins(playbook);
@@ -191,7 +215,8 @@ export async function createAgentWithPlaybook(playbook, { templateId, name = pla
   else delete agent.logins;
   const tools = Array.isArray(template.Agent.tools) ? template.Agent.tools : [];
   agent.tools = [...new Set([...tools, 'screen'])];
-  if (!await confirm({ template, name: agentName })) throw new Error('Save cancelled.');
+  const credentialNotice = missingToolHeaders.length ? { missingToolHeaders } : {};
+  if (!await confirm({ template, name: agentName, ...credentialNotice })) throw new Error('Save cancelled.');
 
   const id = await api.create({
     agent_name: agentName, mode: Mode, model,
@@ -212,7 +237,7 @@ export async function createAgentWithPlaybook(playbook, { templateId, name = pla
       (inheritedSetup && !isRecord(created.Model))) {
     throw new Error(`The new agent could not be verified. Check the dashboard for agent ID ${id} before retrying.`);
   }
-  return { id, name: agentName, logins: names };
+  return { id, name: agentName, logins: names, ...credentialNotice };
 }
 
 const prefix = id => `agent-backup:${id}:`;
@@ -237,6 +262,7 @@ async function assertUnchanged(api, config) {
   if (typeof config.UpdatedAt !== 'string' || !config.UpdatedAt || current.UpdatedAt !== config.UpdatedAt) {
     throw new Error('The agent changed during confirmation. Refresh and try again.');
   }
+  return current;
 }
 
 const myBrowserBlock = /^\[browser-playbook-recorder:my-browser\]\r?\n[\s\S]*?^\[\/browser-playbook-recorder:my-browser\](?=\r?$)/m;
@@ -285,6 +311,39 @@ function comparableConfig({ UpdatedAt, ...config }) {
   return comparableValue(config);
 }
 
+function toolCredentialBindings(agent) {
+  const bindings = new Map();
+  for (const [section, label] of [['custom_functions', 'Custom function'], ['mcp_servers', 'MCP server']]) {
+    const tools = agent[section];
+    if (!Array.isArray(tools) && !isRecord(tools)) continue;
+    for (const [key, tool] of Object.entries(tools)) {
+      if (!isRecord(tool?.headers)) continue;
+      const headers = Object.fromEntries(Object.entries(tool.headers)
+        .filter(([name, value]) => maskedHeader(value) || sensitiveHeader(name)));
+      if (!Object.keys(headers).length) continue;
+      const name = tool.name || (Array.isArray(tools) ? `${label} ${Number(key) + 1}` : key);
+      const binding = JSON.stringify([section, key, tool.name, tool.url]);
+      bindings.set(binding, { name, headers: comparableValue(headers) });
+    }
+  }
+  return bindings;
+}
+
+// A PUT reuses a mask only for its current tool and destination. Omitting the tools or headers removes them.
+function assertToolCredentialsUnchanged(agent, current) {
+  const outgoing = toolCredentialBindings(agent);
+  const existing = toolCredentialBindings(current);
+  const changed = new Set();
+  for (const key of new Set([...outgoing.keys(), ...existing.keys()])) {
+    if (outgoing.get(key)?.headers !== existing.get(key)?.headers) {
+      changed.add((outgoing.get(key) ?? existing.get(key)).name);
+    }
+  }
+  if (changed.size) {
+    throw new Error(`Cannot update the agent without changing saved tool credentials for ${[...changed].join(', ')}. Check these tools in the dashboard.`);
+  }
+}
+
 export async function setAgentRunMode({ id, local, api, storage, confirm, now = () => new Date() }) {
   validateId(id);
   const before = await api.get(id);
@@ -300,7 +359,7 @@ export async function setAgentRunMode({ id, local, api, storage, confirm, now = 
   const agent = { ...before.Agent, chat_input: true, ...(addScreen ? { tools: [...tools, 'screen'] } : {}) };
   if (!await confirm({ config: before, addScreen })) throw new Error('Setup cancelled.');
   await keepBackup(storage, before, now);
-  await assertUnchanged(api, before);
+  assertToolCredentialsUnchanged(agent, (await assertUnchanged(api, before)).Agent);
   try {
     await api.put(id, agent, model);
   } catch {
@@ -309,6 +368,10 @@ export async function setAgentRunMode({ id, local, api, storage, confirm, now = 
 
   const saved = await api.get(id).catch(() => null);
   if (saved && comparableConfig(saved) === comparableConfig({ ...before, Agent: agent, Model: model })) return saved;
+  if (!saved) {
+    throw new Error('Agent setup verification failed. The current state could not be checked before rollback. The local backup is still available.');
+  }
+  assertToolCredentialsUnchanged(before.Agent, (await assertUnchanged(api, saved)).Agent);
   try {
     await api.put(id, before.Agent, before.Model);
     if (comparableConfig(await api.get(id)) !== comparableConfig(before)) throw new Error('Restore verification failed.');
@@ -335,7 +398,7 @@ export async function savePlaybook(playbook, { id, api, storage, confirm, newLog
     throw new Error('Save cancelled.');
   }
   const backupKey = await keepBackup(storage, before, now);
-  await assertUnchanged(api, before);
+  assertToolCredentialsUnchanged(agent, (await assertUnchanged(api, before)).Agent);
   try {
     await api.put(id, agent, model);
   } catch {
@@ -348,6 +411,7 @@ export async function savePlaybook(playbook, { id, api, storage, confirm, newLog
   if (!saved) {
     throw new Error('Save verification failed. The current state could not be checked before rollback. The local backup is still available.');
   }
+  assertToolCredentialsUnchanged(before.Agent, saved.Agent);
   const knownAgent = [before.Agent, agent].some(section => comparableValue(section) === comparableValue(saved.Agent));
   const knownModel = [before.Model, model ?? before.Model]
     .some(section => comparableValue(section) === comparableValue(saved.Model));
@@ -356,11 +420,13 @@ export async function savePlaybook(playbook, { id, api, storage, confirm, newLog
     throw new Error('Save verification failed. The agent has changes outside this save. The local backup is still available.');
   }
   // The write API is unconditional. Check the observed version again before compensating.
+  let current;
   try {
-    await assertUnchanged(api, saved);
+    current = await assertUnchanged(api, saved);
   } catch {
     throw new Error('Save verification failed. The agent version could not be confirmed before rollback. The local backup is still available.');
   }
+  assertToolCredentialsUnchanged(before.Agent, current.Agent);
   try {
     await api.put(id, before.Agent, model ? before.Model : undefined);
   } catch {
@@ -382,11 +448,12 @@ export async function restoreLastBackup({ id, api, storage, confirm }) {
     throw new Error('No valid local backup is available for this agent.');
   }
   const current = await api.get(id);
+  assertToolCredentialsUnchanged(backup.Agent, current.Agent);
   const expectedModel = isRecord(backup.Model) ? backup.Model : current.Model;
   const model = comparableValue(expectedModel) !== comparableValue(current.Model) ? expectedModel : undefined;
   if (!await confirm({ config: current, before: current.Agent.playbooks?.length ?? 0,
     after: backup.Agent.playbooks?.length ?? 0, restoresModel: model !== undefined })) throw new Error('Restore cancelled.');
-  await assertUnchanged(api, current);
+  assertToolCredentialsUnchanged(backup.Agent, (await assertUnchanged(api, current)).Agent);
   try {
     await api.put(id, backup.Agent, model);
   } catch {
