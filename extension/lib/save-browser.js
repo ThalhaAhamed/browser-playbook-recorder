@@ -95,6 +95,11 @@ async function responseErrorReason(response, apiKey, requestBody) {
     .replace(/\s+/g, ' ').trim().slice(0, 300);
 }
 
+function withErrorContext(error, message) {
+  const separator = /[.!?]$/.test(error.message) ? ' ' : '. ';
+  return Object.assign(new Error(`${error.message}${separator}${message}`, { cause: error }), { status: error.status });
+}
+
 export function miaClient(apiKey, fetchImpl = fetch) {
   if (!apiKey?.trim()) throw new Error('Set your MeetStream API key in Options.');
   async function request(method, body) {
@@ -138,7 +143,16 @@ export function miaClient(apiKey, fetchImpl = fetch) {
       return config;
     },
     async create(body) {
-      const response = await request('POST', body);
+      let response;
+      try {
+        response = await request('POST', body);
+      } catch (error) {
+        if (error.status === undefined || (error.status >= 500 && error.status <= 599)) {
+          // The service may have created the agent even when the response failed.
+          throw withErrorContext(error, `Check the dashboard for an agent named ${body.agent_name} before retrying.`);
+        }
+        throw error;
+      }
       const data = await response.json().catch(() => null);
       if (typeof data?.agent_config_id !== 'string' || !/^[a-z0-9_-]+$/i.test(data.agent_config_id)) {
         throw new Error('MeetStream accepted the create request but returned no valid new agent ID. Check the dashboard before retrying.');
@@ -208,40 +222,6 @@ function copyToolForCreate(tool, fallbackName, missingToolHeaders) {
   return Object.keys(headers).length ? { ...tool, headers } : withoutHeaders;
 }
 
-const serverError = error => error?.status >= 500 && error.status <= 599;
-
-const checkDashboard = (status, name) => new Error(
-  `MeetStream had a server error (HTTP ${status}). Check the dashboard for an agent named ${name} before trying again.`);
-
-// Retry a 5xx once with the same body, but only when no agent with this name has appeared since just
-// before the POST. A new one may be this request's or another save's, so the user checks the dashboard.
-async function createOnce(api, body) {
-  let before;
-  try {
-    before = new Set((await api.list()).map(agent => agent?.AgentConfigID));
-  } catch {
-    // Without a snapshot a created agent cannot be told apart from an older one, so a 5xx is not retried.
-  }
-  for (let attempt = 1; ; attempt++) {
-    try {
-      return await api.create(body);
-    } catch (error) {
-      if (!serverError(error)) throw error;
-      if (!before) throw checkDashboard(error.status, body.agent_name);
-      let appeared;
-      try {
-        appeared = (await api.list()).some(agent => !before.has(agent?.AgentConfigID) && agent?.AgentName === body.agent_name);
-      } catch {
-        throw checkDashboard(error.status, body.agent_name);
-      }
-      if (appeared) throw checkDashboard(error.status, body.agent_name);
-      if (attempt === 2) {
-        throw new Error(`MeetStream had a server error (HTTP ${error.status}). Nothing was created. Try again, or use Add to existing agent.`);
-      }
-    }
-  }
-}
-
 export function toolCredentialsWarning(missingToolHeaders = [], { created = false } = {}) {
   if (!missingToolHeaders.length) return '';
   const tools = missingToolHeaders.map(({ tool, headers }) => `${tool} (${headers.join(', ')})`);
@@ -268,7 +248,10 @@ export async function createAgentWithPlaybook(playbook, { templateId, name = pla
     throw new Error('The template is missing a valid mode or model.');
   }
   const inheritedSetup = hasMyBrowserBlock(template);
-  const model = inheritedSetup ? { ...Model, system_prompt: updatePrompt(Model.system_prompt, '') } : Model;
+  const model = { ...Model };
+  if (inheritedSetup) model.system_prompt = updatePrompt(Model.system_prompt, '');
+  // MeetStream selects the model for xAI realtime agents.
+  if (Mode === 'realtime' && model.provider === 'xai') delete model.model;
   const agent = { ...template.Agent, playbooks: [playbook] };
   const missingToolHeaders = [];
   if (Array.isArray(agent.custom_functions)) {
@@ -296,7 +279,7 @@ export async function createAgentWithPlaybook(playbook, { templateId, name = pla
 
   // Voice, transcriber and wake word are documented as pipeline-only sections.
   const pipeline = Mode === 'pipeline';
-  const id = await createOnce(api, {
+  const id = await api.create({
     agent_name: agentName, mode: Mode, model,
     ...(Voice == null || !pipeline ? {} : { voice: Voice }),
     ...(Transcriber == null || !pipeline ? {} : { transcriber: Transcriber }),
@@ -490,39 +473,46 @@ export async function savePlaybook(playbook, { id, api, storage, confirm, newLog
   }
   const backupKey = await keepBackup(storage, before, now);
   assertToolCredentialsUnchanged(agent, (await assertUnchanged(api, before)).Agent);
+  let putError;
   try {
     await api.put(id, agent, model);
-  } catch {
+  } catch (error) {
     // A failed response can arrive after the service applied all or part of the write.
+    putError = error;
   }
 
   const saved = await api.get(id).catch(() => null);
   if (saved && verifySave(before.Agent, saved.Agent, playbook) && hasLogins(saved.Agent, keptLogins) &&
       (!model || hasCurrentMyBrowserSetup(saved))) return backupKey;
-  if (!saved) {
-    throw new Error('Save verification failed. The current state could not be checked before rollback. The local backup is still available.');
+  if (saved && comparableConfig(saved) === comparableConfig(before)) {
+    throw putError ?? new Error('Save verification failed. The previous configuration is still in place. The local backup is still available.');
   }
-  assertToolCredentialsUnchanged(before.Agent, saved.Agent);
-  assertKnownWriteState(saved, before, agent, model, 'Save');
-  // The write API is unconditional. Check the observed version again before compensating.
-  let current;
   try {
-    current = await assertUnchanged(api, saved);
-  } catch {
-    throw new Error('Save verification failed. The agent version could not be confirmed before rollback. The local backup is still available.');
+    if (!saved) {
+      throw new Error('Save verification failed. The current state could not be checked before rollback. The local backup is still available.');
+    }
+    assertToolCredentialsUnchanged(before.Agent, saved.Agent);
+    assertKnownWriteState(saved, before, agent, model, 'Save');
+    // The write API is unconditional. Recheck the version and contents before compensating.
+    const current = await assertUnchanged(api, saved).catch(() => null);
+    if (current) assertToolCredentialsUnchanged(before.Agent, current.Agent);
+    if (!current || comparableConfig(current) !== comparableConfig(saved)) {
+      throw new Error('Save verification failed. The agent version could not be confirmed before rollback. The local backup is still available.');
+    }
+    try {
+      await api.put(id, before.Agent, model ? before.Model : undefined);
+    } catch {
+      // Verify the rollback even if its response was lost.
+    }
+    const restored = await api.get(id).catch(() => null);
+    if (!restored || comparableValue(restored.Agent) !== comparableValue(before.Agent) ||
+        (model && comparableValue(restored.Model) !== comparableValue(before.Model))) {
+      throw new Error('Save verification failed and the restore could not be verified. The local backup is still available.');
+    }
+    throw new Error('Save verification failed. The agent was restored from backup.');
+  } catch (error) {
+    throw putError ? withErrorContext(putError, error.message) : error;
   }
-  assertToolCredentialsUnchanged(before.Agent, current.Agent);
-  try {
-    await api.put(id, before.Agent, model ? before.Model : undefined);
-  } catch {
-    // Verify the rollback even if its response was lost.
-  }
-  const restored = await api.get(id).catch(() => null);
-  if (!restored || comparableValue(restored.Agent) !== comparableValue(before.Agent) ||
-      (model && comparableValue(restored.Model) !== comparableValue(before.Model))) {
-    throw new Error('Save verification failed and the restore could not be verified. The local backup is still available.');
-  }
-  throw new Error('Save verification failed. The agent was restored from backup.');
 }
 
 export async function restoreLastBackup({ id, api, storage, confirm }) {
