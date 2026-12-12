@@ -4,6 +4,7 @@
 
 - The side panel shows walkthrough progress, clearer status messages, and hints for disabled Run and Save actions. Save fields appear once a recording exists.
 - My browser runs can pause between steps, highlight click and typing targets, and type at a readable pace.
+- Walkthrough highlights follow moving targets, and invalid CSS selectors are named in the failure status.
 
 - The panel, Options page, and dialog use a dark theme regardless of system preference. The extension bundles the Geist font.
 - Run a saved playbook in the active browser tab, with progress, Stop, and a prompt for manual sign-in.
