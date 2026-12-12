@@ -49,7 +49,8 @@ function onlyFocuses(click, change) {
 }
 
 export function stripSecrets(steps, loginName) {
-  if (steps.some(step => selectors(step).some(selector => selector.toLowerCase() === 'aria/secret'))) {
+  if (steps.some(step => (step?.type === 'change' || step?.redacted === true) &&
+      selectors(step).some(selector => selector.toLowerCase() === 'aria/secret'))) {
     throw new Error('A one-time code or card field was recorded; remove that step or handle it manually.');
   }
   const secrets = new Set(steps.filter(step => step?.type === 'change' &&

@@ -93,9 +93,11 @@ test('rejects redacted one-time code or card steps instead of treating them as l
   const secret = { type: 'change', selectors: [['aria/Secret']], value: 'synthetic-value' };
   const steps = [signIn.steps[1], secret, signIn.steps[3]];
   assert.throws(() => mapRecording({ steps }, { ...flags, login: 'work-login' }), { message });
-  assert.throws(() => mapRecording({ steps: [...signIn.steps, { type: 'click', selectors: secret.selectors }] },
+  assert.throws(() => mapRecording({ steps: [...signIn.steps, { type: 'click', selectors: secret.selectors, redacted: true }] },
     { ...flags, login: 'work-login' }), { message });
   assert.throws(() => mapRecording({ steps: [{ ...secret, value: '' }] }, flags), { message });
+  assert.deepEqual(mapRecording({ steps: [{ type: 'click', selectors: [['aria/Secret'], ['#secret-button']] }] }, flags)
+    .playbook.steps, [{ type: 'click', text: 'Secret' }]);
 });
 
 test('CLI output and report files exclude recorded credentials', t => {

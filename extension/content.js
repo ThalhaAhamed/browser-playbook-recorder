@@ -237,9 +237,10 @@
   chrome.runtime.onMessage.addListener((message, sender, reply) => {
     if (sender.id !== chrome.runtime.id) return;
     if (message.kind === 'recorder.activate') {
+      if (Date.now() >= message.expiresAt) return reply(false);
       recordingId = message.id;
       builders.then(module => {
-        if (recordingId !== message.id) return reply(false);
+        if (recordingId !== message.id || Date.now() >= message.expiresAt) return reply(false);
         start(message.id, module);
         reply(true);
       }, () => reply(false));

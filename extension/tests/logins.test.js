@@ -193,6 +193,33 @@ test('the Logins tab gets the credential once, only in the opened tab, and sessi
 const stored = () => session.values[credentialKey];
 const discard = () => send({ kind: 'recorder.discard' }, fromPanel);
 
+test('revokes a failed recorder start and reports a timed-out final flush', async t => {
+  await discard();
+  const sendToTab = chrome.tabs.sendMessage;
+  t.after(() => { chrome.tabs.sendMessage = sendToTab; });
+  const delayedReply = value => new Promise(resolve => setTimeout(() => resolve(value), 1_000));
+  const sent = [];
+  chrome.tabs.sendMessage = (tabId, message, options) => {
+    sent.push(message);
+    if (message.kind === 'recorder.activate') return delayedReply(true);
+    return sendToTab(tabId, message, options);
+  };
+  const failed = await send({ kind: 'recorder.start' }, fromPanel);
+  assert.match(failed.error, /timeout/i);
+  assert.equal(session.values.recording, undefined);
+  assert.equal(sent[0].kind, 'recorder.activate');
+  assert(Number.isFinite(sent[0].expiresAt));
+  assert.deepEqual(sent[1], { kind: 'recorder.deactivate', id: sent[0].id });
+
+  chrome.tabs.sendMessage = (tabId, message, options) => message.kind === 'recorder.deactivate'
+    ? delayedReply([]) : sendToTab(tabId, message, options);
+  assert.deepEqual(await send({ kind: 'recorder.start' }, fromPanel), { ok: true });
+  assert.deepEqual(await send({ kind: 'recorder.stop' }, fromPanel), { ok: true });
+  assert.equal(session.values.recording.active, false);
+  assert.equal(session.values.recording.notice, 'Recording stopped. Some final changes could not be saved.');
+  await discard();
+});
+
 test('manual fallback clears only its own stopped recording credential', async () => {
   await recordSignIn();
   await send({ kind: 'recorder.stop' }, fromPanel);

@@ -22,7 +22,7 @@ export function draftDescription(recording = {}, playbook = {}) {
     // A click that only focuses the field typed into next is not a main action.
     if (step.type !== 'click' || (next?.type === 'change' && JSON.stringify(next.selectors) === JSON.stringify(step.selectors))) return;
     const selector = step.selectors?.[0]?.[0];
-    if (selector === 'aria/Password' || selector === 'aria/Secret') return;
+    if (selector === 'aria/Password' || (selector === 'aria/Secret' && step.redacted === true)) return;
     const text = clickText(step);
     if (safe(text) && !clicks.includes(text) && clicks.length < 3) clicks.push(text);
   });

@@ -239,12 +239,17 @@ async function waitForRecorderPage(request, signal) {
 }
 
 async function activate(recording, signal, documentId) {
+  const expiresAt = Date.now() + recorderPageTimeout;
   const target = { tabId: recording.tabId, ...(documentId ? { documentIds: [documentId] } : {}) };
   await waitForRecorderPage(() => chrome.scripting.executeScript({ target, files: ['content.js'], injectImmediately: true }),
     signal);
   const active = await waitForRecorderPage(() => chrome.tabs.sendMessage(recording.tabId,
-    { kind: 'recorder.activate', id: recording.id }, documentId ? { documentId } : { frameId: 0 }), signal);
+    { kind: 'recorder.activate', id: recording.id, expiresAt }, documentId ? { documentId } : { frameId: 0 }), signal);
   if (!active) throw new Error('The recorder could not attach to this page.');
+}
+
+function deactivate(recording) {
+  return chrome.tabs.sendMessage(recording.tabId, { kind: 'recorder.deactivate', id: recording.id }, { frameId: 0 });
 }
 
 async function reattach(recording, documentId) {
@@ -329,8 +334,13 @@ async function start() {
     id: crypto.randomUUID(), tabId: tab.id, active: true, title: 'MIA recording', steps: [initial],
     titles: tab.status === 'complete' && tab.title ? [tab.title] : []
   };
-  await activate(recording, AbortSignal.timeout(recorderPageTimeout));
-  await store(recording);
+  try {
+    await activate(recording, AbortSignal.timeout(recorderPageTimeout));
+    await store(recording);
+  } catch (error) {
+    void deactivate(recording).catch(() => {});
+    throw error;
+  }
   await stopListening(await getListening(), 'Stopped listening because recording started.');
 }
 
@@ -341,11 +351,13 @@ async function stop(recording, notice) {
   if (!(await storage.get(credentialKey))[credentialKey]?.username) await forgetCredential();
   if (notice) recording.notice = notice;
   try {
-    const pending = await waitForRecorderPage(() => chrome.tabs.sendMessage(recording.tabId,
-      { kind: 'recorder.deactivate', id: recording.id }, { frameId: 0 }), AbortSignal.timeout(recorderPageTimeout));
+    const pending = await waitForRecorderPage(() => deactivate(recording), AbortSignal.timeout(recorderPageTimeout));
     pending?.forEach(step => append(recording, step));
-  } catch {
-    // A closed tab or an inaccessible page has no active content script.
+  } catch (error) {
+    // A closed tab or an inaccessible page has no active content script. A timed-out reply may have held steps.
+    if (error?.name === 'TimeoutError' && !recording.notice) {
+      recording.notice = 'Recording stopped. Some final changes could not be saved.';
+    }
   }
   await store(recording);
 }

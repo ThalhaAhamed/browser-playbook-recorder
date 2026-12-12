@@ -48,6 +48,14 @@ test('uses the same target for an inferred wait and its click', () => {
   ]);
 });
 
+test('marks a click on a redacted field separately from an ordinary Secret button', () => {
+  assert.deepEqual(makeStep({ type: 'click', field: { autocomplete: 'one-time-code', control: true } }), {
+    type: 'click', selectors: [['aria/Secret']], redacted: true
+  });
+  const button = makeStep({ type: 'click', field: { accessibleName: 'Secret', css: '#secret', control: false } });
+  assert.deepEqual(button, { type: 'click', selectors: [['aria/Secret'], ['#secret']] });
+});
+
 test('records paired navigation keys and shortcuts, avoiding normal typing and AltGraph', () => {
   for (const type of ['keyDown', 'keyUp']) {
     for (const key of ['Enter', 'Tab', 'Control', 'F2']) assert.deepEqual(makeStep({ type, key }), { type, key });

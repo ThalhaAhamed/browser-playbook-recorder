@@ -57,6 +57,9 @@ export function makeStep(event) {
       const step = { type: event.type, selectors };
       if (event.type === 'change') step.value = isSecret(event.field) ? '' : (event.value ?? '');
       if (event.type === 'click') {
+        if (event.field.control !== false && isSecret(event.field) && !isSignInPassword(event.field)) {
+          step.redacted = true;
+        }
         if (event.textEntry) step.textEntry = true;
         if (event.preferCss && event.field.css) step.preferCss = true;
         if (event.waitForTarget) step.waitForTarget = true;
