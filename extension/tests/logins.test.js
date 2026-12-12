@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
+import { runInNewContext } from 'node:vm';
 import { draftDescription } from '../lib/describe.js';
 import { credentialKey, keepCredential, newLoginFor, takeCredential } from '../lib/logins.js';
 import { makeStep } from '../lib/recorder.js';
@@ -272,19 +273,27 @@ function parse(html) {
   const make = (localName, attributes = {}, parentElement = null) => ({
     localName, attributes, parentElement, children: [], events: [], clicks: 0, value: attributes.value ?? '',
     get id() { return this.attributes.id ?? ''; },
+    get disabled() { return Object.hasOwn(this.attributes, 'disabled'); },
     get textContent() { return this.children.map(child => typeof child === 'string' ? child : child.textContent).join(''); },
     getAttribute(name) { return this.attributes[name] ?? null; },
     querySelectorAll(selector) {
       const found = [];
       const walk = node => node.children.forEach(child => {
         if (typeof child === 'string') return;
-        if (selector === '*' || child.localName === selector) found.push(child);
+        if (child.matches(selector)) found.push(child);
         walk(child);
       });
       walk(this);
       return found;
     },
-    closest(tag) { let node = this; while (node && node.localName !== tag) node = node.parentElement; return node; },
+    matches(selector) {
+      return selector.split(', ').some(part => part === '*' || part === this.localName ||
+        (part === '.card' && this.attributes.class === 'card') ||
+        (part === ':disabled' && this.disabled) ||
+        (part === '[role="button"]' && this.attributes.role === 'button'));
+    },
+    closest(selector) { let node = this; while (node && !node.matches(selector)) node = node.parentElement; return node; },
+    contains(element) { return this.querySelectorAll('*').includes(element); },
     dispatchEvent(event) { this.events.push(event.type); return true; },
     click() { this.clicks++; }
   });
@@ -300,9 +309,7 @@ function parse(html) {
   return root;
 }
 
-test('the prefill script fills the named card, never clicks Save, and does nothing when no card matches', async () => {
-  const source = await readFile(new URL('../prefill.js', import.meta.url), 'utf8');
-  assert.doesNotMatch(source, /\.click\(|\.submit\(|requestSubmit/);
+test('the fill helper fills the named card and does nothing when no card matches', async () => {
   delete globalThis.miaFillLogin;
   await import('../prefill.js');
   const fill = globalThis.miaFillLogin;
@@ -343,3 +350,67 @@ test('the prefill script fills the named card, never clicks Save, and does nothi
   assert.equal(fill(null, 'app-example-com', { username, password }), false);
   assert(untouched.querySelectorAll('input').every(input => input.value === (input.attributes.value ?? '') && !input.events.length));
 });
+
+const prefillSource = await readFile(new URL('../prefill.js', import.meta.url), 'utf8');
+const loginsPage = await readFile(new URL('./fixtures/logins-tab.html', import.meta.url), 'utf8');
+
+for (const [outcome, expected] of [
+  ['cleared', { ok: true, saved: true, reason: undefined }],
+  ['different-card', { ok: true, saved: false, reason: 'no-save-button' }],
+  ['missing-button', { ok: true, saved: false, reason: 'no-save-button' }],
+  ['failed', { ok: true, saved: false, reason: 'error' }],
+  ['unconfirmed', { ok: true, saved: false, reason: 'unconfirmed' }],
+  ['missing-field', { ok: false, saved: false, reason: undefined }]
+]) {
+  test(`the Logins tab reports ${outcome} and clears the credential`, async () => {
+    const name = 'app-example-com';
+    const page = parse(loginsPage);
+    const byId = id => page.querySelectorAll('*').find(element => element.id === id);
+    const field = page.querySelectorAll('input').find(input => input.attributes.name === 'field-b');
+    const saveButton = byId('save-app');
+    const otherSaveButton = byId('save-probe');
+    const remove = element => {
+      const children = element.parentElement.children;
+      children.splice(children.indexOf(element), 1);
+    };
+    const shouldClick = ['cleared', 'failed', 'unconfirmed'].includes(outcome);
+    if (shouldClick) delete saveButton.attributes.disabled;
+    if (outcome === 'different-card' || outcome === 'missing-field') delete otherSaveButton.attributes.disabled;
+    if (outcome === 'missing-button' || outcome === 'different-card') remove(saveButton);
+    if (outcome === 'missing-field') remove(field);
+
+    let clock = 0;
+    let frames = 0;
+    let clickState;
+    const delays = [];
+    saveButton.click = () => {
+      saveButton.clicks++;
+      clickState = { frames, filled: field.value === password, credentialPresent: Boolean(stored()) };
+      if (outcome === 'cleared') field.value = '';
+      if (outcome === 'failed') byId('save-status').children = ['Failed'];
+    };
+
+    await keepCredential(session, { username, password });
+    await send({ kind: 'login.open', name, agentId: 'new-agent' }, fromPanel);
+    const report = await new Promise(resolve => {
+      runInNewContext(prefillSource, {
+        document: page, Event,
+        performance: { now: () => clock },
+        requestAnimationFrame: callback => { frames++; queueMicrotask(callback); },
+        setTimeout: (callback, delay) => { delays.push(delay); clock += delay; queueMicrotask(callback); },
+        chrome: { runtime: { id: 'test', sendMessage: async message => {
+          const response = await send(message, fromDashboard);
+          if (message.kind === 'login.prefilled') resolve({ ...message });
+          return response;
+        } } }
+      });
+    });
+    assert.deepEqual(report, { kind: 'login.prefilled', name, ...expected });
+    assert.equal(saveButton.clicks, Number(shouldClick));
+    assert.equal(otherSaveButton.clicks, 0);
+    assert.equal(stored(), undefined);
+    if (shouldClick) assert.deepEqual(clickState, { frames: 1, filled: true, credentialPresent: false });
+    if (outcome === 'unconfirmed') assert.deepEqual(delays, Array(40).fill(250));
+    if (['different-card', 'missing-button'].includes(outcome)) assert.equal(field.value, password);
+  });
+}

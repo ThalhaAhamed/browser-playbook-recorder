@@ -17,7 +17,7 @@ Use Node.js 20 or newer and run these commands from the repository root.
 5. Open a public site, choose **Record**, do a short flow, and choose **Stop**.
 6. Review the steps, playbook name, and drafted description.
 7. Choose a template agent and **Save as NEW agent**. [MeetStream agent creation API](https://docs.meetstream.ai/guides/mia/mia-api-guide#post-apiv1mia)
-8. If prompted, choose **Open Logins tab (if not saved yet)** and click **Save password** once.
+8. If prompted, choose **Save password to agent** and confirm with **Save**. The extension saves it on the agent's Logins tab and reports the result.
 9. In a Google Meet call with that agent, say "Mia, show <playbook>".
 
 See [extension/README.md](extension/README.md) for details.
@@ -134,7 +134,7 @@ Run `node extension/build.mjs`, then `npm test`. It runs the offline tests, incl
 
 ## Not tested yet
 
-- Password prefill on the live MeetStream Logins tab.
+- Password saving on the MeetStream Logins tab after confirmation.
 - Asking by voice in this mode.
 - Microsoft Teams and Zoom.
 
@@ -142,7 +142,7 @@ Run `node extension/build.mjs`, then `npm test`. It runs the offline tests, incl
 
 ### How are passwords handled?
 
-The recorder replaces a recognized sign-in with a named login step. The extension holds the credentials temporarily in memory for dashboard prefill so you can review the fields and click **Save password** yourself. Playbook steps and API requests carry no password. [How the extension handles passwords](extension/README.md#how-passwords-work)
+The recorder replaces a recognized sign-in with a named login step. After you confirm, the extension saves the password on the agent's Logins tab. It keeps passwords only in Chrome's memory for at most 10 minutes and never writes them to disk. Playbook steps and public API requests carry no password. [How the extension handles passwords](extension/README.md#how-passwords-work)
 
 ### Which meeting platforms support replay?
 

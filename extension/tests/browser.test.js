@@ -155,7 +155,29 @@ test('Chrome loads the unpacked extension and records a single tab across naviga
   assert.equal(await panel.$eval('#save-status', status => status.dataset.state), 'success');
   await panel.waitForSelector('#login-reminders:not([hidden])', { timeout: 5_000 });
   assert.equal(await panel.$eval('#login-reminders li', item => item.textContent),
-    'Save the password for local-test-login once. MIA reuses it on every agent with this login name. Open Logins tab (if not saved yet)');
+    'Save the password for local-test-login once. MIA reuses it on every agent with this login name. Save password to agent');
+  const passwordAction = '#login-reminders button';
+  const loginState = () => panel.evaluate(async () => {
+    const { pendingCredential } = await chrome.storage.session.get('pendingCredential');
+    return { tabs: (await chrome.tabs.query({})).map(tab => tab.id), credentialExpiresAt: pendingCredential?.expiresAt };
+  });
+  const beforeCancel = await loginState();
+  assert.ok(beforeCancel.credentialExpiresAt, 'the fixture has a pending credential before confirming');
+  await panel.click(passwordAction);
+  await panel.waitForSelector('#confirm[open]', poll);
+  assert.equal(await panel.$eval('#confirm-title', title => title.textContent),
+    `Save the password for "local-test-login" to New Fixture Agent's Logins on the MeetStream dashboard?`);
+  assert.equal(await panel.$eval('#confirm-action', button => button.textContent), 'Save');
+  await panel.click('#confirm button[value="cancel"]');
+  await panel.waitForFunction(selector => !document.querySelector('#confirm').open &&
+    document.activeElement.matches(selector), poll, passwordAction);
+  assert.deepEqual(await loginState(), beforeCancel);
+  await panel.click(passwordAction);
+  await panel.waitForSelector('#confirm[open]', poll);
+  await panel.keyboard.press('Escape');
+  await panel.waitForFunction(selector => !document.querySelector('#confirm').open &&
+    document.activeElement.matches(selector), poll, passwordAction);
+  assert.deepEqual(await loginState(), beforeCancel);
   assert.deepEqual(writes.map(write => write.method), ['POST']);
   assert.equal(writes[0].payload.agent_name, 'New Fixture Agent');
   assert.deepEqual(writes[0].payload.agent.tools, ['screen']);
