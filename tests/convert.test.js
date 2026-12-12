@@ -81,10 +81,51 @@ test('replaces a sign-in Enter pair and fails closed for secrets outside sign-in
 });
 
 test('matches secret fields in any selector, even unsupported frames and selectors', () => {
-  for (const field of ['pass', 'passcode', 'pwd', 'PIN', 'OTP', 'secret', 'token', 'api-key']) {
+  for (const field of ['pass', 'passcode', 'pwd', 'PIN', 'OTP', 'pinCode', 'otpCode', 'oneTimeCode', 'loginOTPCode', 'otp1', 'otpcodeinput', 'pin2', 'secret', 'token', 'api-key']) {
     const steps = [{ type: 'change', frame: [0], selectors: [['#input'], ['xpath//' + field]], value: 'password-value' }];
     assert.throws(() => mapRecording({ steps }, { ...flags, login: 'work-login' }), /Logins tab/);
   }
+});
+
+test('rejects unmarked TOTP and card codes, even without a login or inside a login sequence', () => {
+  for (const selector of ['#totp', '#cvv2']) {
+    const steps = [{ type: 'change', selectors: [[selector]], value: 'synthetic-code-123' }];
+    assert.throws(() => mapRecording({ steps }, flags), /Logins tab/);
+  }
+  const signIn = fixture('recorder-login');
+  signIn.steps[2] = { ...signIn.steps[2], selectors: [['#cvv']] };
+  assert.throws(() => mapRecording(signIn, { ...flags, login: 'work-login' }), /Logins tab/);
+});
+
+test('keeps redacted clicks and skips redacted changes without including their values', () => {
+  const signIn = fixture('recorder-login');
+  const value = 'synthetic-otp-value';
+  const placeholder = { type: 'click', selectors: [['aria/Secret']], redacted: true, textEntry: true, value };
+  const click = { ...placeholder, selectors: [...placeholder.selectors, ['form input']] };
+  const change = { type: 'change', selectors: [['aria/Password']], value, redacted: true };
+  const shipping = { type: 'change', selectors: [['#shipping_address']], value: '42 Fixture Street' };
+  const steps = [...signIn.steps, placeholder, click, change, shipping];
+  const options = { ...flags, login: 'work-login' };
+  const result = mapRecording({ steps }, options);
+  assert.deepEqual(result.playbook.steps, [
+    { type: 'open', url: 'https://example.com/login' }, { type: 'login', name: 'work-login' },
+    { type: 'click', selector: 'form input' }, { type: 'type', selector: '#shipping_address', text: '42 Fixture Street' }
+  ]);
+  assert.match(result.report[signIn.steps.length], /Skipped a redacted field click without a replayable selector/);
+  assert.match(result.report[signIn.steps.length + 2], /Skipped a one-time code or card field; enter it live/);
+  assert.equal(JSON.stringify(result).includes(value), false);
+  assert.throws(() => mapRecording({ steps: [...steps, { ...shipping, value }] }, options),
+    error => /A recorded secret appears outside the login sequence/.test(error.message) && !error.message.includes(value));
+});
+
+test('unmarked steps named Secret retain regular click and named-login conversion', () => {
+  assert.deepEqual(mapRecording({ steps: [{ type: 'click', selectors: [['aria/Secret'], ['#secret-button']] }] }, flags)
+    .playbook.steps, [{ type: 'click', text: 'Secret' }]);
+  const signIn = fixture('recorder-login');
+  signIn.steps[2] = { type: 'change', selectors: [['aria/Secret']], value: '' };
+  assert.deepEqual(mapRecording(signIn, { ...flags, login: 'work-login' }).playbook.steps, [
+    { type: 'open', url: 'https://example.com/login' }, { type: 'login', name: 'work-login' }
+  ]);
 });
 
 test('CLI output and report files exclude recorded credentials', t => {

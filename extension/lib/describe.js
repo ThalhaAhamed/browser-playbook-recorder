@@ -21,8 +21,9 @@ export function draftDescription(recording = {}, playbook = {}) {
     const next = steps[index + 1];
     // A click that only focuses the field typed into next is not a main action.
     if (step.type !== 'click' || (next?.type === 'change' && JSON.stringify(next.selectors) === JSON.stringify(step.selectors))) return;
-    // The recorder reduces every secret field to aria/Password.
-    const text = step.selectors?.[0]?.[0] === 'aria/Password' ? '' : clickText(step);
+    const selector = step.selectors?.[0]?.[0];
+    if (selector === 'aria/Password' || (selector === 'aria/Secret' && step.redacted === true)) return;
+    const text = clickText(step);
     if (safe(text) && !clicks.includes(text) && clicks.length < 3) clicks.push(text);
   });
   const draft = `Run when someone asks to see ${topic}. Shows ${page}${clicks.length ? `, then ${clicks.join(' → ')}` : ''}.`;

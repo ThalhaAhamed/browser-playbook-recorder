@@ -193,6 +193,47 @@ test('the Logins tab gets the credential once, only in the opened tab, and sessi
 const stored = () => session.values[credentialKey];
 const discard = () => send({ kind: 'recorder.discard' }, fromPanel);
 
+test('revokes a failed recorder start and reports a timed-out final flush', async t => {
+  await discard();
+  const sendToTab = chrome.tabs.sendMessage;
+  const originalAny = AbortSignal.any;
+  AbortSignal.any = undefined;
+  t.after(() => {
+    chrome.tabs.sendMessage = sendToTab;
+    AbortSignal.any = originalAny;
+  });
+  const delayedReply = value => new Promise(resolve => setTimeout(() => resolve(value), 1_000));
+  const sent = [];
+  chrome.tabs.sendMessage = (tabId, message, options) => {
+    sent.push(message);
+    if (message.kind === 'recorder.activate') return delayedReply(true);
+    return sendToTab(tabId, message, options);
+  };
+  const realTimeout = AbortSignal.timeout.bind(AbortSignal);
+  const attachTimeout = t.mock.method(AbortSignal, 'timeout', () => realTimeout(25));
+  const failed = await send({ kind: 'recorder.start' }, fromPanel);
+  assert.deepEqual(attachTimeout.mock.calls[0].arguments, [10_000]);
+  attachTimeout.mock.restore();
+  assert.deepEqual(failed, {
+    error: 'The recorder could not attach to this page. Try again after it finishes loading.'
+  });
+  assert.equal(session.values.recording, undefined);
+  assert.equal(sent[0].kind, 'recorder.activate');
+  assert(Number.isFinite(sent[0].expiresAt));
+  assert.deepEqual(sent[1], { kind: 'recorder.deactivate', id: sent[0].id });
+
+  chrome.tabs.sendMessage = (tabId, message, options) => message.kind === 'recorder.deactivate'
+    ? delayedReply([signIn.steps[2]]) : sendToTab(tabId, message, options);
+  await recordSignIn();
+  assert.deepEqual(await send({ kind: 'recorder.stop' }, fromPanel), { ok: true });
+  assert.equal(session.values.recording.active, false);
+  assert.equal(session.values.recording.notice, 'Recording stopped. Some final changes could not be saved.');
+  assert.equal(stored(), undefined);
+  assert.deepEqual(await openPasswordSave(), { ok: true });
+  assert.deepEqual(await send({ kind: 'login.prefill', requestId }, fromDashboard), { name: 'app-example-com' });
+  await discard();
+});
+
 test('manual fallback clears only its own stopped recording credential', async () => {
   await recordSignIn();
   await send({ kind: 'recorder.stop' }, fromPanel);

@@ -5,23 +5,27 @@
   const builders = import(chrome.runtime.getURL('lib/recorder.js'));
   let listeners;
   let finish;
+  let recordingId;
+  let activeRecordingId;
   const editable = '[contenteditable]:not([contenteditable=false])';
   const textInputTypes = new Set(['text', 'search', 'email', 'tel', 'url', 'number']);
 
-  function shortSelector(element) {
+  function shortSelector(element, structuralOnly = false) {
     const tag = element.localName;
     const root = element.getRootNode();
     const unique = selector => root.querySelectorAll(selector).length === 1;
-    if (element.id) {
-      // The converter needs the tag to recognize unsupported select changes.
-      const id = `${tag === 'select' ? tag : ''}#${CSS.escape(element.id)}`;
-      if (unique(id)) return id;
-    }
-    for (const attribute of ['data-testid', 'name', 'type']) {
-      const value = element.getAttribute(attribute);
-      if (!value) continue;
-      const selector = `${tag}[${attribute}=${CSS.escape(value)}]`;
-      if (unique(selector)) return selector;
+    if (!structuralOnly) {
+      if (element.id) {
+        // The converter needs the tag to recognize unsupported select changes.
+        const id = `${tag === 'select' ? tag : ''}#${CSS.escape(element.id)}`;
+        if (unique(id)) return id;
+      }
+      for (const attribute of ['data-testid', 'name', 'type']) {
+        const value = element.getAttribute(attribute);
+        if (!value) continue;
+        const selector = `${tag}[${attribute}=${CSS.escape(value)}]`;
+        if (unique(selector)) return selector;
+      }
     }
     if (unique(tag)) return tag;
     const parts = [];
@@ -33,26 +37,31 @@
     return parts.join(' > ');
   }
 
-  function describe(element) {
-    const control = element.matches('input, textarea, select, [contenteditable]');
-    const referenced = (element.getAttribute('aria-labelledby') ?? '').split(/\s+/)
-      .map(id => element.getRootNode().getElementById(id)?.textContent).filter(Boolean).join(' ');
-    const labels = Array.from(element.labels ?? []).map(label => label.innerText).join(' ');
-    const placeholder = element.getAttribute('placeholder');
-    const text = control ? '' : (element.innerText ?? '').trim().slice(0, 160);
-    const buttonText = element.matches('input[type=submit], input[type=button], input[type=reset]')
-      ? element.getAttribute('value') : '';
+  function inputAttributes(element) {
     return {
-      control,
       type: element.getAttribute('type'),
       autocomplete: element.getAttribute('autocomplete'),
       name: element.getAttribute('name'),
       id: element.id,
-      placeholder,
+      placeholder: element.getAttribute('placeholder')
+    };
+  }
+
+  function fieldAttributes(element, attributes = inputAttributes(element)) {
+    const control = element.matches('input, textarea, select, [contenteditable]');
+    const referenced = (element.getAttribute('aria-labelledby') ?? '').split(/\s+/)
+      .map(id => element.getRootNode().getElementById(id)?.textContent).filter(Boolean).join(' ');
+    const labels = Array.from(element.labels ?? []).map(label => label.innerText).join(' ');
+    const { placeholder } = attributes;
+    const text = control ? '' : (element.innerText ?? '').trim().slice(0, 160);
+    const buttonText = element.matches('input[type=submit], input[type=button], input[type=reset]')
+      ? element.getAttribute('value') : '';
+    return {
+      ...attributes,
+      control,
       accessibleName: referenced || element.getAttribute('aria-label') || labels ||
         element.getAttribute('alt') || buttonText || placeholder || element.getAttribute('title') || text,
-      text,
-      css: shortSelector(element)
+      text
     };
   }
 
@@ -83,7 +92,7 @@
     return false;
   }
 
-  function start(id, { isSecret, makeStep }) {
+  function start(id, { isOtherSecret, isSecret, makeStep }) {
     listeners?.abort();
     listeners = new AbortController();
     const pressed = new Set();
@@ -91,16 +100,76 @@
     const flushed = new WeakSet();
     const appeared = new WeakMap();
     let lastClick = performance.now();
+    // A field once seen as a password stays secret after a show-password toggle unmasks it.
+    const passwords = new WeakSet();
+    const secretFields = new WeakSet();
+    // A known OTP/card field or one already used as text cannot later become a credential.
+    const credentialExcluded = new WeakSet();
+    const exclude = element => {
+      credentialExcluded.add(element);
+      passwords.delete(element);
+    };
+    const rememberPassword = (element, field) => {
+      secretFields.add(element);
+      if (credentialExcluded.has(element)) return;
+      if (isOtherSecret(field ?? fieldAttributes(element))) exclude(element);
+      else passwords.add(element);
+    };
+    const observed = { childList: true, subtree: true, attributes: true, attributeFilter: ['hidden', 'type'],
+      attributeOldValue: true };
+    // A document observer does not see inside shadow roots, so each open one is watched too.
+    const watchedRoots = new WeakSet();
+    const watchRoot = root => {
+      if (watchedRoots.has(root)) return;
+      watchedRoots.add(root);
+      observer.observe(root, observed);
+      scan(root);
+    };
+    const scan = root => {
+      const inspectInput = element => {
+        const attributes = inputAttributes(element);
+        if (element.type === 'password') {
+          rememberPassword(element, isOtherSecret(attributes) ? attributes : undefined);
+        } else {
+          if (isOtherSecret(attributes)) exclude(element);
+          if (isSecret(attributes)) secretFields.add(element);
+        }
+      };
+      if (root.matches?.('input')) inspectInput(root);
+      for (const input of root.querySelectorAll('input')) inspectInput(input);
+
+      // Shadow hosts have no CSS selector. Walk for roots without reading field labels or layout.
+      if (root.shadowRoot) watchRoot(root.shadowRoot);
+      const hosts = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT, {
+        acceptNode: element => element.shadowRoot ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP
+      });
+      while (hosts.nextNode()) watchRoot(hosts.currentNode.shadowRoot);
+    };
     const observer = new MutationObserver(records => {
+      // Process type history before scanning added nodes, whose current type may already be text.
+      for (const record of records) {
+        if (record.attributeName !== 'type' || !record.target.matches('input')) continue;
+        const element = record.target;
+        if (record.oldValue?.toLowerCase() === 'password' || element.type === 'password') rememberPassword(element);
+      }
       const now = performance.now();
+      const added = new Set();
       for (const record of records) {
         for (const node of record.addedNodes) {
-          if (node instanceof Element) appeared.set(node, now);
+          if (node instanceof Element) {
+            appeared.set(node, now);
+            added.add(node);
+          }
         }
-        if (record.type === 'attributes' && !record.target.hidden) appeared.set(record.target, now);
+        if (record.attributeName === 'hidden' && !record.target.hidden) appeared.set(record.target, now);
+      }
+      for (const node of added) {
+        let ancestor = node.parentElement;
+        while (ancestor && !added.has(ancestor)) ancestor = ancestor.parentElement;
+        if (!ancestor) scan(node);
       }
     });
-    observer.observe(document, { childList: true, subtree: true, attributes: true, attributeFilter: ['hidden'] });
+    watchRoot(document);
     listeners.signal.addEventListener('abort', () => observer.disconnect(), { once: true });
     let username = '';
     let usernameInput;
@@ -114,17 +183,18 @@
       return [...ancestor.querySelectorAll(`input[type=password], ${usernameFields}`)]
         .every(input => input === usernameInput || input === passwordInput);
     };
-    // Only sign-in passwords are captured, not one-time codes, card numbers or other secrets.
-    const signInPassword = element => element.matches('input[type=password]') &&
-      !/one-time-code|cc-/i.test(element.getAttribute('autocomplete') ?? '');
-    const passwords = new WeakSet([...document.querySelectorAll('input[type=password]')].filter(signInPassword));
-    const secretFields = new WeakSet(document.querySelectorAll('input[type=password]'));
     const describeField = element => {
-      if (secretFields.has(element)) return { type: 'password' };
-      const field = describe(element);
+      const root = element.getRootNode();
+      if (root instanceof ShadowRoot && root.mode === 'open') watchRoot(root);
+      const attributes = fieldAttributes(element);
+      if (element.matches('input[type=password]')) rememberPassword(element, attributes);
+      else if (attributes.control && isOtherSecret(attributes)) exclude(element);
+      if (passwords.has(element)) return { type: 'password' };
+      if (secretFields.has(element)) return { type: 'secret' };
+      const field = { ...attributes, css: shortSelector(element) };
       if (field.control && isSecret(field)) {
         secretFields.add(element);
-        return { type: 'password' };
+        return { type: 'secret' };
       }
       return field;
     };
@@ -138,10 +208,11 @@
     const change = element => {
       dirty.delete(element);
       const field = describeField(element);
+      if (field.type !== 'password') credentialExcluded.add(element);
       if (isSecret(field)) {
         // Only the background worker receives sign-in values, for the dashboard prefill.
         // A port reaches only the background worker; sendMessage would also reach the side panel.
-        if (passwords.has(element) && element.value) {
+        if (field.type === 'password' && username && element.value) {
           chrome.runtime.connect({ name: 'credential' }).postMessage({ id, username, password: element.value,
             paired: pairedWith(element) });
         }
@@ -167,6 +238,11 @@
       // A label triggers a second click on its associated form control.
       if (target.control) return;
       const field = describeField(target);
+      if (field.type === 'secret' && target.getRootNode() === document) {
+        // Keep focus replayable without copying identifiers or labels from a secret input.
+        field.css = shortSelector(target, true);
+        if (target.matches('input')) field.css += ':not([type=submit i], [type=button i], [type=reset i], [type=image i])';
+      }
       const textEntry = field.css && (target.matches(`textarea, ${editable}`) ||
         (target.matches('input') && textInputTypes.has(target.type)));
       let waitForTarget = false;
@@ -184,11 +260,11 @@
     add('input', (_, node) => {
       const field = fieldFor(node);
       if (field) flushed.delete(field);
-      if (field && signInPassword(field)) passwords.add(field);
       if (field && !field.matches('input[type=checkbox], input[type=radio], select')) {
         if (!dirty.has(field) && isSecret(describeField(field))) {
           chrome.runtime.sendMessage({ kind: 'recorder.secret', id }).catch(() => {});
         }
+        if (!passwords.has(field)) credentialExcluded.add(field);
         dirty.add(field);
       }
     });
@@ -221,7 +297,7 @@
       else if (node instanceof Element) {
         const field = describeField(node);
         // Native input scrolling follows the caret and can reveal credential length.
-        if (field.type === 'password') return;
+        if (isSecret(field)) return;
         emit(makeStep({ type: 'scroll', field, x: node.scrollLeft, y: node.scrollTop }));
       }
     });
@@ -234,10 +310,20 @@
   chrome.runtime.onMessage.addListener((message, sender, reply) => {
     if (sender.id !== chrome.runtime.id) return;
     if (message.kind === 'recorder.activate') {
-      builders.then(module => { start(message.id, module); reply(true); }, () => reply(false));
+      if (Date.now() >= message.expiresAt) return reply(false);
+      if (activeRecordingId === message.id) return reply(true);
+      recordingId = message.id;
+      builders.then(module => {
+        if (recordingId !== message.id || Date.now() >= message.expiresAt) return reply(false);
+        start(message.id, module);
+        activeRecordingId = message.id;
+        reply(true);
+      }, () => reply(false));
       return true;
     }
-    if (message.kind === 'recorder.deactivate') {
+    if (message.kind === 'recorder.deactivate' && message.id === recordingId) {
+      recordingId = undefined;
+      activeRecordingId = undefined;
       const pending = finish?.() ?? [];
       finish = undefined;
       reply(pending);
