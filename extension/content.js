@@ -103,6 +103,17 @@
     observer.observe(document, { childList: true, subtree: true, attributes: true, attributeFilter: ['hidden'] });
     listeners.signal.addEventListener('abort', () => observer.disconnect(), { once: true });
     let username = '';
+    let usernameInput;
+    const usernameFields = 'input:not([type]), input[type=text], input[type=email], input[type=tel]';
+    const pairedWith = passwordInput => {
+      if (!usernameInput?.isConnected || !passwordInput.isConnected) return false;
+      if (usernameInput.form || passwordInput.form) return usernameInput.form === passwordInput.form;
+      let ancestor = passwordInput.parentElement;
+      while (ancestor && !ancestor.contains(usernameInput)) ancestor = ancestor.parentElement;
+      if (!ancestor || ancestor.matches('html, body, main, [role=main]')) return false;
+      return [...ancestor.querySelectorAll(`input[type=password], ${usernameFields}`)]
+        .every(input => input === usernameInput || input === passwordInput);
+    };
     // Only sign-in passwords are captured, not one-time codes, card numbers or other secrets.
     const signInPassword = element => element.matches('input[type=password]') &&
       !/one-time-code|cc-/i.test(element.getAttribute('autocomplete') ?? '');
@@ -131,13 +142,17 @@
         // Only the background worker receives sign-in values, for the dashboard prefill.
         // A port reaches only the background worker; sendMessage would also reach the side panel.
         if (passwords.has(element) && element.value) {
-          chrome.runtime.connect({ name: 'credential' }).postMessage({ id, username, password: element.value });
+          chrome.runtime.connect({ name: 'credential' }).postMessage({ id, username, password: element.value,
+            paired: pairedWith(element) });
         }
         return makeStep({ type: 'change', field });
       }
       if (element.matches('input[type=file], input[type=hidden]')) return;
       const value = element.isContentEditable ? element.innerText : element.value;
-      if (element.matches('input:not([type]), input[type=text], input[type=email], input[type=tel]')) username = value;
+      if (element.matches(usernameFields)) {
+        username = value;
+        usernameInput = element;
+      }
       return makeStep({ type: 'change', field, value });
     };
     const flush = field => {

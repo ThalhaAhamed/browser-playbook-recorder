@@ -27,10 +27,10 @@ export function newLoginFor(recording, name) {
 export const logInsUrl = id => `https://app.meetstream.ai/agents?agent=${encodeURIComponent(id)}&tab=logins`;
 
 // Captured sign-in values stay in chrome.storage.session (memory only) under one key.
-export async function keepCredential(storage, { username, password }, now = Date.now()) {
+export async function keepCredential(storage, { id, username, password, paired }, now = Date.now()) {
   if (typeof password !== 'string' || !password) return;
   await storage.set({ [credentialKey]: { username: typeof username === 'string' ? username : '', password,
-    expiresAt: now + credentialLifetime } });
+    paired: paired === true, recordingId: id, expiresAt: now + credentialLifetime } });
 }
 
 export const clearCredential = storage => storage.remove(credentialKey);
@@ -39,5 +39,5 @@ export const clearCredential = storage => storage.remove(credentialKey);
 export async function takeCredential(storage, now = Date.now()) {
   const value = (await storage.get(credentialKey))[credentialKey];
   await clearCredential(storage);
-  return value && value.expiresAt > now ? { username: value.username, password: value.password } : undefined;
+  return value && value.expiresAt > now ? { username: value.username, password: value.password, paired: value.paired === true } : undefined;
 }

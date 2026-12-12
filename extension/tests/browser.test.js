@@ -39,9 +39,12 @@ test('Chrome loads the unpacked extension and records a single tab across naviga
     response.setHeader('Content-Type', 'text/html; charset=utf-8');
     response.end(request.url === '/next' ? '<button id="next">Next page action</button>' : `
       <!doctype html><meta charset="utf-8">
-      <label for="user">Email</label><input id="user">
-      <label for="entry">Entry</label><input id="entry" type="password">
-      <button id="submit" type="button">Sign in</button>
+      <section>
+        <label for="user">Email</label><input id="user">
+        <label for="entry">Entry</label><input id="entry" type="password">
+        <label>Remember me <input type="checkbox"></label>
+        <button id="submit" type="button">Sign in</button>
+      </section>
       <a id="navigate" href="/next">Open next page</a>
       <div style="height: 1600px"></div>`);
   });
@@ -155,7 +158,66 @@ test('Chrome loads the unpacked extension and records a single tab across naviga
   assert.equal(await panel.$eval('#save-status', status => status.dataset.state), 'success');
   await panel.waitForSelector('#login-reminders:not([hidden])', { timeout: 5_000 });
   assert.equal(await panel.$eval('#login-reminders li', item => item.textContent),
-    'Save the password for local-test-login once. MIA reuses it on every agent with this login name. Open Logins tab (if not saved yet)');
+    'Save the password for local-test-login once. MIA reuses it on every agent with this login name. Save password to agent');
+  const passwordAction = '#login-reminders button';
+  const loginState = () => panel.evaluate(async () => {
+    const { pendingCredential } = await chrome.storage.session.get('pendingCredential');
+    return { tabs: (await chrome.tabs.query({})).map(tab => tab.id), credentialExpiresAt: pendingCredential?.expiresAt };
+  });
+  const beforeCancel = await loginState();
+  assert.ok(beforeCancel.credentialExpiresAt, 'the fixture has a pending credential before confirming');
+  await panel.click(passwordAction);
+  await panel.waitForSelector('#confirm[open]', poll);
+  assert.equal(await panel.$eval('#confirm-title', title => title.textContent),
+    `Save the password for "local-test-login" to New Fixture Agent's Logins on the MeetStream dashboard?`);
+  assert.equal(await panel.$eval('#confirm-action', button => button.textContent), 'Save');
+  await panel.click('#confirm button[value="cancel"]');
+  await panel.waitForFunction(selector => !document.querySelector('#confirm').open &&
+    document.activeElement.matches(selector), poll, passwordAction);
+  assert.deepEqual(await loginState(), beforeCancel);
+  await panel.click(passwordAction);
+  await panel.waitForSelector('#confirm[open]', poll);
+  await panel.keyboard.press('Escape');
+  await panel.waitForFunction(selector => !document.querySelector('#confirm').open &&
+    document.activeElement.matches(selector), poll, passwordAction);
+  assert.deepEqual(await loginState(), beforeCancel);
+  await panel.select('#run-agent', 'fixture-agent');
+  await panel.select('#run-location', 'local');
+  await panel.waitForSelector('#setup-run-agent:enabled', { ...poll, visible: true });
+  assert.equal(await panel.evaluate(selector => {
+    document.querySelector('#setup-run-agent').click();
+    document.querySelector(selector).click();
+    return document.querySelector('#confirm').open;
+  }, passwordAction), false, 'password confirmation cannot open while agent setup starts');
+  await panel.waitForSelector('#confirm[open]', poll);
+  assert.equal(await panel.$eval('#confirm-action', button => button.textContent), 'Set up agent');
+  await panel.keyboard.press('Escape');
+  await panel.waitForFunction(() => !document.querySelector('#confirm').open &&
+    document.activeElement.id === 'setup-run-agent', poll);
+  assert.deepEqual(await loginState(), beforeCancel);
+  await panel.evaluate(() => {
+    const sendMessage = chrome.runtime.sendMessage.bind(chrome.runtime);
+    chrome.runtime.sendMessage = (...args) => args[0].kind === 'login.open' ? Promise.resolve({ ok: true }) : sendMessage(...args);
+    const schedule = window.setTimeout.bind(window);
+    window.setTimeout = (callback, delay, ...args) => {
+      if (delay !== 30_000) return schedule(callback, delay, ...args);
+      window.finishSaveTimeout = () => callback(...args);
+      return 0;
+    };
+  });
+  await panel.click(passwordAction);
+  await panel.waitForSelector('#confirm[open]', poll);
+  await panel.click('#confirm-action');
+  await panel.waitForSelector('#login-reminders [role="status"]', poll);
+  await panel.waitForFunction(() => typeof window.finishSaveTimeout === 'function', poll);
+  assert.equal(await panel.$eval(passwordAction, button => button.disabled), true);
+  assert.equal(await panel.$eval('#record', button => button.disabled), true);
+  assert.equal(await panel.$eval('#discard', button => button.disabled), true);
+  await panel.$eval(passwordAction, button => button.click());
+  assert.equal(await panel.$eval('#confirm', dialog => dialog.open), false);
+  await panel.evaluate(() => window.finishSaveTimeout());
+  await waitPanelText(panel, '#login-reminders [role="status"]', ' The save could not be confirmed. Check the Logins tab.');
+  assert.equal(await panel.$eval(passwordAction, button => button.disabled), false);
   assert.deepEqual(writes.map(write => write.method), ['POST']);
   assert.equal(writes[0].payload.agent_name, 'New Fixture Agent');
   assert.deepEqual(writes[0].payload.agent.tools, ['screen']);
@@ -189,10 +251,53 @@ test('Chrome loads the unpacked extension and records a single tab across naviga
   }));
   assert.equal(stored.session.pendingCredential?.password, 'DUMMY_PASSWORD_DO_NOT_CAPTURE');
   assert.equal(stored.session.pendingCredential?.username, 'demo@example.test');
+  assert.equal(stored.session.pendingCredential?.paired, true);
   assert(!JSON.stringify({ ...stored.session, pendingCredential: undefined }).includes('DUMMY_PASSWORD'));
   assert(!JSON.stringify(stored.local).includes('DUMMY_PASSWORD'));
   assert.deepEqual(errors, []);
 });
+
+for (const [group, placement] of [['form', 'outside'], ['section', 'outside'], ['section', 'inside']]) {
+  test(`a newsletter email ${placement} the sign-in ${group} leaves the capture unpaired`, { timeout: 45_000 }, async t => {
+    const loaded = await launchExtension(t);
+    if (!loaded) return;
+    const { browser, extensionId } = loaded;
+    const newsletter = '<aside><label>Newsletter email <input id="newsletter" type="email"></label></aside>';
+    const server = createServer((_request, response) => {
+      response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }).end(`
+        <main>
+          <${group}><label>Username <input id="user"></label>
+            <label>Password <input id="password" type="password"></label>
+            <button type="button" id="sign-in">Sign in</button>
+            ${placement === 'inside' ? newsletter : ''}
+          </${group}>
+          ${placement === 'outside' ? newsletter : ''}
+        </main>`);
+    });
+    server.listen(0, '127.0.0.1');
+    t.after(() => {
+      server.close();
+      server.closeAllConnections();
+    });
+    await once(server, 'listening');
+
+    const panel = await browser.newPage();
+    await panel.goto(`chrome-extension://${extensionId}/panel.html`);
+    const fixture = await browser.newPage();
+    await fixture.goto(`http://127.0.0.1:${server.address().port}/`);
+    await fixture.bringToFront();
+    assert.deepEqual(await panel.evaluate(() => chrome.runtime.sendMessage({ kind: 'recorder.start' })), { ok: true });
+    await fixture.type('#user', 'demo@example.test');
+    await fixture.type('#newsletter', 'newsletter@example.test');
+    await fixture.type('#password', 'fixture-only');
+    await fixture.click('#sign-in');
+
+    await panel.waitForFunction(async () => {
+      const { pendingCredential } = await chrome.storage.session.get('pendingCredential');
+      return pendingCredential?.username === 'newsletter@example.test' && pendingCredential.paired === false;
+    }, { polling: 50, timeout: 5_000 });
+  });
+}
 
 test('records and replays a dashboard with client-side routing, late controls and repeated Edit buttons',
   { timeout: 45_000 }, async t => {
