@@ -156,6 +156,7 @@ async function replayStep(tabId, step, next, signal, paced) {
     }
     signal.throwIfAborted();
     if (injection?.result === 'http-error') throw new Error('The page returned an HTTP error.');
+    if (injection?.result === 'invalid-selector') throw new Error('Invalid selector: ' + step.selector);
     if (!injection?.result) throw new Error('The page could not complete the action.');
     return injection.result;
   });
@@ -231,27 +232,37 @@ function actOnPage(step, next, presentation) {
     if (presentations.has(presentation)) return 'done';
     const controller = new AbortController();
     const { signal } = controller;
-    presentations.set(presentation, controller);
     const overlay = document.createElement('div');
     overlay.setAttribute('data-playbook-highlight', '');
     overlay.setAttribute('aria-hidden', 'true');
-    const { top, left, width, height } = target.getBoundingClientRect();
     Object.assign(overlay.style, {
-      all: 'initial', display: 'block', position: 'fixed', top: top + 'px', left: left + 'px',
-      width: width + 'px', height: height + 'px', zIndex: '2147483647', pointerEvents: 'none',
+      all: 'initial', display: 'block', position: 'fixed', zIndex: '2147483647', pointerEvents: 'none',
       outline: '3px solid #f97316', boxShadow: '0 0 12px 3px #f9731699'
     });
+    let frame;
+    function updateHighlight() {
+      const { top, left, width, height } = target.getBoundingClientRect();
+      Object.assign(overlay.style, {
+        top: top + 'px', left: left + 'px', width: width + 'px', height: height + 'px'
+      });
+      frame = requestAnimationFrame(updateHighlight);
+    }
+    presentations.set(presentation, controller);
     try {
-      document.documentElement.append(overlay);
-      await waitOnPage(600, signal);
-      overlay.remove();
+      try {
+        document.documentElement.append(overlay);
+        updateHighlight();
+        await waitOnPage(600, signal);
+      } finally {
+        if (frame !== undefined) cancelAnimationFrame(frame);
+        overlay.remove();
+      }
       signal.throwIfAborted();
       return await action(signal);
     } catch (error) {
       if (signal.aborted) return 'done';
       throw error;
     } finally {
-      overlay.remove();
       presentations.delete(presentation);
     }
   }
@@ -338,6 +349,17 @@ function actOnPage(step, next, presentation) {
     }
   }
 
+  let target;
+  if (['click', 'type', 'wait_for'].includes(step.type)) {
+    try {
+      target = visibleTarget(step);
+    } catch (error) {
+      if (step.selector && error.name === 'SyntaxError') return 'invalid-selector';
+      throw error;
+    }
+    if (!target) return 'pending';
+  }
+
   switch (step.type) {
     case 'open': {
       const status = performance.getEntriesByType('navigation')[0]?.responseStatus;
@@ -346,8 +368,6 @@ function actOnPage(step, next, presentation) {
     }
     case 'click':
     case 'wait_for': {
-      const target = visibleTarget(step);
-      if (!target) return 'pending';
       if (step.type === 'wait_for') break;
       if (target.matches(':disabled')) return 'pending';
       target.scrollIntoView({ block: 'center', inline: 'center' });
@@ -361,8 +381,8 @@ function actOnPage(step, next, presentation) {
       return presentation ? present(target, click) : click();
     }
     case 'type': {
-      const field = visibleTarget(step);
-      if (!field || field.matches(':disabled, [readonly]')) return 'pending';
+      const field = target;
+      if (field.matches(':disabled, [readonly]')) return 'pending';
       if (field.matches('input[type=password]')) throw new Error('Sign in manually.');
       if (presentation) {
         field.scrollIntoView({ block: 'center', inline: 'center' });
