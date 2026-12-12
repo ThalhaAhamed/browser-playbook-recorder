@@ -72,6 +72,8 @@ test('Chrome loads the unpacked extension and records a single tab across naviga
   });
   await panel.goto(`chrome-extension://${extensionId}/panel.html`);
   await panel.waitForSelector('#record');
+  assert.equal(await panel.$eval('#save-fields', fields => fields.hidden), true);
+  await waitPanelText(panel, '#save-empty', 'Record a walkthrough above, then name it and save it here.');
   const fixture = await browser.newPage();
   await fixture.goto(url);
   await fixture.bringToFront();
@@ -107,6 +109,9 @@ test('Chrome loads the unpacked extension and records a single tab across naviga
     step.selectors?.flat().includes('aria/Next page action')), poll);
   await panel.$eval('#stop', button => button.click());
   await panel.waitForFunction(() => document.querySelector('#recording-status').textContent.startsWith('Recording stopped'), poll);
+  assert.equal(await panel.$eval('#save-empty', hint => hint.hidden), true);
+  assert.equal(await panel.$eval('#save-fields', fields => fields.hidden), false);
+  await waitPanelText(panel, '#save-hint', 'Add a playbook name.');
   assert.equal(await panel.$eval('#conversion-error', message => message.textContent),
     'Choose a login below, or New login…, for the recorded sign-in.');
   await panel.evaluate(() => chrome.storage.local.set({ apiKey: 'local-test-key' }));
@@ -135,11 +140,19 @@ test('Chrome loads the unpacked extension and records a single tab across naviga
   await panel.type('#name', 'fixture-playbook');
   assert.equal(await panel.$eval('#agent-name', input => input.placeholder), 'fixture-playbook');
   await panel.type('#agent-name', 'New Fixture Agent');
+  assert.equal(await panel.$eval('#save-hint', hint => hint.hidden), true);
+  await panel.$eval('#save', button => button.click());
+  await panel.waitForSelector('#confirm[open]', { timeout: 5_000 });
+  await panel.keyboard.press('Escape');
+  await panel.waitForFunction(() => !document.querySelector('#confirm').open &&
+    document.activeElement.id === 'save', poll);
+  assert.equal(writes.length, 0);
   await panel.$eval('#save', button => button.click());
   await panel.waitForSelector('#confirm[open]', { timeout: 5_000 });
   await panel.click('#confirm-action');
-  await panel.waitForFunction(() => Boolean(document.querySelector('#save-status').textContent), poll);
+  await panel.waitForFunction(() => document.querySelector('#save-status').dataset.state === 'success', poll);
   assert.match(await panel.$eval('#save-status', status => status.textContent), /Playbook saved and verified/);
+  assert.equal(await panel.$eval('#save-status', status => status.dataset.state), 'success');
   await panel.waitForSelector('#login-reminders:not([hidden])', { timeout: 5_000 });
   assert.equal(await panel.$eval('#login-reminders li', item => item.textContent),
     'Save the password for local-test-login once. MIA reuses it on every agent with this login name. Open Logins tab (if not saved yet)');
@@ -544,7 +557,9 @@ test('replays typing in a late placeholder-only field and a standalone focus cli
   ]);
 });
 
-async function setupRunner(t, playbook, respond, { allowSetup = false, otherPlaybooks = [], otherAgents = [] } = {}) {
+async function setupRunner(t, playbook, respond, {
+  allowSetup = false, otherPlaybooks = [], otherAgents = [], useDefaultPacing = false
+} = {}) {
   const extension = await launchExtension(t);
   if (!extension) return;
   const { browser, extensionId } = extension;
@@ -585,7 +600,10 @@ async function setupRunner(t, playbook, respond, { allowSetup = false, otherPlay
     };
   }, [saved, ...otherPlaybooks], allowSetup, otherAgents);
   await panel.goto(`chrome-extension://${extensionId}/panel.html`);
-  await panel.evaluate(() => chrome.storage.local.set({ apiKey: 'fixture-key' }));
+  await panel.evaluate(defaultPacing => chrome.storage.local.set({
+    apiKey: 'fixture-key',
+    ...(defaultPacing ? {} : { presenterPacing: { enabled: false, seconds: 1.5 } })
+  }), useDefaultPacing);
   await panel.waitForSelector('#run-agent option[value="fixture-agent"]');
   await panel.select('#run-agent', 'fixture-agent');
   await panel.select('#run-playbook', '0');
@@ -625,10 +643,10 @@ test('the dark-only theme meets contrast targets and fits a 320px viewport', { t
   const pages = [
     { file: 'panel.html', field: '#run-agent', colors: {
       primary: '#record', body: '#recording-status', muted: 'label', link: '#options',
-      error: '#conversion-error', warning: '#private-warning'
+      error: '#conversion-error', warning: '#private-warning', success: '#run-status'
     } },
     { file: 'options.html', field: '#key', colors: {
-      primary: '#settings [type=submit]', body: '#status', muted: 'label'
+      primary: '#settings [type=submit]', body: '#stored', muted: 'label', success: '#status'
     } }
   ];
   for (const { file, field, colors } of pages) {
@@ -666,12 +684,15 @@ test('the dark-only theme meets contrast targets and fits a 320px viewport', { t
         const [low, high] = [luminance(first), luminance(second)].sort((a, b) => a - b);
         return (high + 0.05) / (low + 0.05);
       }
-      for (const selector of ['#conversion-error', '#private-warning', '#status']) {
+      for (const selector of ['#conversion-error', '#private-warning', colors.success]) {
         const element = document.querySelector(selector);
         if (!element) continue;
         element.hidden = false;
         if (!element.textContent) element.textContent = 'Fixture status';
       }
+      document.querySelector(colors.success).dataset.state = 'success';
+      const saveFields = document.querySelector('#save-fields');
+      if (saveFields) saveFields.hidden = false;
       const ratios = Object.fromEntries(Object.entries(colors).map(([role, selector]) => {
         const element = document.querySelector(selector);
         const base = background(element);
@@ -693,7 +714,8 @@ test('the dark-only theme meets contrast targets and fits a 320px viewport', { t
       });
       return {
         ratios, fieldRatio: contrast(border, background(input.closest('.card'))),
-        typography, links, fieldLeft: document.querySelector('input.input').getBoundingClientRect().left,
+        typography, links, fieldLeft: (document.querySelector('#name') ??
+          document.querySelector('input.input')).getBoundingClientRect().left,
         width: document.documentElement.clientWidth, scrollWidth: document.documentElement.scrollWidth,
         bodyWidth: document.body.scrollWidth, fontLoaded: faces.some(face => face.status === 'loaded'),
         reducedMotion: getComputedStyle(document.querySelector(colors.primary)).transitionDuration === '0s'
@@ -737,6 +759,93 @@ test('the dark-only theme meets contrast targets and fits a 320px viewport', { t
     }, `${file} should stay dark with a light system preference`);
     await page.close();
   }
+});
+
+test('shows the Run prerequisites and distinguishes missing key, empty agents, and empty playbooks',
+  { timeout: 45_000 }, async t => {
+    const extension = await launchExtension(t);
+    if (!extension) return;
+    const { browser, extensionId } = extension;
+    const panel = await browser.newPage();
+    await panel.evaluateOnNewDocument(() => {
+      window.agentFixtures = [];
+      globalThis.fetch = async () => Response.json({ agent_configs: window.agentFixtures });
+    });
+    await panel.goto(`chrome-extension://${extensionId}/panel.html`);
+    await waitPanelText(panel, '#agents-status', 'Add your MeetStream API key in Options.');
+    await waitPanelText(panel, '#run-hint', 'Choose an agent.');
+    assert.equal(await panel.$eval('#agents-status button', button => button.textContent), 'Options');
+    await panel.evaluate(() => chrome.storage.local.set({ apiKey: 'fixture-key' }));
+    await waitPanelText(panel, '#agents-status', 'No agents found. Check your API key in Options.');
+    assert.equal(await panel.$eval('#agents-status button', button => button.textContent), 'Options');
+    await panel.evaluate(async () => {
+      window.agentFixtures = [{ AgentConfigID: 'fixture', AgentName: 'Fixture', Agent: { playbooks: [] } }];
+      await chrome.storage.local.set({ apiKey: 'updated-fixture-key' });
+    });
+    await panel.waitForSelector('#run-agent option[value="fixture"]');
+    await panel.select('#run-agent', 'fixture');
+    await panel.waitForSelector('#playbooks-empty', { visible: true });
+    await waitPanelText(panel, '#playbooks-empty', 'This agent has no saved playbooks yet.');
+    await waitPanelText(panel, '#run-hint', 'Choose a saved playbook.');
+    assert.equal(await panel.$eval('#run-start', button => button.disabled), true);
+  });
+
+test('shows walkthrough progress while running, paused for sign-in, and finished', { timeout: 45_000 }, async t => {
+  const run = await setupRunner(t, [
+    { type: 'wait_for', selector: '#ready' },
+    { type: 'login', name: 'fixture' },
+    { type: 'click', selector: '#ready' }
+  ], () => '<form><input type="password"></form>');
+  if (!run) return;
+  const { panel, tab } = run;
+  const progress = () => panel.$eval('#run-progress', bar => ({
+    hidden: bar.hidden, name: bar.getAttribute('aria-label'), fraction: bar.position
+  }));
+  assert.equal((await progress()).hidden, true);
+  assert.equal(await panel.$eval('#run-hint', hint => hint.hidden), true);
+  await run.press('run-start');
+  await run.status('Step 1 of 3');
+  assert.deepEqual(await progress(), { hidden: false, name: 'Walkthrough progress', fraction: 1 / 3 });
+  assert.equal(await panel.$eval('#run-status', status => status.dataset.state), 'waiting');
+  await tab.evaluate(() => {
+    const ready = document.createElement('button');
+    ready.id = 'ready';
+    ready.textContent = 'Ready';
+    document.body.append(ready);
+  });
+  await run.status('Sign in on the page');
+  assert.equal((await progress()).fraction, 2 / 3);
+  assert.equal(await panel.$eval('#run-status', status => status.dataset.state), 'waiting');
+  await tab.$eval('input[type=password]', field => field.remove());
+  await run.press('run-continue');
+  await run.status('Finished');
+  assert.equal((await progress()).fraction, 1);
+  assert.equal(await panel.$eval('#run-status', status => status.dataset.state), 'success');
+});
+
+test('can restore an agent backup without a recording', { timeout: 45_000 }, async t => {
+  const run = await setupRunner(t, [{ type: 'say', text: 'Fixture' }], () => '<p>Fixture</p>', { allowSetup: true });
+  if (!run) return;
+  const { panel } = run;
+  await panel.evaluate(() => chrome.storage.local.set({
+    'agent-backup:fixture-agent:2026-12-12T00:00:00.000Z:fixture': {
+      AgentConfigID: 'fixture-agent', Agent: { playbooks: [] },
+      Model: { provider: 'fixture', system_prompt: 'Backed-up prompt.' }
+    }
+  }));
+  assert.equal(await panel.$eval('#save-fields', fields => fields.hidden), true);
+  assert.equal(await panel.$eval('#agent', select => select.getClientRects().length > 0), true);
+  await panel.select('#agent', 'fixture-agent');
+  assert.deepEqual(await panel.$eval('#restore', button => ({
+    visible: button.getClientRects().length > 0, enabled: !button.disabled
+  })), { visible: true, enabled: true });
+  await run.press('restore');
+  await panel.waitForSelector('#confirm[open]', storedStep);
+  await waitPanelText(panel, '#confirm-title', 'Restore last backup?');
+  await panel.bringToFront();
+  await panel.click('#confirm-action');
+  await waitPanelText(panel, '#save-status', 'Agent restored from the last backup.');
+  assert.equal(await panel.$eval('#save-status', status => status.getClientRects().length > 0), true);
 });
 
 async function interceptMeetingFixture(tab, body = '<h1>Meeting fixture</h1>') {
@@ -1062,6 +1171,116 @@ test('stops listening when the demo tab opens Meet or recording starts', { timeo
   await settleMeet();
   assert.equal(await clickCount(run), 0);
   assert.deepEqual(await run.message('recorder.stop'), { ok: true });
+});
+
+const presentationFixture = () => `
+  <button id="first" onclick="record('first')">First</button>
+  <button id="second" onclick="record('second')">Second</button>
+  <input id="field" oninput="record('input', this.value)" onchange="record('change', this.value)"
+    onkeydown="if (event.key === 'Enter') record('enter', this.value)">
+  <script>
+    window.events = [];
+    window.record = (type, value) => events.push([type, performance.now(), value]);
+    new MutationObserver(records => {
+      for (const { addedNodes, removedNodes } of records) {
+        for (const node of addedNodes) if (node.hasAttribute?.('data-playbook-highlight')) record('shown');
+        for (const node of removedNodes) if (node.hasAttribute?.('data-playbook-highlight')) record('removed');
+      }
+    }).observe(document.documentElement, { childList: true });
+  </script>`;
+
+test('presentation pacing defaults on, outlines targets, and types one character per input', { timeout: 45_000 }, async t => {
+  const run = await setupRunner(t, [
+    { type: 'click', selector: '#first' },
+    { type: 'type', selector: '#field', text: 'abc', submit: true }
+  ], presentationFixture, { useDefaultPacing: true });
+  if (!run) return;
+  const { panel, tab } = run;
+  assert.equal(await panel.$eval('#pacing-enabled', field => field.checked), true);
+  assert.equal(await panel.$eval('#pacing-seconds', field => field.valueAsNumber), 1.5);
+  await run.press('run-start');
+  await tab.waitForSelector('[data-playbook-highlight]');
+  assert.deepEqual(await tab.$eval('[data-playbook-highlight]', element => {
+    const style = getComputedStyle(element);
+    return [style.position, style.outlineWidth, style.outlineColor, style.pointerEvents];
+  }), ['fixed', '3px', 'rgb(249, 115, 22)', 'none']);
+  await run.status('Finished');
+  assert.equal(await tab.$('[data-playbook-highlight]'), null);
+  const events = await tab.evaluate(() => window.events);
+  assert.deepEqual(events.map(([type]) => type),
+    ['shown', 'first', 'removed', 'shown', 'removed', 'input', 'input', 'input', 'change', 'enter']);
+  assert.ok(events[1][1] - events[0][1] >= 550, 'the first outline stays visible for about 600 ms');
+  assert.ok(events[3][1] - events[1][1] >= 1_450, 'the next step begins after the configured pause');
+  assert.deepEqual(events.slice(-5).map(([type, , value]) => [type, value]),
+    [['input', 'a'], ['input', 'ab'], ['input', 'abc'], ['change', 'abc'], ['enter', 'abc']]);
+  assert.equal(await tab.$eval('#field', field => field.value), 'abc');
+});
+
+test('paced typing submits its own field after the page moves focus', { timeout: 45_000 }, async t => {
+  const run = await setupRunner(t, [{ type: 'type', selector: '#field', text: 'abc', submit: true }], () => `
+    <form onsubmit="event.preventDefault(); document.body.dataset.submitted = this.elements.field.value">
+      <input id="field" name="field" oninput="setTimeout(() => document.getElementById('other').focus(), 0)">
+      <button type="submit">Submit</button>
+    </form>
+    <button id="other" onclick="document.body.dataset.other = 'clicked'">Unrelated action</button>
+  `, { useDefaultPacing: true });
+  if (!run) return;
+  await run.press('run-start');
+  await run.status('Finished');
+  assert.deepEqual(await run.tab.evaluate(() => [
+    document.activeElement.id, document.body.dataset.submitted, document.body.dataset.other
+  ]), ['other', 'abc', null]);
+});
+
+test('Stop cancels a presentation pause and removes an active highlight', { timeout: 45_000 }, async t => {
+  const run = await setupRunner(t, [
+    { type: 'click', selector: '#first' },
+    { type: 'click', selector: '#second' }
+  ], presentationFixture, { useDefaultPacing: true });
+  if (!run) return;
+  const { tab } = run;
+  await run.press('run-start');
+  await tab.waitForFunction(() => window.events.some(([type]) => type === 'first'));
+  await run.press('run-stop');
+  await run.status('Stopped', 800);
+  assert.deepEqual(await tab.evaluate(() => window.events.map(([type]) => type)), ['shown', 'first', 'removed']);
+  await tab.evaluate(() => { window.events = []; });
+  await run.press('run-start');
+  await tab.waitForSelector('[data-playbook-highlight]');
+  await run.press('run-stop');
+  await run.status('Stopped', 800);
+  assert.equal(await tab.$('[data-playbook-highlight]'), null);
+  assert.deepEqual(await tab.evaluate(() => window.events.map(([type]) => type)), ['shown', 'removed']);
+});
+
+test('switching presentation pacing off persists and keeps immediate replay', { timeout: 45_000 }, async t => {
+  const run = await setupRunner(t, [
+    { type: 'click', selector: '#first' },
+    { type: 'type', selector: '#field', text: 'abc' }
+  ], presentationFixture, { useDefaultPacing: true });
+  if (!run) return;
+  const { panel, tab } = run;
+  await panel.evaluate(() => {
+    const seconds = document.getElementById('pacing-seconds');
+    seconds.value = '2.5';
+    seconds.dispatchEvent(new Event('change'));
+  });
+  await panel.waitForFunction(async () => (await chrome.storage.local.get('presenterPacing')).presenterPacing?.seconds === 2.5);
+  await run.press('pacing-enabled');
+  await panel.waitForFunction(async () => (await chrome.storage.local.get('presenterPacing')).presenterPacing?.enabled === false);
+  await panel.reload();
+  await panel.waitForFunction(() => document.getElementById('pacing-seconds').disabled);
+  assert.equal(await panel.$eval('#pacing-seconds', field => field.valueAsNumber), 2.5);
+  await panel.waitForSelector('#run-agent option[value="fixture-agent"]');
+  await panel.select('#run-agent', 'fixture-agent');
+  await panel.select('#run-playbook', '0');
+  await tab.bringToFront();
+  await run.press('run-start');
+  await run.status('Finished');
+  const events = await tab.evaluate(() => window.events);
+  assert.deepEqual(events.map(([type, , value]) => [type, value]),
+    [['first', null], ['input', 'abc'], ['change', 'abc']]);
+  assert.ok(events[1][1] - events[0][1] < 1_000);
 });
 
 test('opens a page that takes more than five seconds to respond', { timeout: 45_000 }, async t => {

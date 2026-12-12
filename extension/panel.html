@@ -23,25 +23,43 @@
     </section>
     <section class="card" aria-labelledby="run-title">
       <h2 id="run-title">Run a playbook</h2>
-      <label>Agent
-        <select class="select" id="run-agent"><option value="">Choose an agent</option></select>
-      </label>
-      <label>Saved playbook
-        <select class="select" id="run-playbook" disabled><option value="">Choose a playbook</option></select>
-      </label>
+      <div class="field-group">
+        <label>Agent
+          <select class="select" id="run-agent" aria-describedby="agents-status"><option value="">Choose an agent</option></select>
+        </label>
+        <p class="helper" id="agents-status" role="status"></p>
+      </div>
+      <div class="field-group">
+        <label>Saved playbook
+          <select class="select" id="run-playbook" aria-describedby="playbooks-empty" disabled><option value="">Choose a playbook</option></select>
+        </label>
+        <p class="helper" id="playbooks-empty" hidden></p>
+      </div>
       <label>Where to run
         <select class="select" id="run-location">
           <option value="local" selected>My browser</option>
           <option value="meeting">MIA's browser (in a meeting)</option>
         </select>
       </label>
-      <div class="actions" id="run-actions">
-        <button class="btn btn-primary" id="run-start" type="button" disabled>Run</button>
-        <button class="btn" id="run-stop" type="button" disabled>Stop</button>
-        <button class="btn" id="run-continue" type="button" hidden>Continue</button>
+      <div id="pacing-controls">
+        <label><input id="pacing-enabled" type="checkbox" checked> Slow down for presenting</label>
+        <label>Pause between steps (seconds)
+          <input class="input" id="pacing-seconds" type="number" value="1.5" min="0" max="5" step="0.5">
+        </label>
+      </div>
+      <div class="field-group">
+        <div class="actions" id="run-actions">
+          <button class="btn btn-primary" id="run-start" type="button" aria-describedby="run-hint" disabled>Run</button>
+          <button class="btn" id="run-stop" type="button" disabled>Stop</button>
+          <button class="btn" id="run-continue" type="button" hidden>Continue</button>
+        </div>
+        <p class="helper" id="run-hint" hidden></p>
       </div>
       <p id="run-meeting" hidden>In the meeting, ask Mia to show it.</p>
-      <p id="run-status" role="status"></p>
+      <div class="field-group">
+        <p id="run-status" role="status" data-state="neutral"></p>
+        <progress id="run-progress" aria-label="Walkthrough progress" hidden></progress>
+      </div>
       <ul id="run-say" aria-live="polite" hidden></ul>
       <div class="meet-controls">
         <h3>Let Mia start it from Google Meet</h3>
@@ -50,56 +68,75 @@
           <button class="btn" id="meet-listen" type="button">Listen for Mia in Google Meet</button>
         </div>
       </div>
-      <p id="setup-run-status" role="status"></p>
-      <p id="meet-status" role="status"></p>
-      <p id="meet-demo-title"></p>
-      <p id="meet-notice" role="status"></p>
+      <div class="field-group">
+        <p id="setup-run-status" role="status" data-state="neutral"></p>
+        <p id="meet-status" role="status"></p>
+        <p id="meet-demo-title"></p>
+        <p id="meet-notice" role="status" data-state="neutral"></p>
+      </div>
     </section>
     <form class="card" id="playbook" aria-labelledby="save-title">
       <h2 id="save-title">Save a playbook</h2>
-      <label>Playbook name
-        <input class="input" id="name" required maxlength="40" pattern="[a-z0-9][a-z0-9_\-]{0,39}" aria-describedby="name-help">
-      </label>
-      <small id="name-help">1–40 characters. Start with a lowercase letter or number. Use lowercase letters, numbers, underscores, or hyphens.</small>
-      <label>Description <textarea class="textarea" id="description" rows="2" aria-describedby="description-help"></textarea></label>
-      <small id="description-help">MIA uses this to decide when to run the playbook.</small>
-      <button class="btn btn-link" id="redraft" type="button">Redraft</button>
-      <label>Save destination
-        <select class="select" id="destination">
-          <option value="new" selected>Save as NEW agent</option>
-          <option value="existing">Add to existing agent</option>
-        </select>
-      </label>
-      <label id="agent-name-label">New agent name <input class="input" id="agent-name" aria-describedby="agent-name-help"></label>
-      <small id="agent-name-help">Defaults to the playbook name.</small>
-      <label><span id="agent-label">Template agent</span> <select class="select" id="agent" required><option value="">Choose a template agent</option></select></label>
-      <button class="btn btn-link" id="refresh" type="button">Refresh agents</button>
-      <p id="agents-status" role="status"></p>
-      <p id="vision-warning" class="warning" role="status" hidden></p>
-      <label>Login <select class="select" id="login"><option value="">No login</option></select></label>
-      <label id="new-login-label" hidden>New login name
-        <input class="input" id="new-login" maxlength="40" pattern="[a-z0-9][a-z0-9_\-]{0,39}" aria-describedby="new-login-help">
-      </label>
-      <small id="new-login-help" hidden>Saved on the agent with the sign-in page and its domain. Same rules as the playbook name.</small>
-      <section aria-labelledby="steps-title">
-        <header>
-          <h2 id="steps-title">Playbook steps</h2>
-          <button class="btn" id="add-say" type="button">Add Say step</button>
-        </header>
-        <p id="conversion-error" role="alert" hidden></p>
-        <ol id="steps"></ol>
-      </section>
-      <details id="report" open hidden>
-        <summary>Converter report</summary>
-        <p id="private-warning" class="warning" hidden>MIA's cloud browser may not reach this site</p>
-        <ul id="report-lines"></ul>
-      </details>
-      <div class="actions">
-        <button class="btn btn-primary" id="save" type="submit" disabled>Save as NEW agent</button>
-        <button class="btn" id="restore" type="button" disabled hidden>Restore last backup</button>
+      <p class="helper" id="save-empty">Record a walkthrough above, then name it and save it here.</p>
+      <div id="save-fields" hidden>
+        <div class="field-group">
+          <label>Playbook name
+            <input class="input" id="name" required maxlength="40" pattern="[a-z0-9][a-z0-9_\-]{0,39}" aria-describedby="name-help">
+          </label>
+          <small id="name-help">1–40 characters. Start with a lowercase letter or number. Use lowercase letters, numbers, underscores, or hyphens.</small>
+        </div>
+        <div class="field-group">
+          <label>Description <textarea class="textarea" id="description" rows="2" aria-describedby="description-help"></textarea></label>
+          <small id="description-help">MIA uses this to decide when to run the playbook.</small>
+          <button class="btn btn-link" id="redraft" type="button">Redraft</button>
+        </div>
+        <label>Save destination
+          <select class="select" id="destination">
+            <option value="new" selected>Save as NEW agent</option>
+            <option value="existing">Add to existing agent</option>
+          </select>
+        </label>
+        <div class="field-group">
+          <label id="agent-name-label">New agent name <input class="input" id="agent-name" aria-describedby="agent-name-help"></label>
+          <small id="agent-name-help">Defaults to the playbook name.</small>
+        </div>
       </div>
-      <p id="save-status" role="status"></p>
-      <ul id="login-reminders" aria-live="polite" hidden></ul>
+      <div class="field-group">
+        <label><span id="agent-label">Existing agent</span> <select class="select" id="agent" required><option value="">Choose an agent</option></select></label>
+        <button class="btn btn-link" id="refresh" type="button">Refresh agents</button>
+        <p id="vision-warning" class="warning" role="status" hidden></p>
+        <button class="btn" id="restore" type="button" disabled>Restore last backup</button>
+      </div>
+      <div id="save-review" hidden>
+        <label>Login <select class="select" id="login"><option value="">No login</option></select></label>
+        <div class="field-group">
+          <label id="new-login-label" hidden>New login name
+            <input class="input" id="new-login" maxlength="40" pattern="[a-z0-9][a-z0-9_\-]{0,39}" aria-describedby="new-login-help">
+          </label>
+          <small id="new-login-help" hidden>Saved on the agent with the sign-in page and its domain. Same rules as the playbook name.</small>
+        </div>
+        <section aria-labelledby="steps-title">
+          <header>
+            <h2 id="steps-title">Playbook steps</h2>
+            <button class="btn" id="add-say" type="button">Add Say step</button>
+          </header>
+          <p id="conversion-error" role="alert" hidden></p>
+          <ol id="steps"></ol>
+        </section>
+        <details id="report" open hidden>
+          <summary>Converter report</summary>
+          <p id="private-warning" class="warning" hidden>MIA's cloud browser may not reach this site</p>
+          <ul id="report-lines"></ul>
+        </details>
+        <div class="field-group">
+          <button class="btn btn-primary" id="save" type="submit" aria-describedby="save-hint" disabled>Save as NEW agent</button>
+          <p class="helper" id="save-hint" hidden></p>
+        </div>
+      </div>
+      <div class="field-group">
+        <p id="save-status" role="status" data-state="neutral"></p>
+        <ul id="login-reminders" aria-live="polite" hidden></ul>
+      </div>
     </form>
   </main>
   <dialog class="modal" id="confirm" aria-labelledby="confirm-title">

@@ -1,7 +1,8 @@
 import { makeStep } from './lib/recorder.js';
 import { clearCredential, credentialKey, keepCredential, loginNamePattern, logInsUrl, takeCredential } from './lib/logins.js';
 import { validatePlaybook, webUrl } from './core/playbook.js';
-import { assertOutsideMeeting, cancelledOrFailed, isMeetingPage, navigationStop, replay } from './lib/runner.js';
+import { assertOutsideMeeting, cancelledOrFailed, isMeetingPage, navigationStop, normalizePacing, pacingSetting,
+  replay } from './lib/runner.js';
 import { hasCurrentMyBrowserSetup, keySetting, miaClient } from './lib/save-browser.js';
 
 const panel = chrome.runtime.getURL('panel.html');
@@ -173,6 +174,7 @@ enqueue(async () => {
 }).catch(() => {});
 
 async function beginRun(run) {
+  run.pacing ??= normalizePacing((await chrome.storage.local.get(pacingSetting))[pacingSetting]);
   const task = { tabId: run.tabId, controller: new AbortController(), progress: run.progress };
   await publishRun({ status: 'running', message: run.progress ?? 'Starting…', say: run.say });
   activeRun = task;

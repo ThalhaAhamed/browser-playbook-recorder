@@ -18,6 +18,8 @@ Record a workflow in Chrome, review it, and save it as a playbook on your MIA ag
 4. To append to an agent, select **Add to existing agent** and choose the destination. Confirm the before-and-after count. The recorder backs up the full agent configuration, checks for changes made during confirmation, appends the playbook, and verifies that the existing playbooks are still there. If verification fails, it attempts to restore the backup.
 5. **Restore last backup** is available when adding to an existing agent. It replaces the selected agent's full `Agent` section with the latest local backup after confirmation. The extension retains the five latest backups for each agent.
 
+The Save card shows its fields once a recording exists. When Save is disabled, the hint under it explains what you need to do next.
+
 The panel warns when the selected template or existing agent reports a model outside the known image-capable families. You can still save the playbook.
 
 - **Test key**, the agent picker, and save verification read the agent list. [MeetStream `GET /api/v1/mia`](https://docs.meetstream.ai/guides/mia/mia-api-guide#get-apiv1mia)
@@ -28,8 +30,10 @@ The panel warns when the selected template or existing agent reports a model out
 
 1. Open the HTTP or HTTPS tab where you want to run the playbook.
 2. In **Run a playbook**, choose an agent and one of its saved playbooks.
-3. Leave **Where to run** set to **My browser** and select **Run**. The extension keeps using that tab across page loads and shows progress and Say steps in the side panel.
+3. Leave **Where to run** set to **My browser** and select **Run**. The extension keeps using that tab across page loads and shows a progress bar, step status, and Say steps in the side panel.
 4. If a login step finds a visible password field, sign in yourself and choose **Continue**. Choose **Stop** to end the run.
+
+**Slow down for presenting** is on by default in **My browser**. It highlights click and typing targets, types one character at a time, and pauses for 1.5 seconds between steps by default. Set the pause from 0 to 5 seconds in half-second increments, or turn pacing off for immediate replay. The setting applies to runs you start from the panel and from Meet chat.
 
 Local replay covers browser pages. Some sites ignore synthetic input, and desktop apps are outside its scope.
 

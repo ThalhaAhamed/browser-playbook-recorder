@@ -68,6 +68,8 @@ The extension records clicks, field changes, navigation, scrolling, and supporte
 
 Open the browser tab where you want to run the playbook. In the side panel, open **Run a playbook**, choose an agent and one of its saved playbooks, leave **Where to run** set to **My browser**, and select **Run**. The extension uses your current tab and its existing sign-in session. If it pauses at a sign-in page, sign in on the page and select **Continue**.
 
+**Slow down for presenting** is on by default in **My browser**. It highlights click and typing targets, types one character at a time, and pauses for 1.5 seconds between steps by default. Set the pause from 0 to 5 seconds in half-second increments, or turn pacing off for immediate replay. The setting applies to runs you start from the panel and from Meet chat.
+
 Local replay works on HTTP and HTTPS pages. Desktop apps are outside its scope. Some sites ignore synthetic input, which can prevent a step from working. To present a local run in a meeting, share the tab yourself.
 
 To start a local walkthrough from chat, keep exactly one Google Meet meeting tab open in the same browser as the extension. Select the agent, choose **Set up agent for my browser**, and review and confirm the prompt and chat settings. Open the demo tab, choose **Listen for Mia in Google Meet**, then share that tab yourself and ask Mia for a walkthrough. The extension looks for an exact `run <playbook-name>` message. Choose **Stop listening** to disarm chat commands, or **Stop** to end a run.

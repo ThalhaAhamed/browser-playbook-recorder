@@ -11,15 +11,17 @@
   <main>
     <form class="card card-accent" id="settings" aria-labelledby="options-title">
       <h1 id="options-title">Browser Playbook Recorder Options</h1>
-      <label>MeetStream API key
-        <input class="input" id="key" type="password" autocomplete="off" spellcheck="false" required>
-      </label>
-      <p id="stored"></p>
+      <div class="field-group">
+        <label>MeetStream API key
+          <input class="input" id="key" type="password" autocomplete="off" spellcheck="false" aria-describedby="stored" required>
+        </label>
+        <p class="helper" id="stored"></p>
+      </div>
       <div class="actions">
         <button class="btn btn-primary" type="submit">Save key</button>
         <button class="btn" id="test" type="button">Test key</button>
       </div>
-      <p id="status" role="status"></p>
+      <p id="status" role="status" data-state="neutral"></p>
     </form>
   </main>
 </body>

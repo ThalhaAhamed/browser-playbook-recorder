@@ -2,6 +2,7 @@ import { validatePlaybook } from './core/playbook.js';
 import { draftDescription, nextDescription } from './lib/describe.js';
 import { hasSignIn, loginNamePattern, newLoginFor, referencedLogins } from './lib/logins.js';
 import { convertForReview, privateWarning } from './lib/review.js';
+import { normalizePacing, pacingSetting } from './lib/runner.js';
 import { createAgentWithPlaybook, hasMyBrowserBlock, keySetting, miaClient, restoreLastBackup, savePlaybook,
   setAgentRunMode } from './lib/save-browser.js';
 import { shouldWarnAboutVision } from './lib/vision.js';
@@ -13,9 +14,10 @@ const selectLogin = byId('login');
 const runAgent = byId('run-agent');
 const runPlaybook = byId('run-playbook');
 const runLocation = byId('run-location');
+const pacingEnabled = byId('pacing-enabled');
+const pacingSeconds = byId('pacing-seconds');
 const stepList = byId('steps');
 const form = byId('playbook');
-const saveStatus = byId('save-status');
 const destination = byId('destination');
 const playbookName = byId('name');
 const newAgentName = byId('agent-name');
@@ -40,6 +42,7 @@ let savedPlaybooks = [];
 let listening;
 let listenAction = false;
 let listenError = '';
+let pacingWrite = Promise.resolve();
 
 const node = (tag, text) => {
   const element = document.createElement(tag);
@@ -49,8 +52,34 @@ const node = (tag, text) => {
 const option = (label, value) => new Option(label, value);
 const shortId = id => id.length > 8 ? `${id.slice(0, 8)}…` : id;
 const agentLabel = config => `${config.AgentName || 'Unnamed agent'} (${shortId(config.AgentConfigID)})`;
-const createsAgent = () => destination.value === 'new';
+const createsAgent = () => Boolean(recording) && destination.value === 'new';
 const selectedRunAgent = () => agents.find(config => config.AgentConfigID === runAgent.value);
+
+function setStatus(id, message, state = 'neutral') {
+  const status = byId(id);
+  status.textContent = message;
+  status.dataset.state = state;
+}
+
+function showHint(id, message) {
+  const hint = byId(id);
+  hint.textContent = message;
+  hint.hidden = !message;
+}
+
+function renderPacing(value) {
+  const { enabled, seconds } = normalizePacing(value);
+  pacingEnabled.checked = enabled;
+  pacingSeconds.value = seconds;
+  pacingSeconds.disabled = !enabled;
+}
+
+function savePacing() {
+  const pacing = normalizePacing({ enabled: pacingEnabled.checked, seconds: pacingSeconds.valueAsNumber });
+  renderPacing(pacing);
+  pacingWrite = storage.set({ [pacingSetting]: pacing });
+  void pacingWrite.catch(() => {});
+}
 
 function updateControls() {
   const running = runner?.status === 'running' || runner?.status === 'paused';
@@ -59,20 +88,33 @@ function updateControls() {
   byId('record').disabled = acting || recordingAction || runnerAction || running || Boolean(recording?.active);
   byId('stop').disabled = recordingAction || !recording?.active;
   byId('discard').disabled = acting || recordingAction || !recording;
-  byId('save').disabled = acting || recordingAction || Boolean(recording?.active) || conversionError || !steps.length || !selectAgent.value;
+  const stopRecordingHint = recording?.active ? 'Stop the recording first.' : '';
+  const saveHint = stopRecordingHint ||
+    (!playbookName.value ? 'Add a playbook name.'
+      : !playbookName.validity.valid ? 'Enter a valid playbook name.'
+      : !selectAgent.value ? (createsAgent() ? 'Choose a template agent.' : 'Choose an existing agent.')
+      : conversionError ? 'Resolve the recording error.'
+      : !steps.length ? 'Add a playbook step.' : '');
+  byId('save').disabled = acting || recordingAction || !recording || Boolean(saveHint);
+  showHint('save-hint', recording ? saveHint : '');
   byId('restore').disabled = acting || createsAgent() || !selectAgent.value;
   destination.disabled = acting;
   byId('add-say').disabled = acting || recordingAction || Boolean(recording?.active) || conversionError;
   runAgent.disabled = running || runnerAction || listening?.active || listenAction || acting;
   runPlaybook.disabled = running || runnerAction || !savedPlaybooks.length;
   runLocation.disabled = running || runnerAction || listening?.active || listenAction || acting;
-  byId('run-start').disabled = running || runnerAction || recordingAction || Boolean(recording?.active) || !runPlaybook.value;
+  const runHint = stopRecordingHint ||
+    (!agent ? 'Choose an agent.' : !runPlaybook.value ? 'Choose a saved playbook.' : '');
+  byId('run-start').disabled = running || runnerAction || recordingAction || Boolean(runHint);
+  showHint('run-hint', local ? runHint : '');
   byId('run-stop').disabled = !running || runnerAction;
   byId('run-continue').hidden = runner?.status !== 'paused';
   byId('run-continue').disabled = runnerAction;
   byId('run-actions').hidden = !local;
+  byId('pacing-controls').hidden = !local;
   byId('run-meeting').hidden = local;
   byId('run-status').hidden = !local;
+  byId('run-progress').hidden = !local || !['running', 'paused', 'finished'].includes(runner?.status);
   byId('run-say').hidden = !local || !runner?.say?.length;
   byId('meet-listen').hidden = !local;
   byId('meet-listen').disabled = listenAction || acting;
@@ -87,7 +129,14 @@ function updateControls() {
 
 function renderRunner(value) {
   runner = value;
-  byId('run-status').textContent = runnerError || runner?.message || '';
+  const status = runner?.status;
+  const state = runnerError || status === 'failed' ? 'error'
+    : status === 'finished' ? 'success' : ['running', 'paused'].includes(status) ? 'waiting' : 'neutral';
+  setStatus('run-status', runnerError || runner?.message || '', state);
+  const progress = byId('run-progress');
+  const [, step, total] = /^Step (\d+) of (\d+)/.exec(runner?.resume?.progress || runner?.message || '') ?? [];
+  progress.max = Number(total) || 1;
+  progress.value = status === 'finished' ? progress.max : Number(step) || 0;
   byId('run-say').replaceChildren(...(runner?.say ?? []).map(text => node('li', text)));
   updateControls();
 }
@@ -99,6 +148,8 @@ function renderSavedPlaybooks() {
   runPlaybook.replaceChildren(option('Choose a playbook', ''), ...savedPlaybooks.map((item, index) => option(item.name, String(index))));
   const selected = savedPlaybooks.findIndex(item => item.name === previous);
   if (selected >= 0) runPlaybook.value = String(selected);
+  showHint('playbooks-empty', selectedRunAgent() && !savedPlaybooks.length
+    ? 'This agent has no saved playbooks yet.' : '');
   updateControls();
 }
 
@@ -107,7 +158,10 @@ function renderListening(value) {
   byId('meet-listen').textContent = value?.active ? 'Stop listening' : 'Listen for Mia in Google Meet';
   byId('meet-status').textContent = value?.active ? 'Listening. Share this tab in the meeting, then ask Mia.' : '';
   byId('meet-demo-title').textContent = value?.active ? 'Demo tab: ' + value.demoTitle : '';
-  byId('meet-notice').textContent = listenError || value?.notice || '';
+  const notice = value?.notice;
+  const state = listenError || (notice && !notice.startsWith('Ignored:')) ? 'error'
+    : value?.active ? 'waiting' : 'neutral';
+  setStatus('meet-notice', listenError || notice || '', state);
   updateControls();
 }
 
@@ -283,16 +337,20 @@ function renderReview() {
 
 function renderRecording(value) {
   recording = value;
+  byId('save-fields').hidden = !recording;
+  byId('save-review').hidden = !recording;
+  byId('save-empty').hidden = Boolean(recording);
   byId('recording-status').textContent = recording?.active
     ? `Recording one tab · ${recording.steps.length} captured steps`
     : recording?.notice || (recording ? 'Recording stopped. Review your playbook steps.' : 'Ready to record the active tab.');
   if (!recording) {
     steps = [];
     reviewedId = undefined;
+    loginReminders.hidden = true;
     renderSteps();
   }
   renderLogins();
-  updateControls();
+  renderDestination();
 }
 
 function renderNewLogin() {
@@ -305,7 +363,7 @@ function renderNewLogin() {
 function renderLogins() {
   const agent = agents.find(config => config.AgentConfigID === selectAgent.value);
   const visionWarning = byId('vision-warning');
-  const warn = shouldWarnAboutVision(agent);
+  const warn = Boolean(recording) && shouldWarnAboutVision(agent);
   visionWarning.textContent = warn
     ? "This agent's model may not be able to see images. MIA needs that to share its screen. You can still save."
     : '';
@@ -323,13 +381,27 @@ function renderLogins() {
 
 const client = async () => miaClient((await storage.get(keySetting))[keySetting]);
 
+function openOptions() {
+  return chrome.runtime.openOptionsPage();
+}
+
+function showAgentOptions(message) {
+  const options = node('button', 'Options');
+  options.type = 'button';
+  options.className = 'btn btn-link inline-options';
+  options.addEventListener('click', openOptions);
+  byId('agents-status').replaceChildren(message, options, '.');
+}
+
 async function refreshAgents() {
   const status = byId('agents-status');
   byId('refresh').disabled = true;
   status.textContent = 'Loading agents…';
   try {
+    const key = (await storage.get(keySetting))[keySetting];
     const selected = selectAgent.value;
-    agents = (await (await client()).list()).filter(config => typeof config?.AgentConfigID === 'string' && config.AgentConfigID);
+    agents = key?.trim() ? (await miaClient(key).list()).filter(config =>
+      typeof config?.AgentConfigID === 'string' && config.AgentConfigID) : [];
     selectAgent.replaceChildren(option('Choose an agent', ''), ...agents.map(config => option(agentLabel(config), config.AgentConfigID)));
     if (agents.some(config => config.AgentConfigID === selected)) selectAgent.value = selected;
     const replayAgent = runAgent.value;
@@ -338,7 +410,9 @@ async function refreshAgents() {
     renderSavedPlaybooks();
     renderLogins();
     renderDestination();
-    status.textContent = agents.length ? '' : 'No agents found for this key.';
+    if (!key?.trim()) showAgentOptions('Add your MeetStream API key in ');
+    else if (!agents.length) showAgentOptions('No agents found. Check your API key in ');
+    else status.textContent = '';
   } catch (error) {
     status.textContent = error.message;
   } finally {
@@ -393,20 +467,24 @@ function renderPasswordReminders(agentId, names) {
 // A playbook saved without a login step needs no password prefill.
 const forgetCredential = () => chrome.runtime.sendMessage({ kind: 'login.forget' }).catch(() => {});
 
-async function runMutation(action) {
+async function runMutation(action, trigger) {
   if (acting) return;
   acting = true;
   updateControls();
-  saveStatus.textContent = '';
+  setStatus('save-status', '', 'waiting');
   loginReminders.replaceChildren();
   loginReminders.hidden = true;
   const id = selectAgent.value;
+  let showedDialog = false;
   try {
     await navigator.locks.request(`mia-agent:${id}`, async () => {
-      const args = { id, api: await client(), storage, confirm: info => confirmChange(action, info) };
+      const args = { id, api: await client(), storage, confirm: info => {
+        showedDialog = true;
+        return confirmChange(action, info);
+      } };
       if (action === 'restore') {
         await restoreLastBackup(args);
-        saveStatus.textContent = 'Agent restored from the last backup.';
+        setStatus('save-status', 'Agent restored from the last backup.', 'success');
         return;
       }
       const playbook = validatePlaybook({ name: playbookName.value, description: description.value, steps: structuredClone(steps) });
@@ -417,21 +495,22 @@ async function runMutation(action) {
       }
       if (action === 'new') {
         const result = await createAgentWithPlaybook(playbook, { ...args, newLogin, templateId: id, name: newAgentName.value.trim() || playbook.name });
-        saveStatus.textContent = `Playbook saved and verified on ${result.name} (${shortId(result.id)}).`;
+        setStatus('save-status', `Playbook saved and verified on ${result.name} (${shortId(result.id)}).`, 'success');
         renderPasswordReminders(result.id, result.logins);
         if (!result.logins.length) forgetCredential();
         return;
       }
       await savePlaybook(playbook, { ...args, newLogin });
-      saveStatus.textContent = 'Playbook saved and verified.';
+      setStatus('save-status', 'Playbook saved and verified.', 'success');
       renderPasswordReminders(id, referencedLogins(playbook));
       if (!referencedLogins(playbook).length) forgetCredential();
     });
   } catch (error) {
-    saveStatus.textContent = error.message;
+    setStatus('save-status', error.message, 'error');
   } finally {
     acting = false;
     updateControls();
+    if (showedDialog) trigger?.focus();
   }
 }
 
@@ -454,6 +533,7 @@ async function controlRunner(action) {
   runnerError = '';
   renderRunner(runner);
   try {
+    if (action === 'start') await pacingWrite;
     const result = await chrome.runtime.sendMessage({
       kind: `runner.${action}`,
       ...(action === 'start' ? { playbook: savedPlaybooks[runPlaybook.value] } : {})
@@ -487,45 +567,54 @@ async function setupRunAgent() {
   const id = runAgent.value;
   if (!id || acting) return;
   const local = runLocation.value === 'local';
-  const status = byId('setup-run-status');
   acting = true;
-  status.textContent = '';
+  setStatus('setup-run-status', '', 'waiting');
   updateControls();
+  let showedDialog = false;
   try {
     const saved = await navigator.locks.request(`mia-agent:${id}`, async () => setAgentRunMode({
-      id, local, api: await client(), storage, confirm: info => confirmChange(local ? 'setup-local' : 'setup-meeting', info)
+      id, local, api: await client(), storage, confirm: info => {
+        showedDialog = true;
+        return confirmChange(local ? 'setup-local' : 'setup-meeting', info);
+      }
     }));
     agents = agents.map(config => config.AgentConfigID === id ? saved : config);
     if (local) clearListenSetupWarning();
-    status.textContent = local ? 'Agent set up for my browser.' : "Agent set up for MIA's browser.";
+    setStatus('setup-run-status', local ? 'Agent set up for my browser.' : "Agent set up for MIA's browser.", 'success');
   } catch (error) {
-    status.textContent = error.message;
+    setStatus('setup-run-status', error.message, 'error');
   } finally {
     acting = false;
     renderSavedPlaybooks();
+    if (showedDialog) byId('setup-run-agent').focus();
   }
 }
 
-byId('options').addEventListener('click', () => chrome.runtime.openOptionsPage());
+byId('options').addEventListener('click', openOptions);
 byId('refresh').addEventListener('click', refreshAgents);
 byId('record').addEventListener('click', () => toggleRecording('start'));
 byId('stop').addEventListener('click', () => toggleRecording('stop'));
 byId('discard').addEventListener('click', () => toggleRecording('discard'));
 runAgent.addEventListener('change', () => {
   runPlaybook.value = '';
-  byId('setup-run-status').textContent = '';
+  setStatus('setup-run-status', '');
   clearListenSetupWarning();
   renderSavedPlaybooks();
 });
 runPlaybook.addEventListener('change', updateControls);
 runLocation.addEventListener('change', updateControls);
+pacingEnabled.addEventListener('change', savePacing);
+pacingSeconds.addEventListener('change', savePacing);
 byId('run-start').addEventListener('click', () => controlRunner('start'));
 byId('run-stop').addEventListener('click', () => controlRunner('stop'));
 byId('run-continue').addEventListener('click', () => controlRunner('continue'));
 byId('meet-listen').addEventListener('click', toggleListening);
 byId('setup-run-agent').addEventListener('click', setupRunAgent);
 destination.addEventListener('change', renderDestination);
-playbookName.addEventListener('input', () => { newAgentName.placeholder = playbookName.value; });
+playbookName.addEventListener('input', () => {
+  newAgentName.placeholder = playbookName.value;
+  updateControls();
+});
 selectAgent.addEventListener('change', renderLogins);
 description.addEventListener('input', () => { descriptionWritten = true; });
 byId('redraft').addEventListener('click', () => {
@@ -550,8 +639,13 @@ byId('add-say').addEventListener('click', () => {
   updateControls();
   stepList.lastElementChild?.querySelector('textarea')?.focus();
 });
-form.addEventListener('submit', event => { event.preventDefault(); void runMutation(destination.value); });
-byId('restore').addEventListener('click', () => { if (!createsAgent()) void runMutation('restore'); });
+form.addEventListener('submit', event => {
+  event.preventDefault();
+  void runMutation(destination.value, event.submitter);
+});
+byId('restore').addEventListener('click', event => {
+  if (!createsAgent()) void runMutation('restore', event.currentTarget);
+});
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area === 'session' && changes.recording) renderRecording(changes.recording.newValue);
   if (area === 'session' && changes.runner) {
@@ -563,9 +657,13 @@ chrome.storage.onChanged.addListener((changes, area) => {
     renderListening(changes.meetListening.newValue);
   }
   if (area === 'local' && changes[keySetting]) void refreshAgents();
+  if (area === 'local' && changes[pacingSetting]) renderPacing(changes[pacingSetting].newValue);
 });
 
-const initial = await chrome.storage.session.get(['recording', 'runner', 'meetListening']);
+const [initial, preferences] = await Promise.all([
+  chrome.storage.session.get(['recording', 'runner', 'meetListening']), storage.get(pacingSetting)
+]);
+renderPacing(preferences[pacingSetting]);
 renderRecording(initial.recording);
 renderRunner(initial.runner);
 renderListening(initial.meetListening);

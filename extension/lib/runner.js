@@ -5,6 +5,27 @@ const targetTimeout = 15_000;
 const stepTimeouts = { open: 30_000, click: targetTimeout, type: targetTimeout };
 const loginPrompt = 'Sign in on the page, then choose Continue';
 export const navigationStop = 'Stopped: the tab was navigated away during the walkthrough.';
+export const pacingSetting = 'presenterPacing';
+
+export function normalizePacing(value) {
+  const seconds = Number.isFinite(value?.seconds) ? value.seconds : 1.5;
+  return { enabled: value?.enabled !== false, seconds: Math.min(5, Math.max(0, Math.round(seconds * 2) / 2)) };
+}
+
+function wait(ms, signal) {
+  signal.throwIfAborted();
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', cancel);
+      resolve();
+    }, ms);
+    function cancel() {
+      clearTimeout(timer);
+      reject(signal.reason);
+    }
+    signal.addEventListener('abort', cancel, { once: true });
+  });
+}
 
 export function assertOutsideMeeting(...urls) {
   if (urls.some(isMeetingPage)) {
@@ -31,7 +52,7 @@ function stepLabel(step) {
 }
 
 export async function replay(run, signal, publish) {
-  const { tabId, playbook, say } = run;
+  const { tabId, playbook, say, pacing } = run;
   const total = playbook.steps.length;
   let progress = run.progress;
   try {
@@ -44,9 +65,13 @@ export async function replay(run, signal, publish) {
       const next = step.type === 'login' ? playbook.steps[index + 1] ?? null : null;
       if (step.type === 'say') {
         say.push(step.text);
-      } else if (await replayStep(tabId, step, next, signal) === 'pause') {
+      } else if (await replayStep(tabId, step, next, signal, pacing.enabled) === 'pause') {
         signal.throwIfAborted();
-        return { status: 'paused', message: loginPrompt, say, resume: { tabId, playbook, index: index + 1, progress } };
+        return { status: 'paused', message: loginPrompt, say, resume: { tabId, playbook, index: index + 1, progress, pacing } };
+      }
+      if (pacing.enabled && pacing.seconds > 0 && index + 1 < total) {
+        if (step.type === 'say') await publish({ status: 'running', message: progress, say });
+        await wait(pacing.seconds * 1_000, signal);
       }
     }
     return { status: 'finished', message: 'Finished', say };
@@ -83,7 +108,7 @@ async function replayTab(tabId) {
   return tab;
 }
 
-async function replayStep(tabId, step, next, signal) {
+async function replayStep(tabId, step, next, signal, paced) {
   const stepTimeout = step.type === 'wait_for' ? step.timeout_ms ?? targetTimeout
     : stepTimeouts[step.type] ?? timeout;
   const deadline = Date.now() + stepTimeout;
@@ -105,16 +130,31 @@ async function replayStep(tabId, step, next, signal) {
     assertOutsideMeeting(frame.url);
     if (frame.errorOccurred) throw new Error('The page could not be opened.');
     signal.throwIfAborted();
-    const [injection] = await chrome.scripting.executeScript({
-      target: { tabId, documentIds: [frame.documentId] }, func: actOnPage, args: [step, next], injectImmediately: true
-    }).catch(async error => {
+    const target = { tabId, documentIds: [frame.documentId] };
+    const presentation = paced && ['click', 'type'].includes(step.type) ? crypto.randomUUID() : null;
+    const cancel = () => {
+      void chrome.scripting.executeScript({
+        target, func: cancelPresentation, args: [presentation], injectImmediately: true
+      }).catch(() => {});
+    };
+    if (presentation) signal.addEventListener('abort', cancel, { once: true });
+    let injection;
+    try {
+      [injection] = await chrome.scripting.executeScript({
+        target, func: actOnPage, args: [step, next, presentation], injectImmediately: true
+      });
+    } catch (error) {
+      signal.throwIfAborted();
       const current = await chrome.webNavigation.getFrame(frameOptions);
       // If the browser never injected into this document, it is safe to try the next one.
       if (current?.documentId !== frame.documentId && /No (?:document|frame) with id/i.test(error.message)) {
-        return [{ result: 'pending' }];
+        return 'pending';
       }
       throw new Error('The page could not complete the action.');
-    });
+    } finally {
+      if (presentation) signal.removeEventListener('abort', cancel);
+    }
+    signal.throwIfAborted();
     if (injection?.result === 'http-error') throw new Error('The page returned an HTTP error.');
     if (!injection?.result) throw new Error('The page could not complete the action.');
     return injection.result;
@@ -124,8 +164,18 @@ async function replayStep(tabId, step, next, signal) {
   throw new Error('The page or target did not become ready before the timeout.');
 }
 
+function cancelPresentation(id) {
+  const presentations = globalThis.playbookPresentations ??= new Map();
+  const controller = presentations.get(id);
+  if (controller) controller.abort();
+  else {
+    presentations.set(id, null);
+    setTimeout(() => presentations.delete(id), 5_000);
+  }
+}
+
 // Runs in the main frame's isolated world. Return pending only before delivering an action.
-function actOnPage(step, next) {
+function actOnPage(step, next, presentation) {
   if (document.readyState === 'loading') return 'pending';
   function visible(node) {
     const { width, height } = node.getBoundingClientRect();
@@ -176,6 +226,90 @@ function actOnPage(step, next) {
       (action.type === 'wait_for' || !target.matches(':disabled')) &&
       accessibleNames(target).some(value => normalize(value) === expected));
   }
+  async function present(target, action) {
+    const presentations = globalThis.playbookPresentations ??= new Map();
+    if (presentations.has(presentation)) return 'done';
+    const controller = new AbortController();
+    const { signal } = controller;
+    presentations.set(presentation, controller);
+    const overlay = document.createElement('div');
+    overlay.setAttribute('data-playbook-highlight', '');
+    overlay.setAttribute('aria-hidden', 'true');
+    const { top, left, width, height } = target.getBoundingClientRect();
+    Object.assign(overlay.style, {
+      all: 'initial', display: 'block', position: 'fixed', top: top + 'px', left: left + 'px',
+      width: width + 'px', height: height + 'px', zIndex: '2147483647', pointerEvents: 'none',
+      outline: '3px solid #f97316', boxShadow: '0 0 12px 3px #f9731699'
+    });
+    try {
+      document.documentElement.append(overlay);
+      await waitOnPage(600, signal);
+      overlay.remove();
+      signal.throwIfAborted();
+      return await action(signal);
+    } catch (error) {
+      if (signal.aborted) return 'done';
+      throw error;
+    } finally {
+      overlay.remove();
+      presentations.delete(presentation);
+    }
+  }
+  function waitOnPage(ms, signal) {
+    signal.throwIfAborted();
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        signal.removeEventListener('abort', cancel);
+        resolve();
+      }, ms);
+      function cancel() {
+        clearTimeout(timer);
+        reject(signal.reason);
+      }
+      signal.addEventListener('abort', cancel, { once: true });
+    });
+  }
+  function typeValue(field, value) {
+    if (field.isContentEditable) field.textContent = value;
+    else {
+      const prototype = field instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype
+        : field instanceof HTMLSelectElement ? HTMLSelectElement.prototype : HTMLInputElement.prototype;
+      Object.getOwnPropertyDescriptor(prototype, 'value').set.call(field, value);
+    }
+    field.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+  }
+  function finishTyping(field) {
+    field.dispatchEvent(new Event('change', { bubbles: true }));
+    if (step.submit) {
+      if (!visible(field) || field.matches(':disabled')) throw new Error('The field changed while typing.');
+      pressKeys('Enter', field);
+    }
+    return 'done';
+  }
+  function focusField(field) {
+    field.focus();
+    return field.isConnected;
+  }
+  async function typeForPresentation(field, signal) {
+    if (!visible(field) || field.matches(':disabled, [readonly]') || !focusField(field)) return 'pending';
+    const characters = [...step.text];
+    const interval = Math.min(60, 2_500 / characters.length);
+    const start = performance.now();
+    let value = '';
+    if (field.matches('input[type=password]')) throw new Error('Sign in manually.');
+    if (!characters.length) typeValue(field, value);
+    for (const [index, character] of characters.entries()) {
+      const remaining = start + interval * (index + 1) - performance.now();
+      if (remaining > 0) await waitOnPage(remaining, signal);
+      signal.throwIfAborted();
+      if (!field.isConnected || field.matches(':disabled, [readonly], input[type=password]')) {
+        throw new Error('The field changed while typing.');
+      }
+      value += character;
+      typeValue(field, value);
+    }
+    return finishTyping(field);
+  }
   // shortcut: synthetic events are ignored by sites that require trusted input, move to chrome.debugger if that happens.
   function pressKeys(keys, target = document.activeElement ?? document.body) {
     const parts = keys.split('+');
@@ -217,28 +351,26 @@ function actOnPage(step, next) {
       if (step.type === 'wait_for') break;
       if (target.matches(':disabled')) return 'pending';
       target.scrollIntoView({ block: 'center', inline: 'center' });
-      target.focus?.({ preventScroll: true });
-      if (!visible(target) || target.matches(':disabled')) return 'pending';
-      if (typeof target.click === 'function') target.click();
-      else target.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, composed: true }));
-      break;
+      const click = () => {
+        target.focus?.({ preventScroll: true });
+        if (!visible(target) || target.matches(':disabled')) return 'pending';
+        if (typeof target.click === 'function') target.click();
+        else target.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, composed: true }));
+        return 'done';
+      };
+      return presentation ? present(target, click) : click();
     }
     case 'type': {
       const field = visibleTarget(step);
       if (!field || field.matches(':disabled, [readonly]')) return 'pending';
       if (field.matches('input[type=password]')) throw new Error('Sign in manually.');
-      field.focus();
-      if (!field.isConnected) return 'pending';
-      if (field.isContentEditable) field.textContent = step.text;
-      else {
-        const prototype = field instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype
-          : field instanceof HTMLSelectElement ? HTMLSelectElement.prototype : HTMLInputElement.prototype;
-        Object.getOwnPropertyDescriptor(prototype, 'value').set.call(field, step.text);
+      if (presentation) {
+        field.scrollIntoView({ block: 'center', inline: 'center' });
+        return present(field, signal => typeForPresentation(field, signal));
       }
-      field.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
-      field.dispatchEvent(new Event('change', { bubbles: true }));
-      if (step.submit) pressKeys('Enter');
-      break;
+      if (!focusField(field)) return 'pending';
+      typeValue(field, step.text);
+      return finishTyping(field);
     }
     case 'scroll': {
       const { direction, amount = 'page' } = step;
