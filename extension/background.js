@@ -346,7 +346,7 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
       if (message.kind === 'login.submit') {
         if (!target.expiresAt || target.expiresAt <= Date.now() || target.submitted) return {};
         await storage.set({ [prefillTarget]: { ...target, submitted: true } });
-        return { ok: true };
+        return { ok: true, expiresAt: target.expiresAt };
       }
       if (target.handedOff) return {};
       const passwordChanges = recording.steps.filter(step => step.type === 'change' && step.selectors?.[0]?.[0] === 'aria/Password');

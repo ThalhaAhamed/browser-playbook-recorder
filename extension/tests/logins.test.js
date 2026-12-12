@@ -420,6 +420,7 @@ for (const [outcome, expected] of [
   ['error-in-login-name', { ok: true, saved: true, reason: undefined }],
   ['heading-only', { ok: true, saved: true, reason: undefined }],
   ['card-changed', { ok: true, saved: false, reason: 'unconfirmed' }],
+  ['expired-before-click', { ok: true, saved: false, reason: 'unconfirmed' }],
   ['unconfirmed', { ok: true, saved: false, reason: 'unconfirmed' }],
   ['missing-field', { ok: false, saved: false, reason: undefined }],
   ['label-only-match', { ok: false, saved: false, reason: undefined }],
@@ -447,6 +448,7 @@ for (const [outcome, expected] of [
     if (outcome === 'heading-only') remove(byId('login-name-2').parentElement);
 
     let clock = 0;
+    let clickTime;
     let frames = 0;
     let clickState;
     const delays = [];
@@ -462,7 +464,7 @@ for (const [outcome, expected] of [
     await openPasswordSave(name);
     const report = await new Promise(resolve => {
       runInNewContext(prefillSource, {
-        document: page, Event,
+        document: page, Event, Date: { now: () => clickTime ?? Date.now() },
         performance: { now: () => clock },
         requestAnimationFrame: callback => {
           frames++;
@@ -472,6 +474,7 @@ for (const [outcome, expected] of [
         setTimeout: (callback, delay) => { delays.push(delay); clock += delay; queueMicrotask(callback); },
         chrome: { runtime: { id: 'test', sendMessage: async message => {
           const response = await send(message, fromDashboard);
+          if (outcome === 'expired-before-click' && message.kind === 'login.submit') clickTime = response.expiresAt;
           if (message.kind === 'login.prefilled') resolve({ ...message });
           return response;
         } } }
@@ -482,6 +485,7 @@ for (const [outcome, expected] of [
     assert.equal(otherSaveButton.clicks, 0);
     assert.equal(stored(), undefined);
     if (shouldClick) assert.deepEqual(clickState, { frames: 1, filled: true, credentialPresent: false });
+    if (outcome === 'expired-before-click') assert.ok(Number.isFinite(clickTime), 'the tab received an approval deadline');
     if (outcome === 'unconfirmed') assert.deepEqual(delays, Array(40).fill(250));
     if (['different-card', 'missing-button'].includes(outcome)) assert.equal(field.value, password);
   });

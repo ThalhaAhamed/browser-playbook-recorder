@@ -95,6 +95,9 @@
     }
     const savedBefore = savedCount(card.textContent);
     const errorsBefore = errorCount(card.textContent);
+    if (!Number.isFinite(approved.expiresAt) || Date.now() >= approved.expiresAt) {
+      return { saved: false, reason: 'unconfirmed' };
+    }
     button.click();
     const deadline = performance.now() + 10_000;
     while (true) {
