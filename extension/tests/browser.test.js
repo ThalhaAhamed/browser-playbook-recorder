@@ -196,13 +196,25 @@ test('Chrome loads the unpacked extension and records a single tab across naviga
     const sendMessage = chrome.runtime.sendMessage.bind(chrome.runtime);
     chrome.runtime.sendMessage = (...args) => args[0].kind === 'login.open' ? Promise.resolve({ ok: true }) : sendMessage(...args);
     const schedule = window.setTimeout.bind(window);
-    window.setTimeout = (callback, delay, ...args) => schedule(callback, delay === 30_000 ? 0 : delay, ...args);
+    window.setTimeout = (callback, delay, ...args) => {
+      if (delay !== 30_000) return schedule(callback, delay, ...args);
+      window.finishSaveTimeout = () => callback(...args);
+      return 0;
+    };
   });
   await panel.click(passwordAction);
   await panel.waitForSelector('#confirm[open]', poll);
   await panel.click('#confirm-action');
   await panel.waitForSelector('#login-reminders [role="status"]', poll);
+  await panel.waitForFunction(() => typeof window.finishSaveTimeout === 'function', poll);
+  assert.equal(await panel.$eval(passwordAction, button => button.disabled), true);
+  assert.equal(await panel.$eval('#record', button => button.disabled), true);
+  assert.equal(await panel.$eval('#discard', button => button.disabled), true);
+  await panel.$eval(passwordAction, button => button.click());
+  assert.equal(await panel.$eval('#confirm', dialog => dialog.open), false);
+  await panel.evaluate(() => window.finishSaveTimeout());
   await waitPanelText(panel, '#login-reminders [role="status"]', ' The save could not be confirmed. Check the Logins tab.');
+  assert.equal(await panel.$eval(passwordAction, button => button.disabled), false);
   assert.deepEqual(writes.map(write => write.method), ['POST']);
   assert.equal(writes[0].payload.agent_name, 'New Fixture Agent');
   assert.deepEqual(writes[0].payload.agent.tools, ['screen']);

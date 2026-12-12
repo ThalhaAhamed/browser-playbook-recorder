@@ -26,6 +26,7 @@ const description = byId('description');
 const newLoginName = byId('new-login');
 const newLoginValue = '__new__';
 const loginValue = () => selectLogin.value === newLoginValue ? newLoginName.value.trim() : selectLogin.value;
+const passwordSavePending = () => Boolean(loginReminders.querySelector('[data-login-request]'));
 let descriptionWritten = false;
 let recording;
 let reviewedId;
@@ -85,9 +86,11 @@ function updateControls() {
   const running = runner?.status === 'running' || runner?.status === 'paused';
   const local = runLocation.value === 'local';
   const agent = selectedRunAgent();
-  byId('record').disabled = acting || recordingAction || runnerAction || running || Boolean(recording?.active);
+  const savingPassword = passwordSavePending();
+  for (const button of loginReminders.querySelectorAll('button')) button.disabled = savingPassword;
+  byId('record').disabled = savingPassword || acting || recordingAction || runnerAction || running || Boolean(recording?.active);
   byId('stop').disabled = recordingAction || !recording?.active;
-  byId('discard').disabled = acting || recordingAction || !recording;
+  byId('discard').disabled = savingPassword || acting || recordingAction || !recording;
   const stopRecordingHint = recording?.active ? 'Stop the recording first.' : '';
   const saveHint = stopRecordingHint ||
     (!playbookName.value ? 'Add a playbook name.'
@@ -95,9 +98,9 @@ function updateControls() {
       : !selectAgent.value ? (createsAgent() ? 'Choose a template agent.' : 'Choose an existing agent.')
       : conversionError ? 'Resolve the recording error.'
       : !steps.length ? 'Add a playbook step.' : '');
-  byId('save').disabled = acting || recordingAction || !recording || Boolean(saveHint);
+  byId('save').disabled = savingPassword || acting || recordingAction || !recording || Boolean(saveHint);
   showHint('save-hint', recording ? saveHint : '');
-  byId('restore').disabled = acting || createsAgent() || !selectAgent.value;
+  byId('restore').disabled = savingPassword || acting || createsAgent() || !selectAgent.value;
   destination.disabled = acting;
   byId('add-say').disabled = acting || recordingAction || Boolean(recording?.active) || conversionError;
   runAgent.disabled = running || runnerAction || listening?.active || listenAction || acting;
@@ -460,7 +463,7 @@ function renderPasswordReminders(agentId, agentName, names, recordingId, recorde
     open.className = 'btn btn-link';
     open.type = 'button';
     open.addEventListener('click', async () => {
-      if (acting || byId('confirm').open) return;
+      if (acting || passwordSavePending() || byId('confirm').open) return;
       const confirmed = await confirmChange('password', { loginName: name, agentName });
       open.focus();
       if (!confirmed) return;
@@ -469,6 +472,7 @@ function renderPasswordReminders(agentId, agentName, names, recordingId, recorde
       status.textContent = '';
       const requestId = crypto.randomUUID();
       item.dataset.loginRequest = requestId;
+      updateControls();
       const confirmedRecording = names.length === 1 && name === recordedLogin ? recordingId : undefined;
       const result = await chrome.runtime.sendMessage({ kind: 'login.open', name, agentId,
         recordingId: confirmedRecording, requestId }).catch(() => null);
@@ -477,12 +481,10 @@ function renderPasswordReminders(agentId, agentName, names, recordingId, recorde
         // The tab can close or navigate before the script reports whether Save worked.
         setTimeout(() => {
           if (!item.isConnected || item.dataset.loginRequest !== requestId) return;
-          delete item.dataset.loginRequest;
-          status.textContent = ' The save could not be confirmed. Check the Logins tab.';
+          finishPasswordSave(item, status, ' The save could not be confirmed. Check the Logins tab.');
         }, 30_000);
       } else {
-        delete item.dataset.loginRequest;
-        status.textContent = ' Type the password on the Logins tab.';
+        finishPasswordSave(item, status, ' Type the password on the Logins tab.');
       }
     });
     item.append(open);
@@ -491,11 +493,17 @@ function renderPasswordReminders(agentId, agentName, names, recordingId, recorde
   loginReminders.hidden = !names.length;
 }
 
+function finishPasswordSave(item, status, message) {
+  delete item.dataset.loginRequest;
+  status.textContent = message;
+  updateControls();
+}
+
 // A playbook saved without a login step needs no password prefill.
 const forgetCredential = () => chrome.runtime.sendMessage({ kind: 'login.forget' }).catch(() => {});
 
 async function runMutation(action, trigger) {
-  if (acting) return;
+  if (acting || passwordSavePending()) return;
   acting = true;
   updateControls();
   setStatus('save-status', '', 'waiting');
@@ -662,11 +670,10 @@ chrome.runtime.onMessage.addListener(message => {
   if (message?.kind !== 'login.prefilled' || !message.requestId) return;
   const item = [...loginReminders.children].find(entry => entry.dataset.loginRequest === message.requestId);
   if (!item) return;
-  delete item.dataset.loginRequest;
-  const status = item.querySelector('[role=status]') ?? item.appendChild(node('span'));
-  status.setAttribute('role', 'status');
-  status.textContent = message.saved ? ' Password saved to the agent.' :
+  const status = item.querySelector('[role=status]');
+  const text = message.saved ? ' Password saved to the agent.' :
     message.ok ? ' Filled in, but the save could not be confirmed. Check the Logins tab.' : ' Type the password on the Logins tab.';
+  finishPasswordSave(item, status, text);
 });
 byId('add-say').addEventListener('click', () => {
   steps.push({ type: 'say', text: '' });
