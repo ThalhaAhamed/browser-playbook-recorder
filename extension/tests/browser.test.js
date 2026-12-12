@@ -192,6 +192,17 @@ test('Chrome loads the unpacked extension and records a single tab across naviga
   await panel.waitForFunction(() => !document.querySelector('#confirm').open &&
     document.activeElement.id === 'setup-run-agent', poll);
   assert.deepEqual(await loginState(), beforeCancel);
+  await panel.evaluate(() => {
+    const sendMessage = chrome.runtime.sendMessage.bind(chrome.runtime);
+    chrome.runtime.sendMessage = (...args) => args[0].kind === 'login.open' ? Promise.resolve({ ok: true }) : sendMessage(...args);
+    const schedule = window.setTimeout.bind(window);
+    window.setTimeout = (callback, delay, ...args) => schedule(callback, delay === 30_000 ? 0 : delay, ...args);
+  });
+  await panel.click(passwordAction);
+  await panel.waitForSelector('#confirm[open]', poll);
+  await panel.click('#confirm-action');
+  await panel.waitForSelector('#login-reminders [role="status"]', poll);
+  await waitPanelText(panel, '#login-reminders [role="status"]', ' The save could not be confirmed. Check the Logins tab.');
   assert.deepEqual(writes.map(write => write.method), ['POST']);
   assert.equal(writes[0].payload.agent_name, 'New Fixture Agent');
   assert.deepEqual(writes[0].payload.agent.tools, ['screen']);

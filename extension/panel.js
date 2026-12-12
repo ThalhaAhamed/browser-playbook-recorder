@@ -472,9 +472,18 @@ function renderPasswordReminders(agentId, agentName, names, recordingId, recorde
       const confirmedRecording = names.length === 1 && name === recordedLogin ? recordingId : undefined;
       const result = await chrome.runtime.sendMessage({ kind: 'login.open', name, agentId,
         recordingId: confirmedRecording, requestId }).catch(() => null);
-      if (result?.ok || item.dataset.loginRequest !== requestId) return;
-      delete item.dataset.loginRequest;
-      status.textContent = ' Type the password on the Logins tab.';
+      if (item.dataset.loginRequest !== requestId) return;
+      if (result?.ok) {
+        // The tab can close or navigate before the script reports whether Save worked.
+        setTimeout(() => {
+          if (!item.isConnected || item.dataset.loginRequest !== requestId) return;
+          delete item.dataset.loginRequest;
+          status.textContent = ' The save could not be confirmed. Check the Logins tab.';
+        }, 30_000);
+      } else {
+        delete item.dataset.loginRequest;
+        status.textContent = ' Type the password on the Logins tab.';
+      }
     });
     item.append(open);
     return item;
