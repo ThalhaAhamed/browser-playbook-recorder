@@ -39,9 +39,12 @@ test('Chrome loads the unpacked extension and records a single tab across naviga
     response.setHeader('Content-Type', 'text/html; charset=utf-8');
     response.end(request.url === '/next' ? '<button id="next">Next page action</button>' : `
       <!doctype html><meta charset="utf-8">
-      <label for="user">Email</label><input id="user">
-      <label for="entry">Entry</label><input id="entry" type="password">
-      <button id="submit" type="button">Sign in</button>
+      <section>
+        <label for="user">Email</label><input id="user">
+        <label for="entry">Entry</label><input id="entry" type="password">
+        <label>Remember me <input type="checkbox"></label>
+        <button id="submit" type="button">Sign in</button>
+      </section>
       <a id="navigate" href="/next">Open next page</a>
       <div style="height: 1600px"></div>`);
   });
@@ -254,18 +257,22 @@ test('Chrome loads the unpacked extension and records a single tab across naviga
   assert.deepEqual(errors, []);
 });
 
-test('an intervening text edit outside the sign-in form leaves the captured credential unpaired',
-  { timeout: 45_000 }, async t => {
+for (const [group, placement] of [['form', 'outside'], ['section', 'outside'], ['section', 'inside']]) {
+  test(`a newsletter email ${placement} the sign-in ${group} leaves the capture unpaired`, { timeout: 45_000 }, async t => {
     const loaded = await launchExtension(t);
     if (!loaded) return;
     const { browser, extensionId } = loaded;
+    const newsletter = '<aside><label>Newsletter email <input id="newsletter" type="email"></label></aside>';
     const server = createServer((_request, response) => {
       response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }).end(`
-        <form><label>Username <input id="user"></label>
-          <label>Password <input id="password" type="password"></label>
-          <button type="button" id="sign-in">Sign in</button>
-        </form>
-        <label>Notes <input id="notes"></label>`);
+        <main>
+          <${group}><label>Username <input id="user"></label>
+            <label>Password <input id="password" type="password"></label>
+            <button type="button" id="sign-in">Sign in</button>
+            ${placement === 'inside' ? newsletter : ''}
+          </${group}>
+          ${placement === 'outside' ? newsletter : ''}
+        </main>`);
     });
     server.listen(0, '127.0.0.1');
     t.after(() => {
@@ -281,15 +288,16 @@ test('an intervening text edit outside the sign-in form leaves the captured cred
     await fixture.bringToFront();
     assert.deepEqual(await panel.evaluate(() => chrome.runtime.sendMessage({ kind: 'recorder.start' })), { ok: true });
     await fixture.type('#user', 'demo@example.test');
-    await fixture.type('#notes', 'unrelated input');
+    await fixture.type('#newsletter', 'newsletter@example.test');
     await fixture.type('#password', 'fixture-only');
     await fixture.click('#sign-in');
 
     await panel.waitForFunction(async () => {
       const { pendingCredential } = await chrome.storage.session.get('pendingCredential');
-      return pendingCredential?.username === 'unrelated input' && pendingCredential.paired === false;
+      return pendingCredential?.username === 'newsletter@example.test' && pendingCredential.paired === false;
     }, { polling: 50, timeout: 5_000 });
   });
+}
 
 test('records and replays a dashboard with client-side routing, late controls and repeated Edit buttons',
   { timeout: 45_000 }, async t => {
