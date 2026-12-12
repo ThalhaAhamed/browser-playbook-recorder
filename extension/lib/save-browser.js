@@ -113,7 +113,9 @@ export function miaClient(apiKey, fetchImpl = fetch) {
     }
     if (!response.ok) {
       const reason = await responseErrorReason(response, apiKey, body);
-      throw new Error(`MeetStream ${method} failed (HTTP ${response.status})${reason ? `: ${reason}` : '.'}`);
+      const error = new Error(`MeetStream ${method} failed (HTTP ${response.status})${reason ? `: ${reason}` : '.'}`);
+      error.status = response.status;
+      throw error;
     }
     return response;
   }
@@ -149,10 +151,31 @@ export function miaClient(apiKey, fetchImpl = fetch) {
   };
 }
 
+const trimName = value => value.replace(/^[-_]+|[-_]+$/g, '');
+
+// Mia types `run <name>` in chat, so names are 1–40 lowercase letters, digits, - or _.
+export function formatPlaybookName(value) {
+  const name = trimName(String(value ?? '').normalize('NFKD').replace(/[̀-ͯ]/g, '').toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, '-').replace(/-{2,}/g, '-'));
+  return trimName(name.slice(0, 40)) || 'playbook';
+}
+
+// The first free name: the name itself, then name-2, name-3, and so on.
+export function availablePlaybookName(name, taken) {
+  for (let number = 1; ; number++) {
+    const suffix = number === 1 ? '' : `-${number}`;
+    const candidate = (number === 1 ? name : trimName(name.slice(0, 40 - suffix.length))) + suffix;
+    if (!taken.includes(candidate)) return candidate;
+  }
+}
+
 const hasLogins = (agent, names) => names.every(name => agent?.logins?.some?.(login => login?.name === name));
 
 // MeetStream masks stored credentials on GET and rejects those placeholders on POST.
+// An empty headers object or list is omitted rather than sent.
 function copyToolForCreate(tool, fallbackName, missingToolHeaders) {
+  const { headers: _, ...withoutHeaders } = isRecord(tool) ? tool : {};
+  if (Array.isArray(tool?.headers) && !tool.headers.length) return withoutHeaders;
   if (!isRecord(tool?.headers)) return tool;
   const omitted = [];
   const headers = Object.fromEntries(Object.entries(tool.headers).filter(([name, value]) => {
@@ -164,7 +187,36 @@ function copyToolForCreate(tool, fallbackName, missingToolHeaders) {
     const toolName = typeof tool.name === 'string' && tool.name.trim();
     missingToolHeaders.push({ tool: toolName || fallbackName, headers: omitted });
   }
-  return { ...tool, headers };
+  return Object.keys(headers).length ? { ...tool, headers } : withoutHeaders;
+}
+
+const serverError = error => error?.status >= 500 && error.status <= 599;
+
+// After a 5xx the agent may still have been created. Find one with this name created in the last minute.
+async function recentlyCreated(api, name, now) {
+  const agents = await api.list();
+  return agents.find(agent => agent?.AgentName === name && Date.parse(agent.CreatedAt) >= now() - 60_000)?.AgentConfigID;
+}
+
+// Retry a 5xx once with the same body, but never when the first attempt may already have created the agent.
+async function createOnce(api, body, now) {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await api.create(body);
+    } catch (error) {
+      if (!serverError(error)) throw error;
+      let existing;
+      try {
+        existing = await recentlyCreated(api, body.agent_name, now);
+      } catch {
+        throw new Error(`MeetStream had a server error (HTTP ${error.status}). Check the dashboard for an agent named ${body.agent_name} before trying again.`);
+      }
+      if (existing) return existing;
+      if (attempt === 2) {
+        throw new Error(`MeetStream had a server error (HTTP ${error.status}). Nothing was created. Try again, or use Add to existing agent.`);
+      }
+    }
+  }
 }
 
 export function toolCredentialsWarning(missingToolHeaders = [], { created = false } = {}) {
@@ -180,7 +232,8 @@ function withLogin(agent, newLogin) {
   return { ...agent, logins: [...logins, loginMetadata(newLogin)] };
 }
 
-export async function createAgentWithPlaybook(playbook, { templateId, name = playbook?.name, api, confirm, newLogin }) {
+export async function createAgentWithPlaybook(playbook, { templateId, name = playbook?.name, api, confirm, newLogin,
+  now = Date.now }) {
   validatePlaybook(playbook);
   validateId(templateId);
   const agentName = typeof name === 'string' && name.trim();
@@ -218,13 +271,15 @@ export async function createAgentWithPlaybook(playbook, { templateId, name = pla
   const credentialNotice = missingToolHeaders.length ? { missingToolHeaders } : {};
   if (!await confirm({ template, name: agentName, ...credentialNotice })) throw new Error('Save cancelled.');
 
-  const id = await api.create({
+  // Voice, transcriber and wake word are documented as pipeline-only sections.
+  const pipeline = Mode === 'pipeline';
+  const id = await createOnce(api, {
     agent_name: agentName, mode: Mode, model,
-    ...(Voice == null ? {} : { voice: Voice }),
-    ...(Transcriber == null ? {} : { transcriber: Transcriber }),
-    ...(WakeWord == null ? {} : { wake_word: WakeWord }),
+    ...(Voice == null || !pipeline ? {} : { voice: Voice }),
+    ...(Transcriber == null || !pipeline ? {} : { transcriber: Transcriber }),
+    ...(WakeWord == null || !pipeline ? {} : { wake_word: WakeWord }),
     agent
-  });
+  }, now);
   let created;
   try {
     if (id !== templateId) created = await api.get(id);

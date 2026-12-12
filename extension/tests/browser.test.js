@@ -140,7 +140,8 @@ test('Chrome loads the unpacked extension and records a single tab across naviga
   assert.equal(await panel.$eval('#destination', select => select.value), 'new');
   assert.equal(await panel.$eval('#restore', button => button.hidden), true);
   await panel.type('#steps li:last-child textarea', 'Hello from the new agent');
-  await panel.type('#name', 'fixture-playbook');
+  await panel.type('#name', 'Fixture Playbook');
+  assert.equal(await panel.$eval('#name-preview:not([hidden])', preview => preview.textContent), 'Saved as: fixture-playbook');
   assert.equal(await panel.$eval('#agent-name', input => input.placeholder), 'fixture-playbook');
   await panel.type('#agent-name', 'New Fixture Agent');
   assert.equal(await panel.$eval('#save-hint', hint => hint.hidden), true);

@@ -81,9 +81,10 @@
       <div id="save-fields" hidden>
         <div class="field-group">
           <label>Playbook name
-            <input class="input" id="name" required maxlength="40" pattern="[a-z0-9][a-z0-9_\-]{0,39}" aria-describedby="name-help">
+            <input class="input" id="name" required maxlength="200" aria-describedby="name-help name-preview">
           </label>
-          <small id="name-help">1–40 characters. Start with a lowercase letter or number. Use lowercase letters, numbers, underscores, or hyphens.</small>
+          <small id="name-help">Lowercase letters, numbers, - and _. We convert it for you.</small>
+          <small id="name-preview" aria-live="polite" hidden>Saved as: <code id="name-preview-value"></code></small>
         </div>
         <div class="field-group">
           <label>Description <textarea class="textarea" id="description" rows="2" aria-describedby="description-help"></textarea></label>
