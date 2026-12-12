@@ -51,7 +51,7 @@ test('classifies masked fields by secret tokens and phrases', () => {
     assert.equal(isSignInPassword(field), false, JSON.stringify(attributes));
     assert.equal(isSecret(field), true);
   }
-  for (const name of ['otpCode', 'pinCode', 'oneTimeCode', 'loginOTPCode', 'pincode']) {
+  for (const name of ['otpCode', 'pinCode', 'oneTimeCode', 'loginOTPCode', 'pincode', 'otp1', 'otpcodeinput', 'pin2']) {
     assert.deepEqual(makeStep({ type: 'change', field: { type: 'text', name }, value: 'fixture-code' }),
       { type: 'change', selectors: [['aria/Secret']], value: '', redacted: true });
   }
@@ -103,8 +103,9 @@ test('records HTTP navigation and drops credentials and secret URL parameters', 
   assert.deepEqual(makeStep({ type: 'navigate', url: 'http://alice:fixture-secret@example.test/next?q=hi&token=fixture-secret' }),
     { type: 'navigate', url: 'http://example.test/next?q=hi' });
   assert.deepEqual(makeStep({ type: 'navigate',
-    url: 'https://example.test/?otpCode=fixture-code&pinCode=fixture-pin&oneTimeCode=fixture-other&shipping=express' }),
-  { type: 'navigate', url: 'https://example.test/?shipping=express' });
+    url: 'https://example.test/?otpCode=fixture-code&pinCode=fixture-pin&oneTimeCode=fixture-other' +
+      '&otp1=fixture-digit&otpcodeinput=fixture-compact&shipping=express' }),
+    { type: 'navigate', url: 'https://example.test/?shipping=express' });
   assert.deepEqual(makeStep({ type: 'navigate', afterSecret: true, url: 'http://example.test/next?q=fixture-secret#fixture-secret' }),
     { type: 'navigate', url: 'http://example.test/next' });
   assert.equal(makeStep({ type: 'navigate', url: 'chrome://extensions' }), undefined);

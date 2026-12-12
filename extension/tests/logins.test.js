@@ -196,7 +196,12 @@ const discard = () => send({ kind: 'recorder.discard' }, fromPanel);
 test('revokes a failed recorder start and reports a timed-out final flush', async t => {
   await discard();
   const sendToTab = chrome.tabs.sendMessage;
-  t.after(() => { chrome.tabs.sendMessage = sendToTab; });
+  const originalAny = AbortSignal.any;
+  AbortSignal.any = undefined;
+  t.after(() => {
+    chrome.tabs.sendMessage = sendToTab;
+    AbortSignal.any = originalAny;
+  });
   const delayedReply = value => new Promise(resolve => setTimeout(() => resolve(value), 1_000));
   const sent = [];
   chrome.tabs.sendMessage = (tabId, message, options) => {
@@ -205,7 +210,7 @@ test('revokes a failed recorder start and reports a timed-out final flush', asyn
     return sendToTab(tabId, message, options);
   };
   const realTimeout = AbortSignal.timeout.bind(AbortSignal);
-  const attachTimeout = t.mock.method(AbortSignal, 'timeout', delay => realTimeout(25));
+  const attachTimeout = t.mock.method(AbortSignal, 'timeout', () => realTimeout(25));
   const failed = await send({ kind: 'recorder.start' }, fromPanel);
   assert.deepEqual(attachTimeout.mock.calls[0].arguments, [10_000]);
   attachTimeout.mock.restore();
@@ -218,11 +223,14 @@ test('revokes a failed recorder start and reports a timed-out final flush', asyn
   assert.deepEqual(sent[1], { kind: 'recorder.deactivate', id: sent[0].id });
 
   chrome.tabs.sendMessage = (tabId, message, options) => message.kind === 'recorder.deactivate'
-    ? delayedReply([]) : sendToTab(tabId, message, options);
-  assert.deepEqual(await send({ kind: 'recorder.start' }, fromPanel), { ok: true });
+    ? delayedReply([signIn.steps[2]]) : sendToTab(tabId, message, options);
+  await recordSignIn();
   assert.deepEqual(await send({ kind: 'recorder.stop' }, fromPanel), { ok: true });
   assert.equal(session.values.recording.active, false);
   assert.equal(session.values.recording.notice, 'Recording stopped. Some final changes could not be saved.');
+  assert.equal(stored(), undefined);
+  assert.deepEqual(await openPasswordSave(), { ok: true });
+  assert.deepEqual(await send({ kind: 'login.prefill', requestId }, fromDashboard), { name: 'app-example-com' });
   await discard();
 });
 

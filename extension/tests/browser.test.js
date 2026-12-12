@@ -768,7 +768,7 @@ test('password inputs named cvv, otp or pin never pair with a cardholder name', 
         changes: values.recording.steps.filter(step => step.type === 'change' && step.redacted === true) };
     }, code);
     assert.deepEqual(result, { hasCredential: false, hasPlaintext: false, signIn: false, loginSuggested: false,
-      focus: [['aria/Secret'], ['form > input']],
+      focus: [['aria/Secret'], ['form > input:not([type=submit i], [type=button i], [type=reset i], [type=image i])']],
       changes: [{ type: 'change', selectors: [['aria/Secret']], value: '', redacted: true }] }, JSON.stringify(scenario));
   }
 });

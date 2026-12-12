@@ -1,6 +1,6 @@
 import { validatePlaybook, webUrl } from './playbook.js';
 
-const secretField = /pass(word|code)?|pwd|secret|token|api.?key|(?:^|[^a-z0-9])(?:(?:otp|pin)(?:code|number)?|cvv|cvc|csc|one[-_ ]?time(?:[-_ ]?code)?|card[-_ ]?(?:number|code|security)|(?:security|verification)[-_ ]?code)(?=$|[^a-z0-9])/i;
+const secretField = /pass(word|code)?|pwd|secret|token|api.?key|(?:^|[^a-z0-9])(?:otp[a-z0-9]*|pin(?:code|number|input|field|entry|value|digit|[0-9])*|cvv|cvc|csc|one[-_ ]?time(?:[-_ ]?code)?|card[-_ ]?(?:number|code|security)|(?:security|verification)[-_ ]?code)(?=$|[^a-z0-9])/i;
 const splitIdentifier = value => value.replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2').replace(/([a-z0-9])([A-Z])/g, '$1 $2');
 const hasSecretSelector = step => selectors(step).some(selector => secretField.test(splitIdentifier(selector)));
 const userField = /user(?:name|.?id)?|e.?mail|login|account/i;

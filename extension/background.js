@@ -240,14 +240,28 @@ async function waitForRecorderPage(request, signal) {
   }
 }
 
-async function activate(recording, signal, documentId) {
+async function activate(recording, cancelled, documentId) {
+  cancelled.throwIfAborted();
   const expiresAt = Date.now() + recorderAttachTimeout;
-  const target = { tabId: recording.tabId, ...(documentId ? { documentIds: [documentId] } : {}) };
-  await waitForRecorderPage(() => chrome.scripting.executeScript({ target, files: ['content.js'], injectImmediately: true }),
-    signal);
-  const active = await waitForRecorderPage(() => chrome.tabs.sendMessage(recording.tabId,
-    { kind: 'recorder.activate', id: recording.id, expiresAt }, documentId ? { documentId } : { frameId: 0 }), signal);
-  if (!active) throw new Error('The recorder could not attach to this page.');
+  const deadline = AbortSignal.timeout(recorderAttachTimeout);
+  const controller = new AbortController();
+  const cancel = () => controller.abort(cancelled.reason);
+  const expire = () => controller.abort(deadline.reason);
+  cancelled.addEventListener('abort', cancel, { once: true });
+  deadline.addEventListener('abort', expire, { once: true });
+  const { signal } = controller;
+  try {
+    const target = { tabId: recording.tabId, ...(documentId ? { documentIds: [documentId] } : {}) };
+    await waitForRecorderPage(() => chrome.scripting.executeScript({ target, files: ['content.js'], injectImmediately: true }),
+      signal);
+    const active = await waitForRecorderPage(() => chrome.tabs.sendMessage(recording.tabId,
+      { kind: 'recorder.activate', id: recording.id, expiresAt }, documentId ? { documentId } : { frameId: 0 }), signal);
+    signal.throwIfAborted();
+    if (!active) throw new Error('The recorder could not attach to this page.');
+  } finally {
+    cancelled.removeEventListener('abort', cancel);
+    deadline.removeEventListener('abort', expire);
+  }
 }
 
 function deactivate(recording) {
@@ -260,9 +274,8 @@ async function reattach(recording, documentId) {
   reattachment = controller;
   try {
     while (!controller.signal.aborted) {
-      const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(recorderAttachTimeout)]);
       try {
-        await activate(recording, signal, documentId);
+        await activate(recording, controller.signal, documentId);
         return;
       } catch (error) {
         if (controller.signal.aborted || error?.name !== 'TimeoutError') throw error;
@@ -347,10 +360,9 @@ async function start() {
   };
   const controller = new AbortController();
   initialAttachment = controller;
-  const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(recorderAttachTimeout)]);
   try {
-    await activate(recording, signal);
-    signal.throwIfAborted();
+    await activate(recording, controller.signal);
+    controller.signal.throwIfAborted();
     await store(recording);
   } catch (error) {
     void deactivate(recording).catch(() => {});
@@ -367,18 +379,14 @@ async function start() {
 async function stop(recording, notice) {
   reattachment?.abort();
   recording.active = false;
-  // Keep only a complete sign-in for the dashboard prefill; anything else is cleared on Stop.
-  if (!(await storage.get(credentialKey))[credentialKey]?.username) await forgetCredential();
+  const pending = await waitForRecorderPage(() => deactivate(recording), AbortSignal.timeout(recorderFlushTimeout))
+    .catch(() => undefined);
+  const flushed = Array.isArray(pending);
+  if (flushed) pending.forEach(step => append(recording, step));
   if (notice) recording.notice = notice;
-  try {
-    const pending = await waitForRecorderPage(() => deactivate(recording), AbortSignal.timeout(recorderFlushTimeout));
-    pending?.forEach(step => append(recording, step));
-  } catch (error) {
-    // A closed tab or an inaccessible page has no active content script. A timed-out reply may have held steps.
-    if (error?.name === 'TimeoutError' && !recording.notice) {
-      recording.notice = 'Recording stopped. Some final changes could not be saved.';
-    }
-  }
+  else if (!flushed) recording.notice = 'Recording stopped. Some final changes could not be saved.';
+  // An incomplete recording may be missing a later password change, so discard its pending credential.
+  if (!flushed || !(await storage.get(credentialKey))[credentialKey]?.username) await forgetCredential();
   await store(recording);
 }
 

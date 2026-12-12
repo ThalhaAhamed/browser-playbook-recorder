@@ -241,6 +241,7 @@
       if (field.type === 'secret' && target.getRootNode() === document) {
         // Keep focus replayable without copying identifiers or labels from a secret input.
         field.css = shortSelector(target, true);
+        if (target.matches('input')) field.css += ':not([type=submit i], [type=button i], [type=reset i], [type=image i])';
       }
       const textEntry = field.css && (target.matches(`textarea, ${editable}`) ||
         (target.matches('input') && textInputTypes.has(target.type)));

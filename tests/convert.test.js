@@ -81,7 +81,7 @@ test('replaces a sign-in Enter pair and fails closed for secrets outside sign-in
 });
 
 test('matches secret fields in any selector, even unsupported frames and selectors', () => {
-  for (const field of ['pass', 'passcode', 'pwd', 'PIN', 'OTP', 'pinCode', 'otpCode', 'oneTimeCode', 'loginOTPCode', 'secret', 'token', 'api-key']) {
+  for (const field of ['pass', 'passcode', 'pwd', 'PIN', 'OTP', 'pinCode', 'otpCode', 'oneTimeCode', 'loginOTPCode', 'otp1', 'otpcodeinput', 'pin2', 'secret', 'token', 'api-key']) {
     const steps = [{ type: 'change', frame: [0], selectors: [['#input'], ['xpath//' + field]], value: 'password-value' }];
     assert.throws(() => mapRecording({ steps }, { ...flags, login: 'work-login' }), /Logins tab/);
   }
