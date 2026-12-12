@@ -8,6 +8,38 @@ function validateId(id) {
   if (typeof id !== 'string' || !/^[a-z0-9_-]+$/i.test(id)) throw new Error('Choose a valid AgentConfigID.');
 }
 
+function firstErrorMessage(value) {
+  if (typeof value === 'string') return value.trim();
+  if (Array.isArray(value)) return value.map(firstErrorMessage).find(Boolean);
+  if (isRecord(value)) return firstErrorMessage(value.msg) || firstErrorMessage(value.message);
+}
+
+function structuredErrorReason(data) {
+  const reason = firstErrorMessage(data?.detail) || firstErrorMessage(data?.message) || firstErrorMessage(data?.error);
+  if (reason || !isRecord(data)) return reason;
+  for (const [field, value] of Object.entries(data)) {
+    if (!/^[\w.-]+$/.test(field) || /^(input|value|request|body|type|status|code)$|authorization|headers?|password|secret|token|api[_-]?key|cookie/i.test(field)) continue;
+    const message = firstErrorMessage(value);
+    if (message) return message;
+  }
+}
+
+async function responseErrorReason(response, apiKey) {
+  const body = await response.text().catch(() => '');
+  let data = body;
+  try {
+    data = JSON.parse(body);
+  } catch {
+    // Non-JSON error responses are plain text.
+  }
+  const reason = typeof data === 'string' ? data : structuredErrorReason(data);
+  if (!reason) return '';
+  return reason.replaceAll(apiKey.trim(), '[redacted]')
+    .replace(/\b(?:authorization|proxy-authorization|content-type|cookies?|(?:request[_ -]?)?headers?|[\w-]*password|[\w-]*api[_-]?key|[\w-]*secret|[\w-]*token)["']?\s*[:=][^\r\n]*/gi, '[redacted]')
+    .replace(/\b(?:Bearer|Token)[ \t]+[^\s'",;}]+/g, '[redacted]')
+    .replace(/\s+/g, ' ').trim().slice(0, 300);
+}
+
 export function miaClient(apiKey, fetchImpl = fetch) {
   if (!apiKey?.trim()) throw new Error('Set your MeetStream API key in Options.');
   async function request(method, body) {
@@ -24,7 +56,10 @@ export function miaClient(apiKey, fetchImpl = fetch) {
     } catch {
       throw new Error(`MeetStream ${method} request failed.`);
     }
-    if (!response.ok) throw new Error(`MeetStream ${method} failed (HTTP ${response.status}).`);
+    if (!response.ok) {
+      const reason = await responseErrorReason(response, apiKey);
+      throw new Error(`MeetStream ${method} failed (HTTP ${response.status})${reason ? `: ${reason}` : '.'}`);
+    }
     return response;
   }
 
@@ -61,6 +96,14 @@ export function miaClient(apiKey, fetchImpl = fetch) {
 
 const hasLogins = (agent, names) => names.every(name => agent?.logins?.some?.(login => login?.name === name));
 
+// MeetStream masks stored credentials on GET and rejects those placeholders on POST.
+function copyToolForCreate(tool) {
+  if (!isRecord(tool?.headers)) return tool;
+  const headers = Object.fromEntries(Object.entries(tool.headers)
+    .filter(([, value]) => typeof value !== 'string' || !value.startsWith('****')));
+  return { ...tool, headers };
+}
+
 // Add a new login's metadata unless the agent already has one with that name.
 function withLogin(agent, newLogin) {
   const logins = Array.isArray(agent.logins) ? agent.logins : [];
@@ -82,6 +125,12 @@ export async function createAgentWithPlaybook(playbook, { templateId, name = pla
   const inheritedSetup = hasMyBrowserBlock(template);
   const model = inheritedSetup ? { ...Model, system_prompt: updatePrompt(Model.system_prompt, '') } : Model;
   const agent = { ...template.Agent, playbooks: [playbook] };
+  if (Array.isArray(agent.custom_functions)) agent.custom_functions = agent.custom_functions.map(copyToolForCreate);
+  if (Array.isArray(agent.mcp_servers)) agent.mcp_servers = agent.mcp_servers.map(copyToolForCreate);
+  else if (isRecord(agent.mcp_servers)) {
+    agent.mcp_servers = Object.fromEntries(Object.entries(agent.mcp_servers)
+      .map(([name, server]) => [name, copyToolForCreate(server)]));
+  }
   // Copy only the referenced logins' metadata. Saved passwords are matched by login name.
   const names = referencedLogins(playbook);
   const available = withLogin(template.Agent, newLogin).logins ?? [];

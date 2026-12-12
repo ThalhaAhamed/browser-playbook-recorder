@@ -8,6 +8,36 @@ const added = { name: 'new-playbook', description: '', steps: [{ type: 'say', te
 const id = 'agent-001';
 const managedPrompt = 'Keep this prompt.\n\n[browser-playbook-recorder:my-browser]\nRun existing.\n[/browser-playbook-recorder:my-browser]';
 
+test('reports the first actionable MeetStream JSON error without reflecting validation inputs', async () => {
+  const cases = [
+    [{ detail: 'Invalid model', message: 'Fallback' }, 'Invalid model'],
+    [{ message: 'Invalid voice' }, 'Invalid voice'],
+    [{ error: 'Unsupported tool' }, 'Unsupported tool'],
+    [{ agent_name: ['This field is required.'] }, 'This field is required.'],
+    [{ input: 'synthetic-input', mode: 'Choose pipeline or realtime.' }, 'Choose pipeline or realtime.'],
+    [{ detail: [{ msg: 'Invalid value', input: 'synthetic-password' }] }, 'Invalid value']
+  ];
+  for (const [body, expected] of cases) {
+    const api = miaClient('test-key', async () => Response.json(body, { status: 400 }));
+    await assert.rejects(api.create({}), { message: `MeetStream POST failed (HTTP 400): ${expected}` });
+  }
+});
+
+test('reports plain-text errors with credentials redacted and the reason limited to 300 characters', async () => {
+  const reason = 'Rejected test-key\nAuthorization: Token test-key\nContent-Type: application/json\n' + 'x'.repeat(300);
+  const api = miaClient('test-key', async () => new Response(reason, { status: 400 }));
+  const expected = 'Rejected [redacted] [redacted] [redacted] ' + 'x'.repeat(300);
+  await assert.rejects(api.create({}), { message: `MeetStream POST failed (HTTP 400): ${expected.slice(0, 300)}` });
+});
+
+test('keeps the status-only message when the MeetStream error body is empty or unreadable', async () => {
+  for (const response of [new Response(null, { status: 400 }), Response.json({}, { status: 400 }),
+    { ok: false, status: 400, text: async () => { throw new Error(); } }]) {
+    const api = miaClient('test-key', async () => response);
+    await assert.rejects(api.create({}), { message: 'MeetStream POST failed (HTTP 400).' });
+  }
+});
+
 function fakeStorage() {
   const values = {};
   return {
@@ -228,7 +258,7 @@ test('rejects duplicate names, full agents, missing logins, and cancellation bef
   assert.equal(puts.length, 0);
 });
 
-function setupCreate({ alterCreated, responseId = 'new-agent' } = {}) {
+function setupCreate({ alterCreated, rejectBody, responseId = 'new-agent' } = {}) {
   const template = { AgentConfigID: id, AgentName: 'Template', UserID: 'owner', UpdatedAt: 'initial',
     Mode: 'pipeline', Model: { provider: 'openai', model: 'fixture' }, Voice: { voice_id: 'fixture' },
     Transcriber: { provider: 'deepgram' }, WakeWord: { enabled: false }, Avatar: { enabled: true },
@@ -242,6 +272,7 @@ function setupCreate({ alterCreated, responseId = 'new-agent' } = {}) {
     if (request.method === 'GET') return Response.json({ agent_configs: [template, ...(created ? [created] : [])] });
     assert.equal(request.method, 'POST', 'Creating an agent must never write to another agent');
     const body = JSON.parse(request.body);
+    if (rejectBody?.(body)) return Response.json({ message: 'Create request contains a masked header.' }, { status: 400 });
     created = { AgentConfigID: 'new-agent', AgentName: body.agent_name,
       Agent: structuredClone(body.agent), Model: structuredClone(body.model) };
     alterCreated?.(created);
@@ -282,6 +313,30 @@ test('defaults the agent name to the playbook name and preserves a single screen
   assert.deepEqual(result.logins, []);
   assert.deepEqual(calls[2], { agent_name: added.name, mode: 'realtime', model: template.Model,
     agent: { instructions: 'Keep these settings', tools: ['screen', 'current_time'], playbooks: [added] } });
+});
+
+test('creates from masked tool configurations without copying masked headers', async () => {
+  const { template, calls, args } = setupCreate({
+    rejectBody: ({ agent }) => [...agent.custom_functions, ...Object.values(agent.mcp_servers)]
+      .some(tool => Object.values(tool.headers ?? {}).some(value => value.startsWith('****')))
+  });
+  const fn = { name: 'lookup', url: 'https://example.com/lookup', headers: { Authorization: '****abcd', Accept: 'application/json' } };
+  const server = { url: 'https://example.com/mcp', headers: { 'X-Private': '****', 'User-Agent': 'Fixture' }, allowed_tools: ['example'] };
+  template.Agent.custom_functions = [fn];
+  for (const servers of [[server], { fixture: server }]) {
+    template.Agent.mcp_servers = servers;
+    const original = structuredClone(template);
+    const result = await createAgentWithPlaybook(added, args);
+    const sent = calls.findLast(call => typeof call === 'object');
+    const copiedServer = { ...server, headers: { 'User-Agent': 'Fixture' } };
+    assert.equal(result.id, 'new-agent');
+    assert.deepEqual(sent.agent.custom_functions, [{ ...fn, headers: { Accept: 'application/json' } }]);
+    assert.deepEqual(sent.agent.mcp_servers, Array.isArray(servers) ? [copiedServer] : { fixture: copiedServer });
+    assert.deepEqual(sent.agent.tools, ['current_time', 'screen']);
+    assert.deepEqual(sent.model, template.Model);
+    assert.deepEqual(sent.voice, template.Voice);
+    assert.deepEqual(template, original);
+  }
 });
 
 test('does not POST after cancellation or modify any agent when a new agent fails verification', async () => {
