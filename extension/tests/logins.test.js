@@ -204,8 +204,14 @@ test('revokes a failed recorder start and reports a timed-out final flush', asyn
     if (message.kind === 'recorder.activate') return delayedReply(true);
     return sendToTab(tabId, message, options);
   };
+  const realTimeout = AbortSignal.timeout.bind(AbortSignal);
+  const attachTimeout = t.mock.method(AbortSignal, 'timeout', delay => realTimeout(25));
   const failed = await send({ kind: 'recorder.start' }, fromPanel);
-  assert.match(failed.error, /timeout/i);
+  assert.deepEqual(attachTimeout.mock.calls[0].arguments, [10_000]);
+  attachTimeout.mock.restore();
+  assert.deepEqual(failed, {
+    error: 'The recorder could not attach to this page. Try again after it finishes loading.'
+  });
   assert.equal(session.values.recording, undefined);
   assert.equal(sent[0].kind, 'recorder.activate');
   assert(Number.isFinite(sent[0].expiresAt));
