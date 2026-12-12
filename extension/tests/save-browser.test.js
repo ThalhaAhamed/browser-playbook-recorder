@@ -450,11 +450,13 @@ function setupServerError(statuses, { createdAnyway = false, alterCreated, failG
   return { posts, args: { templateId: id, api, confirm: () => true } };
 }
 
-test('does not adopt a new same-name agent that does not match the request', async () => {
-  const { posts, args } = setupServerError([500, 503], { createdAnyway: true,
+test('stops without retrying when a same-name agent with other settings appears after a server error', async () => {
+  const { posts, args } = setupServerError([500, 200], { createdAnyway: true,
     alterCreated(config) { config.Model.model = 'other'; } });
-  await assert.rejects(createAgentWithPlaybook(added, args), /HTTP 503\)\. Nothing was created/);
-  assert.equal(posts.length, 2);
+  await assert.rejects(createAgentWithPlaybook(added, args), {
+    message: `MeetStream had a server error (HTTP 500). Check the dashboard for an agent named ${added.name} before trying again.`
+  });
+  assert.equal(posts.length, 1);
 });
 
 test('does not retry a server error when the agent list could not be read first', async () => {
@@ -482,10 +484,11 @@ test('stops after a second server error and says nothing was created', async () 
   assert.equal(posts.length, 2);
 });
 
-test('does not create a duplicate when the agent was created despite a server error', async () => {
-  const { posts, args } = setupServerError([500], { createdAnyway: true });
-  const result = await createAgentWithPlaybook(added, args);
-  assert.equal(result.id, 'new-1');
+test('does not create a duplicate or claim an agent that appeared despite a server error', async () => {
+  const { posts, args } = setupServerError([500, 200], { createdAnyway: true });
+  await assert.rejects(createAgentWithPlaybook(added, args), {
+    message: `MeetStream had a server error (HTTP 500). Check the dashboard for an agent named ${added.name} before trying again.`
+  });
   assert.equal(posts.length, 1);
 });
 

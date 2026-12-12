@@ -195,13 +195,9 @@ const serverError = error => error?.status >= 500 && error.status <= 599;
 const checkDashboard = (status, name) => new Error(
   `MeetStream had a server error (HTTP ${status}). Check the dashboard for an agent named ${name} before trying again.`);
 
-// A recovered agent must be new since just before the POST and match what this request asked for.
-const matchesRequest = (agent, body, playbook) => agent?.AgentName === body.agent_name && agent.Mode === body.mode &&
-  ['provider', 'model'].every(key => agent.Model?.[key] === body.model?.[key]) &&
-  agent.Agent?.playbooks?.length === 1 && verifySave({}, agent.Agent, playbook);
-
-// Retry a 5xx once with the same body, but never when the first attempt may already have created the agent.
-async function createOnce(api, body, playbook) {
+// Retry a 5xx once with the same body, but only when no agent with this name has appeared since just
+// before the POST. A new one may be this request's or another save's, so the user checks the dashboard.
+async function createOnce(api, body) {
   let before;
   try {
     before = new Set((await api.list()).map(agent => agent?.AgentConfigID));
@@ -214,14 +210,13 @@ async function createOnce(api, body, playbook) {
     } catch (error) {
       if (!serverError(error)) throw error;
       if (!before) throw checkDashboard(error.status, body.agent_name);
-      let created;
+      let appeared;
       try {
-        created = (await api.list()).filter(agent => !before.has(agent?.AgentConfigID) && matchesRequest(agent, body, playbook));
+        appeared = (await api.list()).some(agent => !before.has(agent?.AgentConfigID) && agent?.AgentName === body.agent_name);
       } catch {
         throw checkDashboard(error.status, body.agent_name);
       }
-      if (created.length === 1) return created[0].AgentConfigID;
-      if (created.length > 1) throw checkDashboard(error.status, body.agent_name);
+      if (appeared) throw checkDashboard(error.status, body.agent_name);
       if (attempt === 2) {
         throw new Error(`MeetStream had a server error (HTTP ${error.status}). Nothing was created. Try again, or use Add to existing agent.`);
       }
@@ -288,7 +283,7 @@ export async function createAgentWithPlaybook(playbook, { templateId, name = pla
     ...(Transcriber == null || !pipeline ? {} : { transcriber: Transcriber }),
     ...(WakeWord == null || !pipeline ? {} : { wake_word: WakeWord }),
     agent
-  }, playbook);
+  });
   let created;
   try {
     if (id !== templateId) created = await api.get(id);
