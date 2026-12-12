@@ -6,8 +6,13 @@ const shortcutKeys = new Set(['Escape', ...Array.from({ length: 24 }, (_, i) => 
 
 const clean = value => typeof value === 'string' ? value.replace(/\s+/g, ' ').trim() : '';
 
-export function isSignInPassword(field) {
-  return field.type?.toLowerCase() === 'password' && !/one-time-code|cc-/i.test(field.autocomplete ?? '');
+// One-time codes, PINs and card fields are often plain password inputs without an autocomplete hint.
+const otherSecret = /otp|one.?time|code|pin|cvv|cvc|csc|card|security/i;
+
+export function isSignInPassword(field = {}) {
+  return field.type?.toLowerCase() === 'password' && !/one-time-code|cc-/i.test(field.autocomplete ?? '') &&
+    ![field.name, field.id, field.placeholder, field.accessibleName]
+      .some(value => typeof value === 'string' && otherSecret.test(value));
 }
 
 export function isSecret(field = {}) {
@@ -55,11 +60,10 @@ export function makeStep(event) {
       const selectors = selectorsFor(event.field);
       if (!selectors.length) return;
       const step = { type: event.type, selectors };
-      if (event.type === 'change') step.value = isSecret(event.field) ? '' : (event.value ?? '');
+      const secret = isSecret(event.field);
+      if (event.field.control !== false && secret && !isSignInPassword(event.field)) step.redacted = true;
+      if (event.type === 'change') step.value = secret ? '' : (event.value ?? '');
       if (event.type === 'click') {
-        if (event.field.control !== false && isSecret(event.field) && !isSignInPassword(event.field)) {
-          step.redacted = true;
-        }
         if (event.textEntry) step.textEntry = true;
         if (event.preferCss && event.field.css) step.preferCss = true;
         if (event.waitForTarget) step.waitForTarget = true;

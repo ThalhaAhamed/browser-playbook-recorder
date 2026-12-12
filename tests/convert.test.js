@@ -90,14 +90,19 @@ test('matches secret fields in any selector, even unsupported frames and selecto
 test('rejects redacted one-time code or card steps instead of treating them as logins', () => {
   const message = 'A one-time code or card field was recorded; remove that step or handle it manually.';
   const signIn = fixture('recorder-login');
-  const secret = { type: 'change', selectors: [['aria/Secret']], value: 'synthetic-value' };
+  const secret = { type: 'change', selectors: [['aria/Secret']], value: 'synthetic-value', redacted: true };
   const steps = [signIn.steps[1], secret, signIn.steps[3]];
   assert.throws(() => mapRecording({ steps }, { ...flags, login: 'work-login' }), { message });
   assert.throws(() => mapRecording({ steps: [...signIn.steps, { type: 'click', selectors: secret.selectors, redacted: true }] },
     { ...flags, login: 'work-login' }), { message });
-  assert.throws(() => mapRecording({ steps: [{ ...secret, value: '' }] }, flags), { message });
+  assert.throws(() => mapRecording({ steps: [signIn.steps[1], { ...secret, selectors: [['aria/Password']] }, signIn.steps[3]] },
+    { ...flags, login: 'work-login' }), { message });
   assert.deepEqual(mapRecording({ steps: [{ type: 'click', selectors: [['aria/Secret'], ['#secret-button']] }] }, flags)
     .playbook.steps, [{ type: 'click', text: 'Secret' }]);
+  signIn.steps[2] = { type: 'change', selectors: [['aria/Secret']], value: '' };
+  assert.deepEqual(mapRecording(signIn, { ...flags, login: 'work-login' }).playbook.steps, [
+    { type: 'open', url: 'https://example.com/login' }, { type: 'login', name: 'work-login' }
+  ]);
 });
 
 test('CLI output and report files exclude recorded credentials', t => {

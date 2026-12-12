@@ -34,7 +34,7 @@
     return parts.join(' > ');
   }
 
-  function describe(element) {
+  function fieldAttributes(element) {
     const control = element.matches('input, textarea, select, [contenteditable]');
     const referenced = (element.getAttribute('aria-labelledby') ?? '').split(/\s+/)
       .map(id => element.getRootNode().getElementById(id)?.textContent).filter(Boolean).join(' ');
@@ -52,8 +52,7 @@
       placeholder,
       accessibleName: referenced || element.getAttribute('aria-label') || labels ||
         element.getAttribute('alt') || buttonText || placeholder || element.getAttribute('title') || text,
-      text,
-      css: shortSelector(element)
+      text
     };
   }
 
@@ -92,16 +91,47 @@
     const flushed = new WeakSet();
     const appeared = new WeakMap();
     let lastClick = performance.now();
+    // A field once seen as a password stays secret after a show-password toggle unmasks it.
+    const passwords = new WeakSet();
+    const secretFields = new WeakSet();
+    const signInField = element => isSignInPassword({ ...fieldAttributes(element), type: 'password' });
+    const remember = element => {
+      secretFields.add(element);
+      if (signInField(element)) passwords.add(element);
+    };
+    const knownPassword = element => passwords.has(element) && signInField(element);
+    const observed = { childList: true, subtree: true, attributes: true, attributeFilter: ['hidden', 'type'],
+      attributeOldValue: true };
+    // A document observer does not see inside shadow roots, so each open one is watched too.
+    const watchedRoots = new WeakSet();
+    const watchRoot = root => {
+      if (watchedRoots.has(root)) return;
+      watchedRoots.add(root);
+      observer.observe(root, observed);
+      scan(root);
+    };
+    const scan = root => {
+      for (const element of [root, ...root.querySelectorAll('*')]) {
+        if (element.matches?.('input[type=password]') && !secretFields.has(element)) remember(element);
+        if (element.shadowRoot) watchRoot(element.shadowRoot);
+      }
+    };
     const observer = new MutationObserver(records => {
       const now = performance.now();
       for (const record of records) {
         for (const node of record.addedNodes) {
-          if (node instanceof Element) appeared.set(node, now);
+          if (node instanceof Element) {
+            appeared.set(node, now);
+            scan(node);
+          }
         }
-        if (record.type === 'attributes' && !record.target.hidden) appeared.set(record.target, now);
+        if (record.attributeName === 'type') {
+          if (record.target.matches('input') &&
+              (record.oldValue?.toLowerCase() === 'password' || record.target.type === 'password')) remember(record.target);
+        } else if (record.type === 'attributes' && !record.target.hidden) appeared.set(record.target, now);
       }
     });
-    observer.observe(document, { childList: true, subtree: true, attributes: true, attributeFilter: ['hidden'] });
+    watchRoot(document);
     listeners.signal.addEventListener('abort', () => observer.disconnect(), { once: true });
     let username = '';
     let usernameInput;
@@ -115,16 +145,13 @@
       return [...ancestor.querySelectorAll(`input[type=password], ${usernameFields}`)]
         .every(input => input === usernameInput || input === passwordInput);
     };
-    // Keep the password classification if a show-password toggle changes the input type.
-    const signInPassword = element => element.matches('input[type=password]') && isSignInPassword(element);
-    const passwords = new WeakSet([...document.querySelectorAll('input[type=password]')].filter(signInPassword));
-    const knownPassword = element => passwords.has(element) &&
-      isSignInPassword({ type: 'password', autocomplete: element.autocomplete });
-    const secretFields = new WeakSet(document.querySelectorAll('input[type=password]'));
     const describeField = element => {
-      if (knownPassword(element) || signInPassword(element)) return { type: 'password' };
+      const root = element.getRootNode();
+      if (root instanceof ShadowRoot && root.mode === 'open') watchRoot(root);
+      if (element.matches('input[type=password]')) remember(element);
+      if (knownPassword(element)) return { type: 'password' };
       if (secretFields.has(element)) return { type: 'secret' };
-      const field = describe(element);
+      const field = { ...fieldAttributes(element), css: shortSelector(element) };
       if (field.control && isSecret(field)) {
         secretFields.add(element);
         return { type: 'secret' };
@@ -144,7 +171,7 @@
       if (isSecret(field)) {
         // Only the background worker receives sign-in values, for the dashboard prefill.
         // A port reaches only the background worker; sendMessage would also reach the side panel.
-        if (knownPassword(element) && element.value) {
+        if (field.type === 'password' && username && element.value) {
           chrome.runtime.connect({ name: 'credential' }).postMessage({ id, username, password: element.value,
             paired: pairedWith(element) });
         }
@@ -187,7 +214,6 @@
     add('input', (_, node) => {
       const field = fieldFor(node);
       if (field) flushed.delete(field);
-      if (field && signInPassword(field)) passwords.add(field);
       if (field && !field.matches('input[type=checkbox], input[type=radio], select')) {
         if (!dirty.has(field) && isSecret(describeField(field))) {
           chrome.runtime.sendMessage({ kind: 'recorder.secret', id }).catch(() => {});

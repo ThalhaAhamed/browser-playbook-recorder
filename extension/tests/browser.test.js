@@ -572,6 +572,95 @@ test('only the real password is paired when a recording also contains a one-time
     hasCredential: true, pairsPassword: true, hasPlaintext: false, changes: ['aria/Password', 'aria/Secret', 'aria/Secret'] });
 });
 
+
+test('unmasking passwords before typing keeps their values out of recording storage', { timeout: 45_000 }, async t => {
+  const run = await startLocalRecording(t, (_request, response) => response.end(`
+    <input id="entry" type="password">
+    <button id="show" onclick="document.getElementById('entry').type = 'text'">Show password</button>`));
+  if (!run) return;
+  const { fixture, panel } = run;
+  const values = ['fixture-first-value', 'fixture-second-value', 'fixture-third-value'];
+
+  await fixture.click('#show');
+  await fixture.type('#entry', values[0]);
+  await fixture.click('#show');
+
+  // The mutation batch sees the input as text. The old type identifies it as a password.
+  await fixture.evaluate(() => {
+    const field = document.createElement('input');
+    field.id = 'second-entry';
+    field.type = 'password';
+    document.body.append(field);
+    field.type = 'text';
+  });
+  await fixture.type('#second-entry', values[1]);
+  await fixture.click('#show');
+
+  await fixture.evaluate(() => {
+    const host = document.createElement('div');
+    host.id = 'widget';
+    host.attachShadow({ mode: 'open' }).append(document.createElement('input'));
+    document.body.append(host);
+  });
+  await fixture.evaluate(() => {
+    const field = document.querySelector('#widget').shadowRoot.querySelector('input');
+    field.type = 'password';
+    field.type = 'text';
+  });
+  await fixture.type('#widget >>> input', values[2]);
+  await fixture.click('#show');
+
+  await panel.waitForFunction(async () => {
+    const { recording } = await chrome.storage.session.get('recording');
+    return recording.steps.filter(step => step.type === 'change').length === 3;
+  }, storedStep);
+  const stored = await panel.evaluate(async values => {
+    const session = await chrome.storage.session.get(null);
+    const local = await chrome.storage.local.get(null);
+    const serialized = JSON.stringify({ session, local });
+    return { leaked: values.some(value => serialized.includes(value)),
+      changes: session.recording.steps.filter(step => step.type === 'change').map(step => [step.selectors, step.value]) };
+  }, values);
+  assert.deepEqual(await panel.evaluate(() => chrome.runtime.sendMessage({ kind: 'recorder.stop' })), { ok: true });
+  assert.deepEqual(stored, { leaked: false, changes: Array.from({ length: 3 }, () => [[['aria/Password']], '']) });
+});
+
+test('password inputs named cvv, otp or pin never pair with a cardholder name', { timeout: 45_000 }, async t => {
+  const run = await startLocalRecording(t, (_request, response) => response.end(`
+    <form>
+      <label>Cardholder name <input id="holder"></label>
+      <input id="entry" type="password" name="cvv">
+      <button type="button">Continue</button>
+    </form>`));
+  if (!run) return;
+  const { fixture, panel } = run;
+  const code = '987654';
+  for (const name of ['cvv', 'otp', 'pin']) {
+    if (name !== 'cvv') {
+      await fixture.$eval('form', (form, name) => {
+        form.reset();
+        form.querySelector('#entry').name = name;
+      }, name);
+      assert.deepEqual(await panel.evaluate(() => chrome.runtime.sendMessage({ kind: 'recorder.start' })), { ok: true });
+    }
+    await fixture.type('#holder', 'Fixture Name');
+    await fixture.type('#entry', code);
+    await fixture.click('button');
+    assert.deepEqual(await panel.evaluate(() => chrome.runtime.sendMessage({ kind: 'recorder.stop' })), { ok: true });
+    await panel.waitForFunction(() => document.querySelector('#recording-status').textContent.startsWith('Recording stopped'),
+      storedStep);
+    const result = await panel.evaluate(async code => {
+      const { credentialKey, hasSignIn } = await import(chrome.runtime.getURL('lib/logins.js'));
+      const values = await chrome.storage.session.get(null);
+      return { hasCredential: Boolean(values[credentialKey]), hasPlaintext: JSON.stringify(values).includes(code),
+        signIn: hasSignIn(values.recording), loginSuggested: Boolean(document.querySelector('#login option[value="__new__"]')),
+        changes: values.recording.steps.filter(step => step.type === 'change' && step.redacted === true) };
+    }, code);
+    assert.deepEqual(result, { hasCredential: false, hasPlaintext: false, signIn: false, loginSuggested: false,
+      changes: [{ type: 'change', selectors: [['aria/Secret']], value: '', redacted: true }] }, name);
+  }
+});
+
 async function stopLocalRecording(panel, login) {
   return panel.evaluate(async loginName => {
     const result = await chrome.runtime.sendMessage({ kind: 'recorder.stop' });

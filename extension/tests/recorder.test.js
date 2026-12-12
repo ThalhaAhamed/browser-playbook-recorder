@@ -28,7 +28,7 @@ test('creates blank secret changes without accessing the passed value', () => {
     { type: 'password', autocomplete: 'cc-csc' }];
   for (const [field, selector] of [[password, 'aria/Password'], ...otherSecrets.map(field => [field, 'aria/Secret'])]) {
     assert.deepEqual(makeStep({ type: 'change', field, value: 'fixture-secret' }), {
-      type: 'change', selectors: [[selector]], value: ''
+      type: 'change', selectors: [[selector]], value: '', ...(selector === 'aria/Secret' ? { redacted: true } : {})
     });
     assert.doesNotThrow(() => makeStep({ type: 'change', field, get value() { throw Error('value read'); } }));
     assert.equal(makeStep({ type: 'keyDown', key: 'x', ctrl: true, field }), undefined);
