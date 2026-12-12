@@ -12,6 +12,10 @@ export const referencedLogins = playbook =>
 
 const isPasswordChange = step => step?.type === 'change' && step.selectors?.[0]?.[0] === 'aria/Password';
 export const hasSignIn = recording => Boolean(recording?.steps?.some(isPasswordChange));
+// A saved password may be handed off only when exactly one change was typed into a field that was
+// type=password when captured, whatever it was classified as, and that change is the sign-in password.
+export const singleSignIn = recording => recording?.passwordFields?.length === 1 &&
+  (recording.steps ?? []).filter(isPasswordChange).length === 1;
 
 // The sign-in page is the last page opened before the password was typed.
 export function newLoginFor(recording, name) {
@@ -27,10 +31,11 @@ export function newLoginFor(recording, name) {
 export const logInsUrl = id => `https://app.meetstream.ai/agents?agent=${encodeURIComponent(id)}&tab=logins`;
 
 // Captured sign-in values stay in chrome.storage.session (memory only) under one key.
-export async function keepCredential(storage, { id, username, password, paired }, now = Date.now()) {
+export async function keepCredential(storage, { id, username, password, paired, field }, now = Date.now()) {
   if (typeof password !== 'string' || !password) return;
   await storage.set({ [credentialKey]: { username: typeof username === 'string' ? username : '', password,
-    paired: paired === true, recordingId: id, expiresAt: now + credentialLifetime } });
+    paired: paired === true, recordingId: id, field: typeof field === 'string' ? field : undefined,
+    expiresAt: now + credentialLifetime } });
 }
 
 export const clearCredential = storage => storage.remove(credentialKey);

@@ -1,5 +1,5 @@
 import { makeStep } from './lib/recorder.js';
-import { clearCredential, credentialKey, keepCredential, loginNamePattern, logInsUrl, takeCredential } from './lib/logins.js';
+import { clearCredential, credentialKey, keepCredential, loginNamePattern, logInsUrl, singleSignIn, takeCredential } from './lib/logins.js';
 import { validatePlaybook, webUrl } from './core/playbook.js';
 import { assertOutsideMeeting, cancelledOrFailed, isMeetingPage, navigationStop, normalizePacing, pacingSetting,
   replay } from './lib/runner.js';
@@ -299,7 +299,7 @@ async function reattach(recording, documentId) {
   }
 }
 
-function append(recording, step) {
+function append(recording, step, passwordField) {
   const previous = recording.steps.at(-1);
   if (step.type === 'scroll' && previous?.type === 'scroll' &&
       JSON.stringify(previous.selectors) === JSON.stringify(step.selectors)) {
@@ -310,6 +310,7 @@ function append(recording, step) {
   if (step.type === 'change' && step.selectors?.some(parts => ['aria/Password', 'aria/Secret'].includes(parts[0]))) {
     recording.afterSecret = true;
   }
+  if (step.type === 'change' && typeof passwordField === 'string') (recording.passwordFields ??= []).push(passwordField);
 }
 
 const expiryAlarm = 'credential-expiry';
@@ -382,7 +383,7 @@ async function stop(recording, notice) {
   const pending = await waitForRecorderPage(() => deactivate(recording), AbortSignal.timeout(recorderFlushTimeout))
     .catch(() => undefined);
   const flushed = Array.isArray(pending);
-  if (flushed) pending.forEach(step => append(recording, step));
+  if (flushed) pending.forEach(entry => entry?.step && append(recording, entry.step, entry.passwordField));
   if (notice) recording.notice = notice;
   else if (!flushed) recording.notice = 'Recording stopped. Some final changes could not be saved.';
   // An incomplete recording may be missing a later password change, so discard its pending credential.
@@ -434,10 +435,10 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
         return { ok: true, expiresAt: target.expiresAt };
       }
       if (target.handedOff) return {};
-      const passwordChanges = recording.steps.filter(step => step.type === 'change' && step.selectors?.[0]?.[0] === 'aria/Password');
-      if (passwordChanges.length !== 1) return {};
+      if (!singleSignIn(recording)) return {};
       const pending = (await storage.get(credentialKey))[credentialKey];
-      if (pending && pending.recordingId !== recording.id) return {};
+      // The credential must come from the one password-typed field the recording holds.
+      if (pending && (pending.recordingId !== recording.id || pending.field !== recording.passwordFields[0])) return {};
       const expiresAt = pending?.expiresAt;
       const credential = await takeCredential(storage);
       await forgetCredential();
@@ -464,7 +465,7 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
     if (message.kind === 'recorder.stop') return stop(recording);
     if (sender.tab.id !== recording.tabId || message.id !== recording.id) return;
     if (message.kind === 'recorder.secret') recording.afterSecret = true;
-    else append(recording, message.step);
+    else append(recording, message.step, message.passwordField);
     await store(recording);
   }).then(() => message.kind === 'login.open' ? openLogins(message) : undefined)
     .then(() => reply({ ok: true }), error => reply({ error: error.message }));

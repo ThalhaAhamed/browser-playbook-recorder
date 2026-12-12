@@ -147,14 +147,18 @@ async function postCredential(message, sender = fromTab) {
   await send({ kind: 'recorder.secret', id: message.id }, sender);
 }
 
+// The content script tags each change typed into a field that was type=password with that field's id.
+const signInField = 'sign-in-field';
+const passwordFieldFor = step => step.selectors?.[0]?.[0] === 'aria/Password' ? signInField : undefined;
+
 async function recordSignIn(user = username, paired = true) {
   assert.deepEqual(await send({ kind: 'recorder.start' }, fromPanel), { ok: true });
   const { id } = session.values.recording;
-  for (const step of signIn.steps.slice(1, 4)) await send({ kind: 'recorder.step', id, step }, fromTab);
+  for (const step of signIn.steps.slice(1, 4)) await send({ kind: 'recorder.step', id, step, passwordField: passwordFieldFor(step) }, fromTab);
   await postCredential({ id: 'other-recording', username: 'x', password: 'not-this' });
   await postCredential({ id, username: 'x', password: 'not-this' }, { ...fromTab, tab: { id: 8 } });
   assert.equal(session.values[credentialKey], undefined);
-  await postCredential({ id, username: user, password, paired });
+  await postCredential({ id, username: user, password, paired, field: signInField });
   assert.equal(session.values[credentialKey].password, password);
 }
 
@@ -223,7 +227,7 @@ test('revokes a failed recorder start and reports a timed-out final flush', asyn
   assert.deepEqual(sent[1], { kind: 'recorder.deactivate', id: sent[0].id });
 
   chrome.tabs.sendMessage = (tabId, message, options) => message.kind === 'recorder.deactivate'
-    ? delayedReply([signIn.steps[2]]) : sendToTab(tabId, message, options);
+    ? delayedReply([{ step: signIn.steps[2], passwordField: signInField }]) : sendToTab(tabId, message, options);
   await recordSignIn();
   assert.deepEqual(await send({ kind: 'recorder.stop' }, fromPanel), { ok: true });
   assert.equal(session.values.recording.active, false);
@@ -571,3 +575,49 @@ for (const [outcome, expected] of [
     if (outcome === 'unpaired-credential') assert.equal(field.value, '');
   });
 }
+
+async function prefillAfterStop() {
+  await send({ kind: 'recorder.stop' }, fromPanel);
+  await openPasswordSave();
+  return send({ kind: 'login.prefill', requestId }, fromDashboard);
+}
+
+test('two sign-ins, the second on a password field named code, release no credential', async () => {
+  await recordSignIn();
+  const { id } = session.values.recording;
+  await send({ kind: 'recorder.step', id, step: signIn.steps[1] }, fromTab);
+  await send({ kind: 'recorder.step', id, step: { type: 'change', selectors: [['aria/Secret']], value: '', redacted: true },
+    passwordField: 'second-sign-in-field' }, fromTab);
+  const reply = await prefillAfterStop();
+  assert.deepEqual(reply, {});
+  assert(!JSON.stringify(reply).includes(password));
+  await send({ kind: 'login.prefilled', requestId }, fromDashboard);
+  assert.equal(stored(), undefined);
+  await discard();
+});
+
+test('one sign-in plus a separate one-time code text field still hands off the credential', async () => {
+  await recordSignIn();
+  const { id } = session.values.recording;
+  await send({ kind: 'recorder.step', id, step: { type: 'change', selectors: [['aria/Secret']], value: '', redacted: true } }, fromTab);
+  assert.deepEqual(await prefillAfterStop(), { name: 'app-example-com', username, password, paired: true });
+  await discard();
+});
+
+test('a lone password field named code is not a sign-in password and gets no handoff', async () => {
+  assert.deepEqual(await send({ kind: 'recorder.start' }, fromPanel), { ok: true });
+  const { id } = session.values.recording;
+  await send({ kind: 'recorder.step', id, step: signIn.steps[1] }, fromTab);
+  await send({ kind: 'recorder.step', id, step: { type: 'change', selectors: [['aria/Secret']], value: '', redacted: true },
+    passwordField: signInField }, fromTab);
+  await send({ kind: 'recorder.step', id, step: signIn.steps[3] }, fromTab);
+  assert.deepEqual(await prefillAfterStop(), {});
+  await discard();
+});
+
+test('a credential from a different password field than the recorded one is not released', async () => {
+  await recordSignIn();
+  await postCredential({ id: session.values.recording.id, username, password, paired: true, field: 'another-field' });
+  assert.deepEqual(await prefillAfterStop(), {});
+  await discard();
+});
