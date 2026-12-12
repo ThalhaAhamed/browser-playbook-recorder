@@ -599,12 +599,13 @@ test('unmasking passwords before typing keeps their values out of recording stor
   await fixture.evaluate(() => {
     const host = document.createElement('div');
     host.id = 'widget';
-    host.attachShadow({ mode: 'open' }).append(document.createElement('input'));
+    host.attachShadow({ mode: 'open' });
     document.body.append(host);
   });
   await fixture.evaluate(() => {
-    const field = document.querySelector('#widget').shadowRoot.querySelector('input');
+    const field = document.createElement('input');
     field.type = 'password';
+    document.querySelector('#widget').shadowRoot.append(field);
     field.type = 'text';
   });
   await fixture.type('#widget >>> input', values[2]);
@@ -630,22 +631,33 @@ test('password inputs named cvv, otp or pin never pair with a cardholder name', 
     <form>
       <label>Cardholder name <input id="holder"></label>
       <input id="entry" type="password" name="cvv">
-      <button type="button">Continue</button>
+      <button id="toggle-entry" type="button" onclick="const field = document.getElementById('entry');
+        field.type = field.type === 'password' ? 'text' : 'password';
+        field.removeAttribute('name');
+        field.removeAttribute('autocomplete');">Toggle visibility</button>
+      <button id="continue" type="button">Continue</button>
     </form>`));
   if (!run) return;
   const { fixture, panel } = run;
   const code = '987654';
-  for (const name of ['cvv', 'otp', 'pin']) {
-    if (name !== 'cvv') {
-      await fixture.$eval('form', (form, name) => {
+  for (const scenario of [
+    { name: 'cvv' }, { name: 'otp' }, { name: 'pin' }, { name: 'otp', toggle: true },
+    { name: 'entry', autocomplete: 'current-password', type: 'text', toggle: true }
+  ]) {
+    if (scenario.name !== 'cvv') {
+      await fixture.$eval('form', (form, { name, type = 'password', autocomplete = '' }) => {
         form.reset();
-        form.querySelector('#entry').name = name;
-      }, name);
+        const field = form.querySelector('#entry');
+        field.name = name;
+        field.type = type;
+        field.autocomplete = autocomplete;
+      }, scenario);
       assert.deepEqual(await panel.evaluate(() => chrome.runtime.sendMessage({ kind: 'recorder.start' })), { ok: true });
     }
     await fixture.type('#holder', 'Fixture Name');
+    if (scenario.toggle) await fixture.click('#toggle-entry');
     await fixture.type('#entry', code);
-    await fixture.click('button');
+    await fixture.click('#continue');
     assert.deepEqual(await panel.evaluate(() => chrome.runtime.sendMessage({ kind: 'recorder.stop' })), { ok: true });
     await panel.waitForFunction(() => document.querySelector('#recording-status').textContent.startsWith('Recording stopped'),
       storedStep);
@@ -657,7 +669,7 @@ test('password inputs named cvv, otp or pin never pair with a cardholder name', 
         changes: values.recording.steps.filter(step => step.type === 'change' && step.redacted === true) };
     }, code);
     assert.deepEqual(result, { hasCredential: false, hasPlaintext: false, signIn: false, loginSuggested: false,
-      changes: [{ type: 'change', selectors: [['aria/Secret']], value: '', redacted: true }] }, name);
+      changes: [{ type: 'change', selectors: [['aria/Secret']], value: '', redacted: true }] }, JSON.stringify(scenario));
   }
 });
 

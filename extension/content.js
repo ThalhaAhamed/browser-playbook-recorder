@@ -94,12 +94,19 @@
     // A field once seen as a password stays secret after a show-password toggle unmasks it.
     const passwords = new WeakSet();
     const secretFields = new WeakSet();
+    const seenFields = new WeakSet();
     const signInField = element => isSignInPassword({ ...fieldAttributes(element), type: 'password' });
     const remember = element => {
+      if (secretFields.has(element)) return;
       secretFields.add(element);
-      if (signInField(element)) passwords.add(element);
+      if (!seenFields.has(element) && signInField(element)) passwords.add(element);
     };
-    const knownPassword = element => passwords.has(element) && signInField(element);
+    const knownPassword = element => {
+      if (!passwords.has(element)) return false;
+      if (signInField(element)) return true;
+      passwords.delete(element);
+      return false;
+    };
     const observed = { childList: true, subtree: true, attributes: true, attributeFilter: ['hidden', 'type'],
       attributeOldValue: true };
     // A document observer does not see inside shadow roots, so each open one is watched too.
@@ -112,11 +119,27 @@
     };
     const scan = root => {
       for (const element of [root, ...root.querySelectorAll('*')]) {
-        if (element.matches?.('input[type=password]') && !secretFields.has(element)) remember(element);
+        if (element.matches?.('input')) {
+          if (element.type === 'password') remember(element);
+          else if (!secretFields.has(element) && isSecret(fieldAttributes(element))) secretFields.add(element);
+          seenFields.add(element);
+        }
         if (element.shadowRoot) watchRoot(element.shadowRoot);
       }
     };
     const observer = new MutationObserver(records => {
+      // Process type history before scanning added nodes, whose current type may already be text.
+      for (const record of records) {
+        if (record.attributeName !== 'type' || !record.target.matches('input')) continue;
+        const element = record.target;
+        const wasMasked = record.oldValue?.toLowerCase() === 'password';
+        if (!wasMasked) seenFields.add(element);
+        if (wasMasked || element.type === 'password') {
+          remember(element);
+          knownPassword(element);
+        }
+        seenFields.add(element);
+      }
       const now = performance.now();
       for (const record of records) {
         for (const node of record.addedNodes) {
@@ -125,10 +148,7 @@
             scan(node);
           }
         }
-        if (record.attributeName === 'type') {
-          if (record.target.matches('input') &&
-              (record.oldValue?.toLowerCase() === 'password' || record.target.type === 'password')) remember(record.target);
-        } else if (record.type === 'attributes' && !record.target.hidden) appeared.set(record.target, now);
+        if (record.attributeName === 'hidden' && !record.target.hidden) appeared.set(record.target, now);
       }
     });
     watchRoot(document);
@@ -149,6 +169,7 @@
       const root = element.getRootNode();
       if (root instanceof ShadowRoot && root.mode === 'open') watchRoot(root);
       if (element.matches('input[type=password]')) remember(element);
+      seenFields.add(element);
       if (knownPassword(element)) return { type: 'password' };
       if (secretFields.has(element)) return { type: 'secret' };
       const field = { ...fieldAttributes(element), css: shortSelector(element) };
