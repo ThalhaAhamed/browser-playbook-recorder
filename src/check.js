@@ -2,10 +2,55 @@ import puppeteer from 'puppeteer';
 import { validatePlaybook } from './core/playbook.js';
 
 const timeout = 5_000;
+const openTimeout = 30_000;
 const loginPrefix = name => 'PLAYBOOK_LOGIN_' + name.toUpperCase().replace(/[^A-Z0-9_]/g, '_');
 
 function textSelector(text) {
   return '::-p-text(' + JSON.stringify(text) + ')';
+}
+
+async function clickTarget(page, selector) {
+  const deadline = Date.now() + timeout;
+  while (Date.now() < deadline) {
+    const target = await page.waitForSelector(selector, { visible: true, timeout: Math.max(1, deadline - Date.now()) });
+    try {
+      let ready = false;
+      try {
+        if (!await target.evaluate(element => element.matches(':disabled'))) {
+          await target.scrollIntoViewIfNeeded();
+          const point = await target.clickablePoint();
+          await page.mouse.move(point.x, point.y);
+          const remaining = deadline - Date.now();
+          if (remaining > 0) {
+            ready = await target.evaluate(async (element, { x, y }, remaining) => {
+              let timer;
+              const ready = await Promise.race([
+                new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true)))),
+                new Promise(resolve => { timer = setTimeout(resolve, remaining, false); })
+              ]);
+              clearTimeout(timer);
+              if (!ready || !element.isConnected || element.matches(':disabled')) return false;
+              const hit = element.getRootNode().elementFromPoint(x, y);
+              return element.contains(hit) || (hit?.contains(element) && getComputedStyle(element).pointerEvents === 'none');
+            }, point, remaining);
+          }
+        }
+      } catch {
+        // The target may detach while scrolling, positioning or moving the pointer.
+      }
+      if (ready && Date.now() < deadline) {
+        // Once dispatch starts, an error cannot prove the page did not receive the action.
+        await page.mouse.down();
+        await page.mouse.up();
+        return;
+      }
+    } finally {
+      await target.dispose().catch(() => {});
+    }
+    const remaining = deadline - Date.now();
+    if (remaining > 0) await new Promise(resolve => setTimeout(resolve, Math.min(50, remaining)));
+  }
+  throw new Error('Click target unavailable before timeout.');
 }
 
 async function typeByLabel(page, target, text) {
@@ -103,13 +148,13 @@ export async function checkPlaybook(playbook, {
       try {
         switch (step.type) {
           case 'open': {
-            const response = await page.goto(step.url, { waitUntil: 'domcontentloaded' });
+            const response = await page.goto(step.url, { waitUntil: 'domcontentloaded', timeout: openTimeout });
             if (!response?.ok()) throw new Error();
             reason = 'page opened';
             break;
           }
           case 'click':
-            await page.locator(step.selector ?? textSelector(step.text)).click();
+            await clickTarget(page, step.selector ?? textSelector(step.text));
             reason = 'clicked';
             break;
           case 'type':

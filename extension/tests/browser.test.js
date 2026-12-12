@@ -20,7 +20,8 @@ async function launchExtension(t) {
     pipe: true,
     timeout: 15_000,
     enableExtensions: true,
-    args: branded ? [] : [`--load-extension=${extension}`]
+    args: ['--host-resolver-rules=MAP api.meetstream.ai ~NOTFOUND',
+      ...(branded ? [] : [`--load-extension=${extension}`])]
   });
   t.after(() => browser.close());
   // Branded Chrome 137+ uses Puppeteer's unpacked-install API in place of the flag.
@@ -71,6 +72,8 @@ test('Chrome loads the unpacked extension and records a single tab across naviga
   });
   await panel.goto(`chrome-extension://${extensionId}/panel.html`);
   await panel.waitForSelector('#record');
+  assert.equal(await panel.$eval('#save-fields', fields => fields.hidden), true);
+  await waitPanelText(panel, '#save-empty', 'Record a walkthrough above, then name it and save it here.');
   const fixture = await browser.newPage();
   await fixture.goto(url);
   await fixture.bringToFront();
@@ -106,6 +109,9 @@ test('Chrome loads the unpacked extension and records a single tab across naviga
     step.selectors?.flat().includes('aria/Next page action')), poll);
   await panel.$eval('#stop', button => button.click());
   await panel.waitForFunction(() => document.querySelector('#recording-status').textContent.startsWith('Recording stopped'), poll);
+  assert.equal(await panel.$eval('#save-empty', hint => hint.hidden), true);
+  assert.equal(await panel.$eval('#save-fields', fields => fields.hidden), false);
+  await waitPanelText(panel, '#save-hint', 'Add a playbook name.');
   assert.equal(await panel.$eval('#conversion-error', message => message.textContent),
     'Choose a login below, or New login…, for the recorded sign-in.');
   await panel.evaluate(() => chrome.storage.local.set({ apiKey: 'local-test-key' }));
@@ -134,11 +140,19 @@ test('Chrome loads the unpacked extension and records a single tab across naviga
   await panel.type('#name', 'fixture-playbook');
   assert.equal(await panel.$eval('#agent-name', input => input.placeholder), 'fixture-playbook');
   await panel.type('#agent-name', 'New Fixture Agent');
+  assert.equal(await panel.$eval('#save-hint', hint => hint.hidden), true);
+  await panel.$eval('#save', button => button.click());
+  await panel.waitForSelector('#confirm[open]', { timeout: 5_000 });
+  await panel.keyboard.press('Escape');
+  await panel.waitForFunction(() => !document.querySelector('#confirm').open &&
+    document.activeElement.id === 'save', poll);
+  assert.equal(writes.length, 0);
   await panel.$eval('#save', button => button.click());
   await panel.waitForSelector('#confirm[open]', { timeout: 5_000 });
   await panel.click('#confirm-action');
-  await panel.waitForFunction(() => Boolean(document.querySelector('#save-status').textContent), poll);
+  await panel.waitForFunction(() => document.querySelector('#save-status').dataset.state === 'success', poll);
   assert.match(await panel.$eval('#save-status', status => status.textContent), /Playbook saved and verified/);
+  assert.equal(await panel.$eval('#save-status', status => status.dataset.state), 'success');
   await panel.waitForSelector('#login-reminders:not([hidden])', { timeout: 5_000 });
   assert.equal(await panel.$eval('#login-reminders li', item => item.textContent),
     'Save the password for local-test-login once. MIA reuses it on every agent with this login name. Open Logins tab (if not saved yet)');
@@ -541,4 +555,1047 @@ test('replays typing in a late placeholder-only field and a standalone focus cli
     { type: 'type', target: 'Search for dashboards and folders', text: 'building status' },
     { type: 'click', selector: '#filter' }
   ]);
+});
+
+async function setupRunner(t, playbook, respond, {
+  allowSetup = false, otherPlaybooks = [], otherAgents = [], useDefaultPacing = false
+} = {}) {
+  const extension = await launchExtension(t);
+  if (!extension) return;
+  const { browser, extensionId } = extension;
+  const server = createServer(async (request, response) => {
+    response.setHeader('Content-Type', 'text/html; charset=utf-8');
+    response.end(await respond(request.url));
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => {
+    server.close();
+    server.closeAllConnections();
+  });
+  const base = 'http://127.0.0.1:' + server.address().port;
+  const saved = {
+    name: 'local-runner', description: 'Offline runner test',
+    steps: playbook.map(step => step.type === 'open' ? { ...step, url: new URL(step.url, base).href } : step)
+  };
+  const panel = await browser.newPage();
+  await panel.evaluateOnNewDocument((playbooks, canSetUp, additionalAgents) => {
+    let revision = 0;
+    let agent = {
+      AgentConfigID: 'fixture-agent', AgentName: 'Fixture', UpdatedAt: 'fixture-0',
+      Model: { provider: 'fixture', system_prompt: 'Keep this prompt.' }, Agent: { playbooks }
+    };
+    globalThis.fetch = async (url, options) => {
+      if (url === 'https://api.meetstream.ai/api/v1/mia') {
+        if (options?.method === 'GET') return Response.json({ agent_configs: [agent, ...additionalAgents] });
+        if (options?.method === 'PUT' && canSetUp) {
+          const body = JSON.parse(options.body);
+          if (body.agent_config_id === agent.AgentConfigID && body.model && body.agent) {
+            agent = { ...agent, Model: body.model, Agent: body.agent, UpdatedAt: 'fixture-' + ++revision };
+            return new Response(null, { status: 200 });
+          }
+        }
+      }
+      throw new Error('Unexpected request in the local runner test.');
+    };
+  }, [saved, ...otherPlaybooks], allowSetup, otherAgents);
+  await panel.goto(`chrome-extension://${extensionId}/panel.html`);
+  await panel.evaluate(defaultPacing => chrome.storage.local.set({
+    apiKey: 'fixture-key',
+    ...(defaultPacing ? {} : { presenterPacing: { enabled: false, seconds: 1.5 } })
+  }), useDefaultPacing);
+  await panel.waitForSelector('#run-agent option[value="fixture-agent"]');
+  await panel.select('#run-agent', 'fixture-agent');
+  await panel.select('#run-playbook', '0');
+  const tab = await browser.newPage();
+  await tab.goto(base);
+  await tab.bringToFront();
+  const press = id => panel.evaluate(id => document.getElementById(id).click(), id);
+  const status = async (text, timeout = storedStep.timeout) => {
+    try {
+      await panel.waitForFunction(text => document.querySelector('#run-status').textContent.includes(text),
+        { ...storedStep, timeout }, text);
+    } catch {
+      const actual = await panel.$eval('#run-status', node => node.textContent);
+      assert.ok(actual.includes(text), `Expected "${text}", got "${actual}".`);
+    }
+  };
+  const message = kind => panel.evaluate((kind, playbook) => chrome.runtime.sendMessage({ kind, playbook }), kind, saved);
+  return { browser, panel, tab, base, press, status, message };
+}
+
+const meetingUrl = 'https://meet.google.com/abc-defg-hij';
+const meetingWarning = 'Switch to the tab you want to share, not the meeting tab.';
+
+async function waitPanelText(panel, selector, expected) {
+  try {
+    await panel.waitForFunction((selector, value) => document.querySelector(selector).textContent === value,
+      storedStep, selector, expected);
+  } catch {
+    assert.equal(await panel.$eval(selector, node => node.textContent), expected, selector);
+  }
+}
+
+test('the dark-only theme meets contrast targets and fits a 320px viewport', { timeout: 45_000 }, async t => {
+  const loaded = await launchExtension(t);
+  if (!loaded) return;
+  const { browser, extensionId } = loaded;
+  const pages = [
+    { file: 'panel.html', field: '#run-agent', colors: {
+      primary: '#record', body: '#recording-status', muted: 'label', link: '#options',
+      error: '#conversion-error', warning: '#private-warning', success: '#run-status'
+    } },
+    { file: 'options.html', field: '#key', colors: {
+      primary: '#settings [type=submit]', body: '#stored', muted: 'label', success: '#status'
+    } }
+  ];
+  for (const { file, field, colors } of pages) {
+    const page = await browser.newPage();
+    await page.setViewport({ width: 320, height: 800 });
+    await page.goto(`chrome-extension://${extensionId}/${file}`);
+    const scheme = 'dark';
+    await page.emulateMediaFeatures([
+      { name: 'prefers-color-scheme', value: scheme }, { name: 'prefers-reduced-motion', value: 'reduce' }
+    ]);
+    const result = await page.evaluate(async ({ colors, field }) => {
+      const faces = await document.fonts.load('400 13.5px Geist');
+      await document.fonts.ready;
+      const pixel = document.createElement('canvas');
+      pixel.width = pixel.height = 1;
+      const context = pixel.getContext('2d', { willReadFrequently: true });
+      function rgba(color) {
+        context.clearRect(0, 0, 1, 1);
+        context.fillStyle = color;
+        context.fillRect(0, 0, 1, 1);
+        return Array.from(context.getImageData(0, 0, 1, 1).data);
+      }
+      function blend([red, green, blue, alpha], base) {
+        return [red, green, blue].map((channel, index) => (channel * alpha + base[index] * (255 - alpha)) / 255);
+      }
+      function background(element) {
+        if (!element) return [255, 255, 255];
+        const color = rgba(getComputedStyle(element).backgroundColor);
+        return color[3] === 255 ? color.slice(0, 3) : blend(color, background(element.parentElement));
+      }
+      function contrast(first, second) {
+        const luminance = rgb => rgb.map(channel => channel / 255).map(value =>
+          value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4
+        ).reduce((sum, value, index) => sum + value * [0.2126, 0.7152, 0.0722][index], 0);
+        const [low, high] = [luminance(first), luminance(second)].sort((a, b) => a - b);
+        return (high + 0.05) / (low + 0.05);
+      }
+      for (const selector of ['#conversion-error', '#private-warning', colors.success]) {
+        const element = document.querySelector(selector);
+        if (!element) continue;
+        element.hidden = false;
+        if (!element.textContent) element.textContent = 'Fixture status';
+      }
+      document.querySelector(colors.success).dataset.state = 'success';
+      const saveFields = document.querySelector('#save-fields');
+      if (saveFields) saveFields.hidden = false;
+      const ratios = Object.fromEntries(Object.entries(colors).map(([role, selector]) => {
+        const element = document.querySelector(selector);
+        const base = background(element);
+        return [role, contrast(blend(rgba(getComputedStyle(element).color), base), base)];
+      }));
+      const input = document.querySelector(field);
+      const border = blend(rgba(getComputedStyle(input).borderTopColor), background(input));
+      const typography = Object.fromEntries([
+        ['body', document.body], ['label', document.querySelector(colors.muted)],
+        ['button', document.querySelector(colors.primary)], ['input', document.querySelector('input.input')]
+      ].map(([role, element]) => {
+        const { fontFamily, fontSize } = getComputedStyle(element);
+        return [role, { family: fontFamily.split(',')[0].trim().replaceAll('"', ''), size: fontSize }];
+      }));
+      const links = [...document.querySelectorAll('#redraft, #refresh')].map(link => {
+        const { left, height } = link.getBoundingClientRect();
+        const { borderLeftWidth, paddingLeft } = getComputedStyle(link);
+        return { id: link.id, height, textLeft: left + parseFloat(borderLeftWidth) + parseFloat(paddingLeft) };
+      });
+      return {
+        ratios, fieldRatio: contrast(border, background(input.closest('.card'))),
+        typography, links, fieldLeft: (document.querySelector('#name') ??
+          document.querySelector('input.input')).getBoundingClientRect().left,
+        width: document.documentElement.clientWidth, scrollWidth: document.documentElement.scrollWidth,
+        bodyWidth: document.body.scrollWidth, fontLoaded: faces.some(face => face.status === 'loaded'),
+        reducedMotion: getComputedStyle(document.querySelector(colors.primary)).transitionDuration === '0s'
+      };
+    }, { colors, field });
+    for (const [role, ratio] of Object.entries(result.ratios)) {
+      assert.ok(ratio >= 4.5, `${file} ${scheme} ${role} contrast was ${ratio.toFixed(2)}:1`);
+    }
+    assert.ok(result.fieldRatio >= 3, `${file} ${scheme} field border contrast was ${result.fieldRatio.toFixed(2)}:1`);
+    assert.equal(result.width, 320);
+    assert.ok(Math.max(result.scrollWidth, result.bodyWidth) <= result.width, `${file} ${scheme} overflowed`);
+    assert.equal(result.fontLoaded, true, `${file} ${scheme} did not load the bundled Geist face`);
+    for (const [role, actual] of Object.entries(result.typography)) {
+      assert.deepEqual(actual, { family: 'Geist', size: role === 'label' ? '12.5px' : '13.5px' },
+        `${file} ${scheme} ${role} typography`);
+    }
+    for (const { id, height, textLeft } of result.links) {
+      assert.equal(textLeft, result.fieldLeft, `${file} ${scheme} #${id} should align with the fields`);
+      assert.ok(height >= 40, `${file} ${scheme} #${id} must be at least 40px high`);
+    }
+    assert.equal(result.reducedMotion, true);
+    t.diagnostic(`${file} ${scheme} minimum text contrast ${Math.min(...Object.values(result.ratios)).toFixed(2)}:1, field border ${result.fieldRatio.toFixed(2)}:1, no horizontal overflow`);
+    await page.emulateMediaFeatures([{ name: 'prefers-color-scheme', value: 'light' }]);
+    const lightPreference = await page.evaluate(() => {
+      const dialog = document.querySelector('dialog');
+      dialog?.showModal();
+      return {
+        prefersLight: matchMedia('(prefers-color-scheme: light)').matches,
+        background: getComputedStyle(document.body).backgroundColor,
+        text: getComputedStyle(document.body).color,
+        card: getComputedStyle(document.querySelector('main .card')).backgroundColor,
+        dialog: dialog ? getComputedStyle(dialog).backgroundColor : null
+      };
+    });
+    assert.deepEqual(lightPreference, {
+      prefersLight: true,
+      background: 'rgb(19, 17, 16)',
+      text: 'rgb(244, 242, 240)',
+      card: 'rgb(25, 22, 21)',
+      dialog: file === 'panel.html' ? 'rgb(25, 22, 21)' : null
+    }, `${file} should stay dark with a light system preference`);
+    await page.close();
+  }
+});
+
+test('shows the Run prerequisites and distinguishes missing key, empty agents, and empty playbooks',
+  { timeout: 45_000 }, async t => {
+    const extension = await launchExtension(t);
+    if (!extension) return;
+    const { browser, extensionId } = extension;
+    const panel = await browser.newPage();
+    await panel.evaluateOnNewDocument(() => {
+      window.agentFixtures = [];
+      globalThis.fetch = async () => Response.json({ agent_configs: window.agentFixtures });
+    });
+    await panel.goto(`chrome-extension://${extensionId}/panel.html`);
+    await waitPanelText(panel, '#agents-status', 'Add your MeetStream API key in Options.');
+    await waitPanelText(panel, '#run-hint', 'Choose an agent.');
+    assert.equal(await panel.$eval('#agents-status button', button => button.textContent), 'Options');
+    await panel.evaluate(() => chrome.storage.local.set({ apiKey: 'fixture-key' }));
+    await waitPanelText(panel, '#agents-status', 'No agents found. Check your API key in Options.');
+    assert.equal(await panel.$eval('#agents-status button', button => button.textContent), 'Options');
+    await panel.evaluate(async () => {
+      window.agentFixtures = [{ AgentConfigID: 'fixture', AgentName: 'Fixture', Agent: { playbooks: [] } }];
+      await chrome.storage.local.set({ apiKey: 'updated-fixture-key' });
+    });
+    await panel.waitForSelector('#run-agent option[value="fixture"]');
+    await panel.select('#run-agent', 'fixture');
+    await panel.waitForSelector('#playbooks-empty', { visible: true });
+    await waitPanelText(panel, '#playbooks-empty', 'This agent has no saved playbooks yet.');
+    await waitPanelText(panel, '#run-hint', 'Choose a saved playbook.');
+    assert.equal(await panel.$eval('#run-start', button => button.disabled), true);
+  });
+
+test('shows walkthrough progress while running, paused for sign-in, and finished', { timeout: 45_000 }, async t => {
+  const run = await setupRunner(t, [
+    { type: 'wait_for', selector: '#ready' },
+    { type: 'login', name: 'fixture' },
+    { type: 'click', selector: '#ready' }
+  ], () => '<form><input type="password"></form>');
+  if (!run) return;
+  const { panel, tab } = run;
+  const progress = () => panel.$eval('#run-progress', bar => ({
+    hidden: bar.hidden, name: bar.getAttribute('aria-label'), fraction: bar.position
+  }));
+  assert.equal((await progress()).hidden, true);
+  assert.equal(await panel.$eval('#run-hint', hint => hint.hidden), true);
+  await run.press('run-start');
+  await run.status('Step 1 of 3');
+  assert.deepEqual(await progress(), { hidden: false, name: 'Walkthrough progress', fraction: 1 / 3 });
+  assert.equal(await panel.$eval('#run-status', status => status.dataset.state), 'waiting');
+  await tab.evaluate(() => {
+    const ready = document.createElement('button');
+    ready.id = 'ready';
+    ready.textContent = 'Ready';
+    document.body.append(ready);
+  });
+  await run.status('Sign in on the page');
+  assert.equal((await progress()).fraction, 2 / 3);
+  assert.equal(await panel.$eval('#run-status', status => status.dataset.state), 'waiting');
+  await tab.$eval('input[type=password]', field => field.remove());
+  await run.press('run-continue');
+  await run.status('Finished');
+  assert.equal((await progress()).fraction, 1);
+  assert.equal(await panel.$eval('#run-status', status => status.dataset.state), 'success');
+});
+
+test('can restore an agent backup without a recording', { timeout: 45_000 }, async t => {
+  const run = await setupRunner(t, [{ type: 'say', text: 'Fixture' }], () => '<p>Fixture</p>', { allowSetup: true });
+  if (!run) return;
+  const { panel } = run;
+  await panel.evaluate(() => chrome.storage.local.set({
+    'agent-backup:fixture-agent:2026-12-12T00:00:00.000Z:fixture': {
+      AgentConfigID: 'fixture-agent', Agent: { playbooks: [] },
+      Model: { provider: 'fixture', system_prompt: 'Backed-up prompt.' }
+    }
+  }));
+  assert.equal(await panel.$eval('#save-fields', fields => fields.hidden), true);
+  assert.equal(await panel.$eval('#agent', select => select.getClientRects().length > 0), true);
+  await panel.select('#agent', 'fixture-agent');
+  assert.deepEqual(await panel.$eval('#restore', button => ({
+    visible: button.getClientRects().length > 0, enabled: !button.disabled
+  })), { visible: true, enabled: true });
+  await run.press('restore');
+  await panel.waitForSelector('#confirm[open]', storedStep);
+  await waitPanelText(panel, '#confirm-title', 'Restore last backup?');
+  await panel.bringToFront();
+  await panel.click('#confirm-action');
+  await waitPanelText(panel, '#save-status', 'Agent restored from the last backup.');
+  assert.equal(await panel.$eval('#save-status', status => status.getClientRects().length > 0), true);
+});
+
+async function interceptMeetingFixture(tab, body = '<h1>Meeting fixture</h1>') {
+  await tab.setRequestInterception(true);
+  tab.on('request', request => {
+    if (new URL(request.url()).hostname === 'meet.google.com') {
+      return request.respond({ status: 200, contentType: 'text/html', body });
+    }
+    return request.continue();
+  });
+}
+
+async function openMeetingFixture(tab) {
+  await interceptMeetingFixture(tab);
+  await tab.goto(meetingUrl);
+}
+
+test('refuses to start a playbook in a Google Meet tab', { timeout: 45_000 }, async t => {
+  const run = await setupRunner(t, [{ type: 'open', url: '/elsewhere' }], () => '<p>Local fixture</p>');
+  if (!run) return;
+  await openMeetingFixture(run.tab);
+  assert.deepEqual(await run.message('runner.start'), { error: meetingWarning });
+  assert.equal(run.tab.url(), meetingUrl);
+  assert.equal(await run.tab.$eval('h1', node => node.textContent), 'Meeting fixture');
+});
+
+test('refuses to continue a paused playbook in a Google Meet tab', { timeout: 45_000 }, async t => {
+  const run = await setupRunner(t, [
+    { type: 'login', name: 'fixture-login' },
+    { type: 'open', url: '/elsewhere' }
+  ], () => '<input type="password">');
+  if (!run) return;
+  await run.press('run-start');
+  await run.status('Sign in on the page, then choose Continue');
+  await interceptMeetingFixture(run.tab);
+  await Promise.all([run.tab.waitForNavigation(), run.tab.evaluate(url => {
+    const link = document.createElement('a');
+    link.href = url;
+    link.click();
+  }, meetingUrl)]);
+  assert.deepEqual(await run.message('runner.continue'), { error: meetingWarning });
+  assert.equal(run.tab.url(), meetingUrl);
+  assert.equal(await run.tab.$eval('h1', node => node.textContent), 'Meeting fixture');
+});
+
+async function setupMeetListener(t, { prepare, checkSetup = false, waitForTarget = false } = {}) {
+  const steps = [{ type: 'click', selector: '#ready' }];
+  if (waitForTarget) steps.unshift({ type: 'wait_for', selector: '#unblock' });
+  const run = await setupRunner(t, steps, () => `
+    <title>Demo fixture</title>
+    <button id="ready" onclick="this.dataset.clicks = Number(this.dataset.clicks || 0) + 1">Ready</button>
+    <button id="other" onclick="this.dataset.clicks = Number(this.dataset.clicks || 0) + 1">Other</button>`,
+  { allowSetup: true, otherPlaybooks: [{ name: 'other', description: 'Other fixture walkthrough',
+    steps: [{ type: 'click', selector: '#other' }] }] });
+  if (!run) return;
+  const meet = await run.browser.newPage();
+  await openMeetingFixture(meet);
+  await prepare?.(meet);
+  await run.tab.bringToFront();
+  if (checkSetup) {
+    await run.press('meet-listen');
+    await waitPanelText(run.panel, '#meet-notice', 'Set up this agent for my browser first.');
+  }
+  await run.press('setup-run-agent');
+  await run.panel.waitForSelector('#confirm[open]');
+  assert.match(await run.panel.$eval('#confirm-agent', node => node.textContent), /Fixture/);
+  assert.match(await run.panel.$eval('#confirm-count', node => node.textContent), /system prompt.*chat input/);
+  await run.panel.bringToFront();
+  await run.panel.click('#confirm-action');
+  await waitPanelText(run.panel, '#setup-run-status', 'Agent set up for my browser.');
+  if (checkSetup) assert.equal(await run.panel.$eval('#meet-notice', node => node.textContent), '');
+  const fixtureAgent = await run.panel.evaluate(async () => {
+    const response = await fetch('https://api.meetstream.ai/api/v1/mia', { method: 'GET' });
+    return (await response.json()).agent_configs[0];
+  });
+  await setMeetingFixtureAgent(run, fixtureAgent);
+  await run.tab.bringToFront();
+  await run.press('meet-listen');
+  await waitPanelText(run.panel, '#meet-status', 'Listening. Share this tab in the meeting, then ask Mia.');
+  assert.equal(await run.panel.$eval('#meet-demo-title', node => node.textContent), 'Demo tab: Demo fixture');
+  assert.equal(await run.panel.$eval('#meet-status', node => getComputedStyle(node, '::before').content), '""');
+  await meet.bringToFront();
+  return { ...run, meet, fixtureAgent };
+}
+
+async function setMeetingFixtureAgent(run, agent) {
+  const url = new URL('background.js', run.panel.url()).href;
+  const target = await run.browser.waitForTarget(target => target.type() === 'service_worker' && target.url() === url);
+  const mockFetch = agent => {
+    globalThis.fetch = async (url, options) => {
+      if (url !== 'https://api.meetstream.ai/api/v1/mia' || options.method !== 'GET' ||
+          options.headers.Authorization !== 'Token fixture-key') throw new Error('Unexpected worker request');
+      return agent ? Response.json({ agent_configs: [agent] }) : new Response(null, { status: 503 });
+    };
+  };
+  // Do not keep a worker debugger attached, which can prevent Chrome from stopping it.
+  const session = await target.createCDPSession();
+  try {
+    const result = await session.send('Runtime.evaluate', {
+      expression: `(${mockFetch.toString()})(${JSON.stringify(agent)})`
+    });
+    assert.equal(result.exceptionDetails, undefined);
+  } finally {
+    await session.detach();
+  }
+}
+
+const popup = (meet, text) => meet.evaluate(text => {
+  const button = document.createElement('button');
+  button.append(document.createTextNode('Mia'), document.createTextNode(text));
+  const announcement = document.createElement('div');
+  announcement.setAttribute('aria-live', 'polite');
+  announcement.textContent = 'Mia says this in chat: ' + text;
+  document.body.append(button, announcement);
+}, text);
+
+const openChat = (meet, history) => meet.evaluate(history => {
+  const panel = document.createElement('aside');
+  const rows = document.createElement('div');
+  rows.id = 'chat-rows';
+  for (const text of history) {
+    const row = document.createElement('div');
+    row.textContent = text;
+    rows.append(row);
+  }
+  const input = document.createElement('div');
+  input.id = 'chat-entry';
+  input.contentEditable = 'true';
+  input.setAttribute('role', 'textbox');
+  panel.append(rows, input);
+  document.body.append(panel);
+}, history);
+
+const chatRow = (meet, text) => meet.evaluate(text => {
+  const row = document.createElement('div');
+  row.textContent = text;
+  document.querySelector('#chat-rows').append(row);
+}, text);
+
+const clickCount = (run, selector = '#ready') => run.tab.$eval(selector, button => Number(button.dataset.clicks ?? 0));
+const settleMeet = (ms = 200) => new Promise(resolve => setTimeout(resolve, ms));
+
+test('a Meet popup starts the demo once, even if the chat history and a duplicate row appear', { timeout: 45_000 }, async t => {
+  const run = await setupMeetListener(t, { checkSetup: true });
+  if (!run) return;
+  await popup(run.meet, 'run local-runner');
+  await run.status('Finished');
+  assert.equal(await clickCount(run), 1);
+  assert.equal(run.meet.url(), meetingUrl);
+  await openChat(run.meet, ['run local-runner']);
+  await settleMeet(1_100);
+  await chatRow(run.meet, 'run local-runner');
+  await settleMeet();
+  assert.equal(await clickCount(run), 1);
+});
+
+test('clears the listening setup warning after selecting another agent', { timeout: 45_000 }, async t => {
+  const run = await setupRunner(t, [{ type: 'say', text: 'Fixture walkthrough' }], () => '<title>Demo fixture</title>',
+    { otherAgents: [{ AgentConfigID: 'other-agent', AgentName: 'Other fixture', Agent: { playbooks: [] } }] });
+  if (!run) return;
+  await run.press('meet-listen');
+  await waitPanelText(run.panel, '#meet-notice', 'Set up this agent for my browser first.');
+  await run.panel.select('#run-agent', 'other-agent');
+  assert.equal(await run.panel.$eval('#meet-notice', node => node.textContent), '');
+});
+
+test('a new senderless Meet row starts the demo while old messages, unknown names and drafts are ignored',
+  { timeout: 45_000 }, async t => {
+    const run = await setupMeetListener(t, { prepare: meet => popup(meet, 'run local-runner') });
+    if (!run) return;
+    await openChat(run.meet, ['Mia 10:00', 'run local-runner']);
+    await settleMeet(1_100);
+    await run.meet.$eval('#chat-rows', rows => rows.prepend(rows.lastElementChild));
+    await chatRow(run.meet, 'run unknown');
+    await chatRow(run.meet, 'please run local-runner');
+    await run.meet.type('#chat-entry', 'run local-runner');
+    await run.meet.$eval('#chat-entry', node => { node.textContent = 'run local-runner'; });
+    await settleMeet();
+    assert.equal(await clickCount(run), 0);
+    assert.equal(await run.panel.$eval('#run-status', node => node.textContent), '');
+    await chatRow(run.meet, 'run local-runner');
+    await run.status('Finished');
+    assert.equal(await clickCount(run), 1);
+  });
+
+test('accepts a fresh Meet command 500ms after the chat composer appears', { timeout: 45_000 }, async t => {
+  const run = await setupMeetListener(t);
+  if (!run) return;
+  await openChat(run.meet, ['run other']);
+  await settleMeet(500);
+  await chatRow(run.meet, 'run local-runner');
+  await run.status('Finished');
+  assert.equal(await clickCount(run), 1);
+  assert.equal(await clickCount(run, '#other'), 0);
+});
+
+test('ignores a second Meet command while a walkthrough is running', { timeout: 45_000 }, async t => {
+  const run = await setupMeetListener(t, { waitForTarget: true });
+  if (!run) return;
+  await popup(run.meet, 'run local-runner');
+  await run.status('Step 1 of 2: Wait for #unblock');
+  assert.equal(await run.panel.$eval('#run-status', node => getComputedStyle(node, '::before').content), '""');
+  await popup(run.meet, 'run other');
+  await run.panel.waitForFunction(() => document.querySelector('#meet-notice').textContent ===
+    'Ignored: a walkthrough is already running.', storedStep);
+  await run.tab.evaluate(() => {
+    const target = document.createElement('p');
+    target.id = 'unblock';
+    target.textContent = 'Target ready';
+    document.body.append(target);
+  });
+  await run.status('Finished');
+  assert.equal(await clickCount(run), 1);
+  assert.equal(await clickCount(run, '#other'), 0);
+});
+
+test('uses the fresh saved playbook when Meet starts a walkthrough', { timeout: 45_000 }, async t => {
+  const run = await setupMeetListener(t);
+  if (!run) return;
+  run.fixtureAgent.Agent.playbooks[0].steps = [{ type: 'click', selector: '#other' }];
+  await setMeetingFixtureAgent(run, run.fixtureAgent);
+  await popup(run.meet, 'run local-runner');
+  await run.status('Finished');
+  assert.equal(await clickCount(run, '#other'), 1);
+  assert.equal(await clickCount(run), 0);
+});
+
+for (const { title, change, notice } of [
+  { title: 'the saved playbook was removed', change: agent => {
+    agent.Agent.playbooks.shift();
+    return agent;
+  }, notice: 'Ignored: local-runner is no longer saved on this agent.' },
+  { title: 'the local setup is stale', change: agent => {
+    agent.Model.system_prompt = 'Changed prompt';
+    return agent;
+  }, notice: 'Set up this agent for my browser again.' },
+  { title: 'the API read fails', change: () => null, notice: 'Could not check the agent; nothing ran.' }
+]) {
+  test(`refuses the Meet command when ${title}`, { timeout: 45_000 }, async t => {
+    const run = await setupMeetListener(t);
+    if (!run) return;
+    await setMeetingFixtureAgent(run, change(run.fixtureAgent));
+    await popup(run.meet, 'run local-runner');
+    await waitPanelText(run.panel, '#meet-notice', notice);
+    assert.equal(await clickCount(run), 0);
+  });
+}
+
+test('Stop listening disarms the Meet tab and allows setup for MIA’s browser', { timeout: 45_000 }, async t => {
+  const run = await setupMeetListener(t);
+  if (!run) return;
+  await run.press('meet-listen');
+  await run.panel.waitForFunction(() => document.querySelector('#meet-notice').textContent === 'Stopped listening.', storedStep);
+  await popup(run.meet, 'run local-runner');
+  await settleMeet();
+  assert.equal(await clickCount(run), 0);
+  await run.panel.select('#run-location', 'meeting');
+  assert.equal(await run.panel.$eval('#setup-run-agent', node => node.textContent), "Set up agent for MIA's browser");
+  await run.press('setup-run-agent');
+  await run.panel.waitForSelector('#confirm[open]');
+  await run.panel.bringToFront();
+  await run.panel.click('#confirm-action');
+  await run.panel.waitForFunction(() => document.querySelector('#setup-run-status').textContent ===
+    "Agent set up for MIA's browser.", storedStep);
+  assert.equal(await run.panel.$eval('#setup-run-agent', node => node.hidden), true);
+  assert.equal(await run.panel.$eval('.meet-controls', node => getComputedStyle(node).display), 'none');
+});
+
+test('keeps the Meet and demo pairing after an extension worker restart', { timeout: 45_000 }, async t => {
+  const run = await setupMeetListener(t);
+  if (!run) return;
+  const worker = await run.browser.waitForTarget(target => target.type() === 'service_worker' &&
+    target.url() === new URL('background.js', run.panel.url()).href, { timeout: 5_000 });
+  const session = await run.panel.createCDPSession();
+  await session.send('ServiceWorker.enable');
+  const stopped = new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      run.browser.off('targetdestroyed', onDestroyed);
+      reject(new Error('The extension worker did not stop.'));
+    }, 5_000);
+    function onDestroyed(target) {
+      if (target !== worker) return;
+      clearTimeout(timer);
+      run.browser.off('targetdestroyed', onDestroyed);
+      resolve();
+    }
+    run.browser.on('targetdestroyed', onDestroyed);
+  });
+  await Promise.all([stopped, session.send('ServiceWorker.stopAllWorkers')]);
+  await session.detach();
+  assert.deepEqual(await run.message('runner.stop'), { ok: true });
+  await setMeetingFixtureAgent(run, run.fixtureAgent);
+  await popup(run.meet, 'run local-runner');
+  await run.status('Finished');
+  assert.equal(await clickCount(run), 1);
+});
+
+test('stops listening when the Meet tab leaves the meeting or a paired tab closes', { timeout: 45_000 }, async t => {
+  const run = await setupMeetListener(t);
+  if (!run) return;
+  await run.meet.goto(run.base + '/away');
+  await waitPanelText(run.panel, '#meet-notice', 'Stopped listening because the Meet tab left the meeting.');
+  await run.meet.goto(meetingUrl);
+  await run.tab.bringToFront();
+  await run.press('meet-listen');
+  await waitPanelText(run.panel, '#meet-status', 'Listening. Share this tab in the meeting, then ask Mia.');
+  await run.tab.close();
+  await waitPanelText(run.panel, '#meet-notice', 'Stopped listening because a paired tab closed.');
+});
+
+test('stops listening when the demo tab opens Meet or recording starts', { timeout: 45_000 }, async t => {
+  const run = await setupMeetListener(t);
+  if (!run) return;
+  await openMeetingFixture(run.tab);
+  await waitPanelText(run.panel, '#meet-notice', 'Stopped listening because the demo tab opened Google Meet.');
+  await run.tab.goto(run.base);
+  await run.tab.bringToFront();
+  await run.press('meet-listen');
+  await waitPanelText(run.panel, '#meet-status', 'Listening. Share this tab in the meeting, then ask Mia.');
+  assert.deepEqual(await run.message('recorder.start'), { ok: true });
+  await waitPanelText(run.panel, '#meet-notice', 'Stopped listening because recording started.');
+  await popup(run.meet, 'run local-runner');
+  await settleMeet();
+  assert.equal(await clickCount(run), 0);
+  assert.deepEqual(await run.message('recorder.stop'), { ok: true });
+});
+
+const presentationFixture = () => `
+  <button id="first" onclick="record('first')">First</button>
+  <button id="second" onclick="record('second')">Second</button>
+  <input id="field" oninput="record('input', this.value)" onchange="record('change', this.value)"
+    onkeydown="if (event.key === 'Enter') record('enter', this.value)">
+  <script>
+    window.events = [];
+    window.record = (type, value) => events.push([type, performance.now(), value]);
+    new MutationObserver(records => {
+      for (const { addedNodes, removedNodes } of records) {
+        for (const node of addedNodes) if (node.hasAttribute?.('data-playbook-highlight')) record('shown');
+        for (const node of removedNodes) if (node.hasAttribute?.('data-playbook-highlight')) record('removed');
+      }
+    }).observe(document.documentElement, { childList: true });
+  </script>`;
+
+test('presentation pacing defaults on, outlines targets, and types one character per input', { timeout: 45_000 }, async t => {
+  const run = await setupRunner(t, [
+    { type: 'click', selector: '#first' },
+    { type: 'type', selector: '#field', text: 'abc', submit: true }
+  ], presentationFixture, { useDefaultPacing: true });
+  if (!run) return;
+  const { panel, tab } = run;
+  assert.equal(await panel.$eval('#pacing-enabled', field => field.checked), true);
+  assert.equal(await panel.$eval('#pacing-seconds', field => field.valueAsNumber), 1.5);
+  await run.press('run-start');
+  await tab.waitForSelector('[data-playbook-highlight]');
+  assert.deepEqual(await tab.$eval('[data-playbook-highlight]', element => {
+    const style = getComputedStyle(element);
+    return [style.position, style.outlineWidth, style.outlineColor, style.pointerEvents];
+  }), ['fixed', '3px', 'rgb(249, 115, 22)', 'none']);
+  await run.status('Finished');
+  assert.equal(await tab.$('[data-playbook-highlight]'), null);
+  const events = await tab.evaluate(() => window.events);
+  assert.deepEqual(events.map(([type]) => type),
+    ['shown', 'first', 'removed', 'shown', 'removed', 'input', 'input', 'input', 'change', 'enter']);
+  assert.ok(events[1][1] - events[0][1] >= 550, 'the first outline stays visible for about 600 ms');
+  assert.ok(events[3][1] - events[1][1] >= 1_450, 'the next step begins after the configured pause');
+  assert.deepEqual(events.slice(-5).map(([type, , value]) => [type, value]),
+    [['input', 'a'], ['input', 'ab'], ['input', 'abc'], ['change', 'abc'], ['enter', 'abc']]);
+  assert.equal(await tab.$eval('#field', field => field.value), 'abc');
+});
+
+test('paced typing submits its own field after the page moves focus', { timeout: 45_000 }, async t => {
+  const run = await setupRunner(t, [{ type: 'type', selector: '#field', text: 'abc', submit: true }], () => `
+    <form onsubmit="event.preventDefault(); document.body.dataset.submitted = this.elements.field.value">
+      <input id="field" name="field" oninput="setTimeout(() => document.getElementById('other').focus(), 0)">
+      <button type="submit">Submit</button>
+    </form>
+    <button id="other" onclick="document.body.dataset.other = 'clicked'">Unrelated action</button>
+  `, { useDefaultPacing: true });
+  if (!run) return;
+  await run.press('run-start');
+  await run.status('Finished');
+  assert.deepEqual(await run.tab.evaluate(() => [
+    document.activeElement.id, document.body.dataset.submitted, document.body.dataset.other
+  ]), ['other', 'abc', null]);
+});
+
+test('Stop cancels a presentation pause and removes an active highlight', { timeout: 45_000 }, async t => {
+  const run = await setupRunner(t, [
+    { type: 'click', selector: '#first' },
+    { type: 'click', selector: '#second' }
+  ], presentationFixture, { useDefaultPacing: true });
+  if (!run) return;
+  const { tab } = run;
+  await run.press('run-start');
+  await tab.waitForFunction(() => window.events.some(([type]) => type === 'first'));
+  await run.press('run-stop');
+  await run.status('Stopped', 800);
+  assert.deepEqual(await tab.evaluate(() => window.events.map(([type]) => type)), ['shown', 'first', 'removed']);
+  await tab.evaluate(() => { window.events = []; });
+  await run.press('run-start');
+  await tab.waitForSelector('[data-playbook-highlight]');
+  await run.press('run-stop');
+  await run.status('Stopped', 800);
+  assert.equal(await tab.$('[data-playbook-highlight]'), null);
+  assert.deepEqual(await tab.evaluate(() => window.events.map(([type]) => type)), ['shown', 'removed']);
+});
+
+test('switching presentation pacing off persists and keeps immediate replay', { timeout: 45_000 }, async t => {
+  const run = await setupRunner(t, [
+    { type: 'click', selector: '#first' },
+    { type: 'type', selector: '#field', text: 'abc' }
+  ], presentationFixture, { useDefaultPacing: true });
+  if (!run) return;
+  const { panel, tab } = run;
+  await panel.evaluate(() => {
+    const seconds = document.getElementById('pacing-seconds');
+    seconds.value = '2.5';
+    seconds.dispatchEvent(new Event('change'));
+  });
+  await panel.waitForFunction(async () => (await chrome.storage.local.get('presenterPacing')).presenterPacing?.seconds === 2.5);
+  await run.press('pacing-enabled');
+  await panel.waitForFunction(async () => (await chrome.storage.local.get('presenterPacing')).presenterPacing?.enabled === false);
+  await panel.reload();
+  await panel.waitForFunction(() => document.getElementById('pacing-seconds').disabled);
+  assert.equal(await panel.$eval('#pacing-seconds', field => field.valueAsNumber), 2.5);
+  await panel.waitForSelector('#run-agent option[value="fixture-agent"]');
+  await panel.select('#run-agent', 'fixture-agent');
+  await panel.select('#run-playbook', '0');
+  await tab.bringToFront();
+  await run.press('run-start');
+  await run.status('Finished');
+  const events = await tab.evaluate(() => window.events);
+  assert.deepEqual(events.map(([type, , value]) => [type, value]),
+    [['first', null], ['input', 'abc'], ['change', 'abc']]);
+  assert.ok(events[1][1] - events[0][1] < 1_000);
+});
+
+test('opens a page that takes more than five seconds to respond', { timeout: 45_000 }, async t => {
+  const run = await setupRunner(t, [
+    { type: 'open', url: '/slow' },
+    { type: 'click', selector: '#ready' }
+  ], async url => {
+    if (url !== '/slow') return '<p>Starting page</p>';
+    await new Promise(resolve => setTimeout(resolve, 5_500));
+    return '<button id="ready" onclick="this.textContent = \'Clicked\'">Ready</button>';
+  });
+  if (!run) return;
+  await run.press('run-start');
+  await run.status('Finished', 10_000);
+  assert.equal(await run.tab.$eval('#ready', node => node.textContent), 'Clicked');
+});
+
+test('clicks each target once across a navigation that takes 5.5 seconds', { timeout: 45_000 }, async t => {
+  const run = await setupRunner(t, [
+    { type: 'click', selector: '#next' },
+    { type: 'click', selector: '#ready' }
+  ], async url => {
+    if (url !== '/slow') {
+      return '<a id="next" href="/slow" onclick="sessionStorage.first = Number(sessionStorage.first || 0) + 1">Next</a>';
+    }
+    await new Promise(resolve => setTimeout(resolve, 5_500));
+    return '<button id="ready" onclick="sessionStorage.second = Number(sessionStorage.second || 0) + 1">Ready</button>';
+  });
+  if (!run) return;
+  await run.press('run-start');
+  await run.status('Finished', 10_000);
+  assert.equal(run.tab.url(), run.base + '/slow');
+  assert.deepEqual(await run.tab.evaluate(() => [sessionStorage.first, sessionStorage.second]), ['1', '1']);
+});
+
+test('stops during a pending page load without delivering the next step', { timeout: 45_000 }, async t => {
+  let requested;
+  const requestStarted = new Promise(resolve => { requested = resolve; });
+  let sendPage;
+  const response = new Promise(resolve => { sendPage = resolve; });
+  const html = '<button id="ready" onclick="this.textContent = \'Clicked\'">Ready</button>';
+  t.after(() => sendPage(html));
+  const run = await setupRunner(t, [
+    { type: 'open', url: '/slow' },
+    { type: 'click', selector: '#ready' }
+  ], url => {
+    if (url !== '/slow') return '<p>Starting page</p>';
+    requested();
+    return response;
+  });
+  if (!run) return;
+  await run.press('run-start');
+  await requestStarted;
+  await run.press('run-stop');
+  await run.status('Stopped', 1_500);
+  sendPage(html);
+  await run.tab.waitForSelector('#ready');
+  assert.equal(await run.tab.$eval('#ready', node => node.textContent), 'Ready');
+});
+
+test('runs a saved playbook across two page loads in the originally active tab', { timeout: 45_000 }, async t => {
+  const run = await setupRunner(t, [
+    { type: 'open', url: '/form' },
+    { type: 'type', target: 'Search terms', text: 'reports', submit: true },
+    { type: 'wait_for', selector: 'output' },
+    { type: 'click', text: 'Reports' },
+    { type: 'key', keys: 'Control+Enter' },
+    { type: 'scroll', direction: 'bottom' },
+    { type: 'say', text: 'The report is ready' }
+  ], url => {
+    if (url === '/form') return '<form action="/result"><label>Search terms<input name="term"></label><button>Submit</button></form>';
+    if (url === '/result?term=reports') return `
+      <output>Found reports</output><button id="report">Reports</button><div style="height:2500px"></div>
+      <script>
+        report.addEventListener('focus', () => {
+          const next = report.cloneNode(true);
+          next.addEventListener('click', () => document.body.dataset.clicks = Number(document.body.dataset.clicks || 0) + 1);
+          report.replaceWith(next);
+        }, { once: true });
+        document.addEventListener('keydown', event => {
+          if (event.ctrlKey && event.key === 'Enter') document.body.dataset.shortcut = 'yes';
+        });
+      </script>`;
+    return '<p>Starting page</p>';
+  });
+  if (!run) return;
+  const { browser, panel, tab, base, press, status } = run;
+  await panel.select('#run-location', 'meeting');
+  assert.equal(await panel.$eval('#run-meeting', node => node.textContent), 'In the meeting, ask Mia to show it.');
+  assert.equal(await panel.$eval('#run-actions', node => node.hidden), true);
+  await panel.select('#run-location', 'local');
+  const unrelated = await browser.newPage();
+  await unrelated.goto(base + '/other');
+  await tab.bringToFront();
+  await press('run-start');
+  await status('Finished');
+  assert.equal(tab.url(), base + '/result?term=reports');
+  assert.equal(unrelated.url(), base + '/other');
+  assert.deepEqual(await tab.evaluate(() => [document.body.dataset.clicks, document.body.dataset.shortcut, scrollY > 0]),
+    ['1', 'yes', true]);
+  assert.equal(await panel.$eval('#run-say', node => node.textContent), 'The report is ready');
+  assert.equal(await tab.evaluate(() => document.body.textContent.includes('The report is ready')), false);
+});
+
+test('pauses on a sign-in page and continues after the user signs in', { timeout: 45_000 }, async t => {
+  const run = await setupRunner(t, [
+    { type: 'login', name: 'fixture-login' },
+    { type: 'click', selector: '#continue-here' }
+  ], url => url.split('?')[0] === '/signed-in'
+    ? '<button id="continue-here" onclick="this.textContent = \'Clicked\'">Continue here</button>'
+    : '<form action="/signed-in"><input type="password" required><button>Sign in</button></form>');
+  if (!run) return;
+  const { panel, tab, press, status } = run;
+  await press('run-start');
+  await status('Sign in on the page, then choose Continue');
+  assert.equal(await tab.$eval('input[type=password]', input => input.value), '');
+  assert.equal(await panel.$eval('#run-continue', node => node.hidden), false);
+  await tab.type('input[type=password]', 'fixture-only');
+  await Promise.all([tab.waitForNavigation(), tab.click('button')]);
+  await press('run-continue');
+  await status('Finished');
+  assert.equal(await tab.$eval('#continue-here', node => node.textContent), 'Clicked');
+});
+
+test('stops a paused walkthrough after address-bar navigation in the replay tab', { timeout: 45_000 }, async t => {
+  const run = await setupRunner(t, [
+    { type: 'login', name: 'fixture-login' },
+    { type: 'click', selector: '#continue-here' }
+  ], url => url === '/elsewhere'
+    ? '<button id="continue-here">Unrelated page</button>' : '<input type="password">');
+  if (!run) return;
+  await run.press('run-start');
+  await run.status('Sign in on the page, then choose Continue');
+  const session = await run.tab.createCDPSession();
+  await session.send('Page.navigate', { url: run.base + '/elsewhere', transitionType: 'typed' });
+  await run.tab.waitForSelector('#continue-here');
+  await run.status('Stopped: the tab was navigated away during the walkthrough.');
+  assert.deepEqual(await run.message('runner.continue'), { error: 'No sign-in step is waiting.' });
+});
+
+test('same-document Back stops a running walkthrough', { timeout: 45_000 }, async t => {
+  const run = await setupRunner(t, [{ type: 'wait_for', selector: '#missing' }], () => '<p>Fixture is ready.</p>');
+  if (!run) return;
+  const timeOrigin = await run.tab.evaluate(() => {
+    history.pushState({}, '', '?step=next');
+    return performance.timeOrigin;
+  });
+  await run.press('run-start');
+  await run.status('Step 1 of 1: Wait for #missing');
+  await run.tab.goBack({ timeout: 5_000 });
+  assert.equal(await run.tab.evaluate(() => performance.timeOrigin), timeOrigin);
+  await run.status('Stopped: the tab was navigated away during the walkthrough.');
+});
+
+test('allows a replay click to navigate with pushState and continue', { timeout: 45_000 }, async t => {
+  const run = await setupRunner(t, [
+    { type: 'click', selector: '#next' },
+    { type: 'click', selector: '#ready' }
+  ], () => `
+    <button id="next" onclick="history.pushState({}, '', '?step=next'); document.querySelector('#ready').hidden = false">Next</button>
+    <button hidden id="ready" onclick="this.dataset.clicks = Number(this.dataset.clicks || 0) + 1">Ready</button>`);
+  if (!run) return;
+  await run.press('run-start');
+  await run.status('Finished');
+  assert.equal(new URL(run.tab.url()).search, '?step=next');
+  assert.equal(await clickCount(run), 1);
+});
+
+test('waits for a late sign-in form and continues after the user signs in', { timeout: 45_000 }, async t => {
+  const run = await setupRunner(t, [
+    { type: 'open', url: '/sign-in' },
+    { type: 'login', name: 'fixture-login' },
+    { type: 'click', selector: '#continue-here' }
+  ], url => {
+    if (url.split('?')[0] === '/signed-in') {
+      return '<button id="continue-here" onclick="this.textContent = \'Clicked\'">Continue here</button>';
+    }
+    if (url !== '/sign-in') return '<p>Starting page</p>';
+    return `
+      <p>Loading sign-in</p>
+      <template id="sign-in">
+        <form action="/signed-in"><input type="password" required><button>Sign in</button></form>
+      </template>
+      <script>
+        setTimeout(() => document.body.append(document.querySelector('template').content.cloneNode(true)), 1000);
+      </script>`;
+  });
+  if (!run) return;
+  const { tab, press, status } = run;
+  await press('run-start');
+  await status('Sign in on the page, then choose Continue');
+  await tab.type('input[type=password]', 'fixture-only');
+  await Promise.all([tab.waitForNavigation(), tab.click('button')]);
+  await press('run-continue');
+  await status('Finished');
+  assert.equal(await tab.$eval('#continue-here', node => node.textContent), 'Clicked');
+});
+
+test('pauses for sign-in when a form takes six seconds to appear', { timeout: 45_000 }, async t => {
+  const run = await setupRunner(t, [
+    { type: 'open', url: '/sign-in' },
+    { type: 'login', name: 'fixture-login' },
+    { type: 'click', selector: '#continue-here' }
+  ], url => {
+    if (url.split('?')[0] === '/signed-in') {
+      return '<button id="continue-here" onclick="this.textContent = \'Clicked\'">Continue here</button>';
+    }
+    if (url !== '/sign-in') return '<p>Starting page</p>';
+    return `
+      <template><form action="/signed-in"><input type="password" required><button>Sign in</button></form></template>
+      <script>setTimeout(() => document.body.append(document.querySelector('template').content.cloneNode(true)), 6000);</script>`;
+  });
+  if (!run) return;
+  await run.press('run-start');
+  await run.status('Sign in on the page, then choose Continue', 8_000);
+  await run.tab.waitForSelector('input[type=password]');
+  await run.tab.type('input[type=password]', 'fixture-only');
+  await Promise.all([run.tab.waitForNavigation(), run.tab.click('button')]);
+  await run.press('run-continue');
+  await run.status('Finished');
+  assert.equal(await run.tab.$eval('#continue-here', node => node.textContent), 'Clicked');
+});
+
+test('clicks a checkbox addressed by its accessible name once', { timeout: 45_000 }, async t => {
+  const run = await setupRunner(t, [{ type: 'click', text: 'Alerts' }], () => `
+    <input type="checkbox" aria-label="  ALERTS  " onclick="this.dataset.clicks = Number(this.dataset.clicks || 0) + 1">`);
+  if (!run) return;
+  await run.press('run-start');
+  await run.status('Finished');
+  assert.deepEqual(await run.tab.$eval('input', field => [field.checked, field.dataset.clicks]), [true, '1']);
+});
+
+test('waits for a disabled checkbox by accessible name and clicks it once enabled', { timeout: 45_000 }, async t => {
+  const run = await setupRunner(t, [
+    { type: 'wait_for', text: 'Alerts', timeout_ms: 1_000 },
+    { type: 'click', text: 'Alerts' }
+  ], () => `
+    <input type="checkbox" disabled aria-label="  ALERTS  " onclick="this.dataset.clicks = Number(this.dataset.clicks || 0) + 1">`);
+  if (!run) return;
+  await run.press('run-start');
+  await run.status('Step 2 of 2: Click Alerts');
+  assert.equal(await run.tab.$eval('input', field => field.checked), false);
+  await run.tab.$eval('input', field => { field.disabled = false; });
+  await run.status('Finished');
+  assert.deepEqual(await run.tab.$eval('input', field => [field.checked, field.dataset.clicks]), [true, '1']);
+});
+
+test('clicks the first visible text match when an earlier one is hidden', { timeout: 45_000 }, async t => {
+  const run = await setupRunner(t, [{ type: 'click', text: 'Ready' }], () => `
+    <button id="hidden" hidden onclick="this.dataset.clicks = 1">Ready</button>
+    <button id="ready" onclick="this.dataset.clicks = Number(this.dataset.clicks || 0) + 1">Ready</button>
+    <button id="later" onclick="this.dataset.clicks = 1">Ready</button>`);
+  if (!run) return;
+  await run.press('run-start');
+  await run.status('Finished');
+  assert.equal(await clickCount(run), 1);
+  assert.equal(await clickCount(run, '#hidden'), 0);
+  assert.equal(await clickCount(run, '#later'), 0);
+});
+
+test('continues promptly past a login step when its next target is visible', { timeout: 45_000 }, async t => {
+  const run = await setupRunner(t, [
+    { type: 'login', name: 'fixture-login' },
+    { type: 'click', selector: '#ready' }
+  ], () => '<input type="password" hidden><button id="ready" onclick="this.textContent = \'Clicked\'">Ready</button>');
+  if (!run) return;
+  const started = Date.now();
+  await run.press('run-start');
+  await run.status('Finished');
+  assert.ok(Date.now() - started < 4_000, 'The visible next target should bypass the five-second login timeout.');
+  assert.equal(await run.tab.$eval('#ready', node => node.textContent), 'Clicked');
+});
+
+test('stops a playbook waiting for sign-in without delivering its next click', { timeout: 45_000 }, async t => {
+  const run = await setupRunner(t, [
+    { type: 'login', name: 'fixture-login' },
+    { type: 'click', selector: '#ready' }
+  ], () => '<button id="ready" hidden onclick="this.textContent = \'Clicked\'">Ready</button>');
+  if (!run) return;
+  await run.press('run-start');
+  await run.status('Step 1 of 2: Log in to fixture-login');
+  assert.deepEqual(await run.message('runner.start'), { error: 'Stop the current run first.' });
+  assert.deepEqual(await run.message('recorder.start'), { error: 'Stop the current run first.' });
+  await run.press('run-stop');
+  await run.status('Stopped');
+  await run.tab.$eval('#ready', node => { node.hidden = false; });
+  assert.equal(await run.tab.$eval('#ready', node => node.textContent), 'Ready');
+});
+
+test('names the failed runner step and does not run following steps', { timeout: 45_000 }, async t => {
+  const run = await setupRunner(t, [
+    { type: 'wait_for', selector: '#missing', timeout_ms: 200 },
+    { type: 'say', text: 'Must not run' }
+  ], () => '<p>Fixture is ready.</p>');
+  if (!run) return;
+  await run.press('run-start');
+  await run.status('Step 1 of 2: Wait for #missing — The page or target did not become ready before the timeout.');
+  assert.equal(await run.panel.$eval('#run-say', node => node.textContent), '');
+});
+
+test('reports which step stopped when the replay tab closes', { timeout: 45_000 }, async t => {
+  const run = await setupRunner(t, [{ type: 'wait_for', selector: '#missing' }], () => '<p>Fixture is ready.</p>');
+  if (!run) return;
+  await run.press('run-start');
+  await run.status('Step 1 of 1: Wait for #missing');
+  await run.tab.close();
+  await run.status('Step 1 of 1: Wait for #missing — The replay tab closed.');
+});
+
+test('refuses to run while the recorder is active', { timeout: 45_000 }, async t => {
+  const run = await setupRunner(t, [{ type: 'click', selector: '#ready' }],
+    () => '<button id="ready" onclick="this.textContent = \'Clicked\'">Ready</button>');
+  if (!run) return;
+  assert.deepEqual(await run.message('recorder.start'), { ok: true });
+  assert.deepEqual(await run.message('runner.start'), { error: 'Stop the current recording first.' });
+  assert.equal(await run.tab.$eval('#ready', node => node.textContent), 'Ready');
+  assert.deepEqual(await run.message('recorder.stop'), { ok: true });
 });

@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- The side panel shows walkthrough progress, clearer status messages, and hints for disabled Run and Save actions. Save fields appear once a recording exists.
+- My browser runs can pause between steps, highlight click and typing targets, and type at a readable pace.
+
+- The panel, Options page, and dialog use a dark theme regardless of system preference. The extension bundles the Geist font.
+- Run a saved playbook in the active browser tab, with progress, Stop, and a prompt for manual sign-in.
+- Listen for walkthrough commands in Google Meet chat and run saved playbooks in a chosen demo tab.
+- Browser replay allows up to 15 seconds for click and type targets and for wait steps without a custom timeout.
 - Browser Playbook Recorder records a walkthrough, converts it to a MIA playbook, and saves it as a new agent or appends it to an existing one, with backup and restore.
 - Login steps with save-once passwords and a dashboard prefill helper.
 - CLI converter: `convert`, `check`, `save` and `restore` for Chrome DevTools Recorder exports.

@@ -18,11 +18,39 @@ Record a workflow in Chrome, review it, and save it as a playbook on your MIA ag
 4. To append to an agent, select **Add to existing agent** and choose the destination. Confirm the before-and-after count. The recorder backs up the full agent configuration, checks for changes made during confirmation, appends the playbook, and verifies that the existing playbooks are still there. If verification fails, it attempts to restore the backup.
 5. **Restore last backup** is available when adding to an existing agent. It replaces the selected agent's full `Agent` section with the latest local backup after confirmation. The extension retains the five latest backups for each agent.
 
+The Save card shows its fields once a recording exists. When Save is disabled, the hint under it explains what you need to do next.
+
 The panel warns when the selected template or existing agent reports a model outside the known image-capable families. You can still save the playbook.
 
 - **Test key**, the agent picker, and save verification read the agent list. [MeetStream `GET /api/v1/mia`](https://docs.meetstream.ai/guides/mia/mia-api-guide#get-apiv1mia)
 - **Save as NEW agent** creates a configuration and verifies the playbook on the returned ID. [MeetStream `POST /api/v1/mia`](https://docs.meetstream.ai/guides/mia/mia-api-guide#post-apiv1mia)
 - **Add to existing agent** and **Restore last backup** write the full `Agent` section by config ID. [MeetStream `PUT /api/v1/mia`](https://docs.meetstream.ai/guides/mia/mia-api-guide#put-apiv1mia)
+
+### Run a saved playbook in your browser
+
+1. Open the HTTP or HTTPS tab where you want to run the playbook.
+2. In **Run a playbook**, choose an agent and one of its saved playbooks.
+3. Leave **Where to run** set to **My browser** and select **Run**. The extension keeps using that tab across page loads and shows a progress bar, step status, and Say steps in the side panel.
+4. If a login step finds a visible password field, sign in yourself and choose **Continue**. Choose **Stop** to end the run.
+
+**Slow down for presenting** is on by default in **My browser**. It highlights click and typing targets, types one character at a time, and pauses for 1.5 seconds between steps by default. Set the pause from 0 to 5 seconds in half-second increments, or turn pacing off for immediate replay. The setting applies to runs you start from the panel and from Meet chat.
+
+Local replay covers browser pages. Some sites ignore synthetic input, and desktop apps are outside its scope.
+
+### Start a walkthrough from Google Meet chat
+
+1. Keep exactly one Google Meet meeting tab open in the same browser as the extension. Select an agent with saved playbooks, leave **Where to run** set to **My browser**, and choose **Set up agent for my browser**.
+2. Review and confirm the changes. Setup adds a system prompt block, enables chat input, and adds screen tools if needed to send chat messages. The extension backs up and verifies the saved Model and Agent sections. [MeetStream agent update API](https://docs.meetstream.ai/guides/mia/mia-api-guide#put-apiv1mia)
+3. Switch to the demo tab and choose **Listen for Mia in Google Meet**. Check the displayed tab title and share that tab yourself. Ask Mia to show a walkthrough so it posts the exact command `run <playbook-name>`.
+4. Choose **Stop** to end a run or **Stop listening** to disarm chat commands. If the saved playbook list changes, run agent setup again before listening.
+
+On December 12, 2026, a typed request in a live Google Meet call in Chrome prompted Mia to post the command, and the extension ran the public Grafana walkthrough in the shared tab.
+
+Meet display names cannot verify who sent a command. While listening is on, any participant who sends a matching command can start a saved playbook from the selected agent in the pinned demo tab. The extension matches new command text in the Meet page and passes only the matched playbook name to the runner.
+
+### Run in MIA's browser
+
+Choose **MIA's browser (in a meeting)**. If the agent has local replay instructions, choose **Set up agent for MIA's browser** and confirm to remove them while keeping chat input enabled. Then ask Mia to show the playbook in Google Meet. [MeetStream screen tools](https://docs.meetstream.ai/guides/features/mia-screen-sharing-and-custom-agents)
 
 ### How passwords work
 
@@ -38,9 +66,13 @@ While recording, the extension reads the sign-in's username and password only fo
 
 Run `node extension/build.mjs`, then run `node --test` from the repository root. Browser tests use local fixtures and look for Chrome in `PUPPETEER_EXECUTABLE_PATH`, Puppeteer's download cache, and the normal Chrome installation paths, in that order. A missing Chrome skips the tests locally and fails them in CI.
 
+## Not tested yet
+
+- Asking by voice in this mode.
+
 ## Limits
 
-- MIA replays playbooks inside meetings only. Recording takes place in your own browser.
+- The browser extension records and runs playbooks in your own browser. MIA can also replay playbooks in a Google Meet call. [MeetStream screen tools](https://docs.meetstream.ai/guides/features/mia-screen-sharing-and-custom-agents)
 - MIA's cloud browser may not reach internal sites. The converter report marks private URLs it recognizes.
 - The recorder tracks one tab and its main frame. It records clicks, field changes, navigation, scrolling, and supported keys. Hover and drag are outside its scope.
 - The recorder uses CSS selectors for ambiguous clicks, adds waits for late-arriving click targets, and keeps click-driven History API navigation in the click step.
