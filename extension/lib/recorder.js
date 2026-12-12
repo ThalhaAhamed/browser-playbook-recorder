@@ -6,15 +6,22 @@ const shortcutKeys = new Set(['Escape', ...Array.from({ length: 24 }, (_, i) => 
 
 const clean = value => typeof value === 'string' ? value.replace(/\s+/g, ' ').trim() : '';
 
+export function isSignInPassword(field) {
+  return field.type?.toLowerCase() === 'password' && !/one-time-code|cc-/i.test(field.autocomplete ?? '');
+}
+
 export function isSecret(field = {}) {
-  return field.type?.toLowerCase() === 'password' ||
+  return field.type === 'secret' || field.type?.toLowerCase() === 'password' ||
     /(?:current-password|new-password|one-time-code|cc-number|cc-csc)/i.test(field.autocomplete ?? '') ||
     [field.name, field.id, field.placeholder, field.accessibleName, field.text, field.css]
       .some(value => typeof value === 'string' && secretPattern.test(value));
 }
 
 export function selectorsFor(field) {
-  const candidates = field?.control !== false && isSecret(field) ? ['aria/Password'] : [
+  if (field?.control !== false && isSecret(field)) {
+    return [[isSignInPassword(field) ? 'aria/Password' : 'aria/Secret']];
+  }
+  const candidates = [
     clean(field.accessibleName) && `aria/${clean(field.accessibleName)}`,
     clean(field.text) && `text/${clean(field.text)}`,
     field.css

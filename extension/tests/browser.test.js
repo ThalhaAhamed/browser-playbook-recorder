@@ -485,6 +485,93 @@ async function startLocalRecording(t, respond, path = '/') {
 
 const storedStep = { polling: 50, timeout: 5_000 };
 
+test('Stop replies after rapid link and direct navigation and retains both destinations', { timeout: 45_000 }, async t => {
+  const run = await startLocalRecording(t, (_request, response) => {
+    response.end('<button id="click">Record click</button><a id="next" href="/next">Open next</a>');
+  });
+  if (!run) return;
+  const { fixture, panel, url } = run;
+  await fixture.click('#click');
+  await Promise.all([fixture.waitForNavigation(), fixture.click('#next')]);
+  await fixture.goto(new URL('/direct', url).href);
+  const result = await panel.evaluate(async () => {
+    const started = performance.now();
+    let timer;
+    try {
+      const reply = await Promise.race([
+        chrome.runtime.sendMessage({ kind: 'recorder.stop' }),
+        new Promise((_, reject) => {
+          timer = setTimeout(() => reject(new Error('Stop did not reply within 2 seconds')), 2_000);
+        })
+      ]);
+      const elapsed = performance.now() - started;
+      const { recording } = await chrome.storage.session.get('recording');
+      return { reply, elapsed, active: recording.active,
+        routes: recording.steps.filter(step => step.type === 'navigate').map(step => new URL(step.url).pathname) };
+    } finally {
+      clearTimeout(timer);
+    }
+  });
+  assert.deepEqual(result.reply, { ok: true });
+  assert(result.elapsed < 2_000, 'Stop response took ' + result.elapsed + ' ms');
+  assert.equal(result.active, false);
+  assert.deepEqual(result.routes, ['/', '/next', '/direct']);
+});
+
+test('only the real password is paired when a recording also contains a one-time code', { timeout: 45_000 }, async t => {
+  const run = await startLocalRecording(t, (_request, response) => response.end(`
+    <form>
+      <input id="user" type="email" aria-label="Email">
+      <input id="password" type="password">
+      <input id="code" type="password" autocomplete="one-time-code">
+      <button type="button">Sign in</button>
+    </form>`));
+  if (!run) return;
+  const { panel, fixture } = run;
+  const code = '987654';
+  const password = 'local-fixture-password';
+  const username = 'fixture@example.test';
+  async function stopAndInspect() {
+    const reply = await panel.evaluate(() => chrome.runtime.sendMessage({ kind: 'recorder.stop' }));
+    assert.deepEqual(reply, { ok: true });
+    await panel.waitForFunction(() => document.querySelector('#recording-status').textContent.startsWith('Recording stopped'),
+      storedStep);
+    return panel.evaluate(async ({ code, password, username }) => {
+      const { credentialKey, hasSignIn } = await import(chrome.runtime.getURL('lib/logins.js'));
+      const values = await chrome.storage.session.get(['recording', credentialKey]);
+      const { recording } = values;
+      const credential = values[credentialKey];
+      const serialized = JSON.stringify(recording);
+      return { signIn: hasSignIn(recording), loginSuggested: Boolean(document.querySelector('#login option[value="__new__"]')),
+        hasCredential: Boolean(credential), pairsPassword: credential?.paired === true &&
+          credential.username === username && credential.password === password,
+        hasPlaintext: serialized.includes(code) || serialized.includes(password),
+        changes: recording.steps.filter(step => step.type === 'change' && step.value === '')
+          .map(step => step.selectors[0][0]) };
+    }, { code, password, username });
+  }
+
+  await fixture.type('#user', username);
+  await fixture.type('#code', code);
+  await fixture.click('button');
+  assert.deepEqual(await stopAndInspect(), { signIn: false, loginSuggested: false,
+    hasCredential: false, pairsPassword: false, hasPlaintext: false, changes: ['aria/Secret'] });
+
+  assert.deepEqual(await panel.evaluate(() => chrome.runtime.sendMessage({ kind: 'recorder.start' })), { ok: true });
+  await fixture.$eval('form', form => form.reset());
+  await fixture.type('#user', username);
+  await fixture.type('#password', password);
+  await fixture.type('#code', code);
+  await fixture.$eval('#password', input => {
+    input.autocomplete = 'one-time-code';
+    input.value = '';
+  });
+  await fixture.type('#password', code);
+  await fixture.click('button');
+  assert.deepEqual(await stopAndInspect(), { signIn: true, loginSuggested: true,
+    hasCredential: true, pairsPassword: true, hasPlaintext: false, changes: ['aria/Password', 'aria/Secret', 'aria/Secret'] });
+});
+
 async function stopLocalRecording(panel, login) {
   return panel.evaluate(async loginName => {
     const result = await chrome.runtime.sendMessage({ kind: 'recorder.stop' });

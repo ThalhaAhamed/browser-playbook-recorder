@@ -22,10 +22,13 @@ test('builds click and change steps with ordered selectors', () => {
 });
 
 test('creates blank secret changes without accessing the passed value', () => {
-  for (const field of [password, { name: 'pwd' }, { accessibleName: 'API key' }, { css: '#auth-token' },
-    { placeholder: 'Passcode' }, { id: 'pin' }, { autocomplete: 'one-time-code' }]) {
+  const otherSecrets = [{ name: 'pwd' }, { accessibleName: 'API key' }, { css: '#auth-token' },
+    { placeholder: 'Passcode' }, { id: 'pin' }, { autocomplete: 'one-time-code' },
+    { type: 'password', autocomplete: 'section-login one-time-code' }, { autocomplete: 'cc-number' },
+    { type: 'password', autocomplete: 'cc-csc' }];
+  for (const [field, selector] of [[password, 'aria/Password'], ...otherSecrets.map(field => [field, 'aria/Secret'])]) {
     assert.deepEqual(makeStep({ type: 'change', field, value: 'fixture-secret' }), {
-      type: 'change', selectors: [['aria/Password']], value: ''
+      type: 'change', selectors: [[selector]], value: ''
     });
     assert.doesNotThrow(() => makeStep({ type: 'change', field, get value() { throw Error('value read'); } }));
     assert.equal(makeStep({ type: 'keyDown', key: 'x', ctrl: true, field }), undefined);

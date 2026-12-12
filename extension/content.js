@@ -5,6 +5,7 @@
   const builders = import(chrome.runtime.getURL('lib/recorder.js'));
   let listeners;
   let finish;
+  let recordingId;
   const editable = '[contenteditable]:not([contenteditable=false])';
   const textInputTypes = new Set(['text', 'search', 'email', 'tel', 'url', 'number']);
 
@@ -83,7 +84,7 @@
     return false;
   }
 
-  function start(id, { isSecret, makeStep }) {
+  function start(id, { isSecret, isSignInPassword, makeStep }) {
     listeners?.abort();
     listeners = new AbortController();
     const pressed = new Set();
@@ -114,17 +115,19 @@
       return [...ancestor.querySelectorAll(`input[type=password], ${usernameFields}`)]
         .every(input => input === usernameInput || input === passwordInput);
     };
-    // Only sign-in passwords are captured, not one-time codes, card numbers or other secrets.
-    const signInPassword = element => element.matches('input[type=password]') &&
-      !/one-time-code|cc-/i.test(element.getAttribute('autocomplete') ?? '');
+    // Keep the password classification if a show-password toggle changes the input type.
+    const signInPassword = element => element.matches('input[type=password]') && isSignInPassword(element);
     const passwords = new WeakSet([...document.querySelectorAll('input[type=password]')].filter(signInPassword));
+    const knownPassword = element => passwords.has(element) &&
+      isSignInPassword({ type: 'password', autocomplete: element.autocomplete });
     const secretFields = new WeakSet(document.querySelectorAll('input[type=password]'));
     const describeField = element => {
-      if (secretFields.has(element)) return { type: 'password' };
+      if (knownPassword(element) || signInPassword(element)) return { type: 'password' };
+      if (secretFields.has(element)) return { type: 'secret' };
       const field = describe(element);
       if (field.control && isSecret(field)) {
         secretFields.add(element);
-        return { type: 'password' };
+        return { type: 'secret' };
       }
       return field;
     };
@@ -141,7 +144,7 @@
       if (isSecret(field)) {
         // Only the background worker receives sign-in values, for the dashboard prefill.
         // A port reaches only the background worker; sendMessage would also reach the side panel.
-        if (passwords.has(element) && element.value) {
+        if (knownPassword(element) && element.value) {
           chrome.runtime.connect({ name: 'credential' }).postMessage({ id, username, password: element.value,
             paired: pairedWith(element) });
         }
@@ -221,7 +224,7 @@
       else if (node instanceof Element) {
         const field = describeField(node);
         // Native input scrolling follows the caret and can reveal credential length.
-        if (field.type === 'password') return;
+        if (isSecret(field)) return;
         emit(makeStep({ type: 'scroll', field, x: node.scrollLeft, y: node.scrollTop }));
       }
     });
@@ -234,10 +237,16 @@
   chrome.runtime.onMessage.addListener((message, sender, reply) => {
     if (sender.id !== chrome.runtime.id) return;
     if (message.kind === 'recorder.activate') {
-      builders.then(module => { start(message.id, module); reply(true); }, () => reply(false));
+      recordingId = message.id;
+      builders.then(module => {
+        if (recordingId !== message.id) return reply(false);
+        start(message.id, module);
+        reply(true);
+      }, () => reply(false));
       return true;
     }
-    if (message.kind === 'recorder.deactivate') {
+    if (message.kind === 'recorder.deactivate' && message.id === recordingId) {
+      recordingId = undefined;
       const pending = finish?.() ?? [];
       finish = undefined;
       reply(pending);

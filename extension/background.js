@@ -221,12 +221,53 @@ async function stopRun(reason, tabId) {
   await publishRun(cancelledOrFailed(controller.signal, state.resume.progress, '', state.say));
 }
 
-async function activate(recording, documentId) {
+const recorderPageTimeout = 750;
+let reattachment;
+
+async function waitForRecorderPage(request, signal) {
+  signal.throwIfAborted();
+  let cancel;
+  try {
+    const interrupted = new Promise((_, reject) => {
+      cancel = () => reject(signal.reason);
+      signal.addEventListener('abort', cancel, { once: true });
+    });
+    return await Promise.race([request(), interrupted]);
+  } finally {
+    signal.removeEventListener('abort', cancel);
+  }
+}
+
+async function activate(recording, signal, documentId) {
   const target = { tabId: recording.tabId, ...(documentId ? { documentIds: [documentId] } : {}) };
-  await chrome.scripting.executeScript({ target, files: ['content.js'], injectImmediately: true });
-  const active = await chrome.tabs.sendMessage(recording.tabId, { kind: 'recorder.activate', id: recording.id },
-    documentId ? { documentId } : { frameId: 0 });
+  await waitForRecorderPage(() => chrome.scripting.executeScript({ target, files: ['content.js'], injectImmediately: true }),
+    signal);
+  const active = await waitForRecorderPage(() => chrome.tabs.sendMessage(recording.tabId,
+    { kind: 'recorder.activate', id: recording.id }, documentId ? { documentId } : { frameId: 0 }), signal);
   if (!active) throw new Error('The recorder could not attach to this page.');
+}
+
+async function reattach(recording, documentId) {
+  reattachment?.abort();
+  const controller = new AbortController();
+  reattachment = controller;
+  const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(recorderPageTimeout)]);
+  try {
+    await activate(recording, signal, documentId);
+  } catch {
+    if (controller.signal.aborted) return;
+    // A document can disappear before Chrome settles the injection or message.
+    const frame = await chrome.webNavigation.getFrame({ tabId: recording.tabId, frameId: 0 }).catch(() => null);
+    if (frame?.documentId !== documentId) return;
+    await enqueue(async () => {
+      const current = await getRecording();
+      if (!controller.signal.aborted && current?.active && current.id === recording.id) {
+        await stop(current, 'Recording stopped because the recorder could not attach to the page.');
+      }
+    });
+  } finally {
+    if (reattachment === controller) reattachment = undefined;
+  }
 }
 
 function append(recording, step) {
@@ -237,7 +278,7 @@ function append(recording, step) {
   } else {
     recording.steps.push(step);
   }
-  if (step.type === 'change' && step.selectors?.some(parts => parts[0] === 'aria/Password')) {
+  if (step.type === 'change' && step.selectors?.some(parts => ['aria/Password', 'aria/Secret'].includes(parts[0]))) {
     recording.afterSecret = true;
   }
 }
@@ -288,18 +329,20 @@ async function start() {
     id: crypto.randomUUID(), tabId: tab.id, active: true, title: 'MIA recording', steps: [initial],
     titles: tab.status === 'complete' && tab.title ? [tab.title] : []
   };
-  await activate(recording);
+  await activate(recording, AbortSignal.timeout(recorderPageTimeout));
   await store(recording);
   await stopListening(await getListening(), 'Stopped listening because recording started.');
 }
 
 async function stop(recording, notice) {
+  reattachment?.abort();
   recording.active = false;
   // Keep only a complete sign-in for the dashboard prefill; anything else is cleared on Stop.
   if (!(await storage.get(credentialKey))[credentialKey]?.username) await forgetCredential();
   if (notice) recording.notice = notice;
   try {
-    const pending = await chrome.tabs.sendMessage(recording.tabId, { kind: 'recorder.deactivate' }, { frameId: 0 });
+    const pending = await waitForRecorderPage(() => chrome.tabs.sendMessage(recording.tabId,
+      { kind: 'recorder.deactivate', id: recording.id }, { frameId: 0 }), AbortSignal.timeout(recorderPageTimeout));
     pending?.forEach(step => append(recording, step));
   } catch {
     // A closed tab or an inaccessible page has no active content script.
@@ -444,17 +487,8 @@ function navigation(details, reinject) {
     append(recording, step);
     if (reinject) recording.afterSecret = false;
     await store(recording);
-    if (reinject) {
-      try {
-        await activate(recording, details.documentId);
-      } catch {
-        // The document may have already been replaced by a later navigation.
-        const current = await chrome.webNavigation.getFrame({ tabId: details.tabId, frameId: 0 }).catch(() => null);
-        if (current?.documentId === details.documentId) {
-          await stop(recording, 'Recording stopped because the recorder could not attach to the page.');
-        }
-      }
-    }
+    // Commit the navigation in order, but let Stop and later commits proceed during attachment.
+    if (reinject) void reattach(recording, details.documentId).catch(() => {});
   }).catch(() => {});
 }
 
