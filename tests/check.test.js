@@ -94,3 +94,98 @@ test('uses a 1280 by 720 viewport for replay with the default launcher', async t
   ] }, { log: message => messages.push(message) });
   assert.equal(passed, true, messages.join('\n'));
 });
+
+test('reacquires a replaced click target and clicks its replacement once', async t => {
+  const chrome = await findTestChrome(t);
+  if (!chrome) return;
+  const { puppeteer, executablePath } = chrome;
+  const server = createServer((_request, response) => {
+    response.writeHead(200, { 'Content-Type': 'text/html' }).end(`
+      <!doctype html>
+      <button id="report" style="position:absolute;left:50px;top:50px">Reports</button>
+      <output id="result" data-clicks="0">Click count</output>
+      <script>
+        const button = document.querySelector('#report');
+        const result = document.querySelector('#result');
+        button.addEventListener('pointerenter', () => {
+          const replacement = button.cloneNode(true);
+          replacement.style.left = '300px';
+          replacement.addEventListener('click', () => result.dataset.clicks = Number(result.dataset.clicks) + 1);
+          button.replaceWith(replacement);
+        }, { once: true });
+      </script>
+    `);
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => {
+    server.close();
+    server.closeAllConnections();
+  });
+
+  const messages = [];
+  const passed = await checkPlaybook({ name: 'replace-target', description: 'Click a re-rendered report', steps: [
+    { type: 'open', url: 'http://127.0.0.1:' + server.address().port },
+    { type: 'click', text: 'Reports' },
+    { type: 'wait_for', selector: '#result[data-clicks="1"]', timeout_ms: 500 }
+  ] }, { log: message => messages.push(message), launch: options => puppeteer.launch({ ...options, executablePath }) });
+  assert.equal(passed, true, messages.join('\n'));
+});
+
+test('times out without clicking when the page never delivers an animation frame', async t => {
+  const chrome = await findTestChrome(t);
+  if (!chrome) return;
+  const { puppeteer, executablePath } = chrome;
+  const browser = await puppeteer.launch({ headless: true, executablePath });
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  await page.evaluateOnNewDocument(() => { globalThis.requestAnimationFrame = () => 1; });
+  const server = createServer((_request, response) => {
+    response.writeHead(200, { 'Content-Type': 'text/html' })
+      .end('<button id="ready" onclick="this.textContent = \'Clicked\'">Ready</button>');
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => {
+    server.close();
+    server.closeAllConnections();
+  });
+  const messages = [];
+  const checking = checkPlaybook({ name: 'no-frames', description: 'Offline browser test', steps: [
+    { type: 'open', url: 'http://127.0.0.1:' + server.address().port },
+    { type: 'click', selector: '#ready' }
+  ] }, { log: message => messages.push(message), launch: async () => ({ newPage: async () => page, close: async () => {} }) });
+  let timer;
+  try {
+    const result = await Promise.race([checking, new Promise(resolve => { timer = setTimeout(resolve, 7_000, 'hung'); })]);
+    assert.equal(result, false, 'A click that never becomes ready must time out.');
+  } finally {
+    clearTimeout(timer);
+  }
+  assert.match(messages.at(-1), /click — FAIL/);
+  assert.equal(await page.$eval('#ready', button => button.textContent), 'Ready');
+});
+
+test('allows a slow page to open after more than five seconds', async t => {
+  const chrome = await findTestChrome(t);
+  if (!chrome) return;
+  const { puppeteer, executablePath } = chrome;
+  const server = createServer((_request, response) => {
+    const timer = setTimeout(() => response.writeHead(200, { 'Content-Type': 'text/html' })
+      .end('<button id="ready">Ready</button>'), 5_500);
+    response.once('close', () => clearTimeout(timer));
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => {
+    server.close();
+    server.closeAllConnections();
+  });
+
+  const messages = [];
+  const passed = await checkPlaybook({ name: 'slow-page', description: 'Open a slow local page', steps: [
+    { type: 'open', url: 'http://127.0.0.1:' + server.address().port },
+    { type: 'click', selector: '#ready' }
+  ] }, { log: message => messages.push(message), launch: options => puppeteer.launch({ ...options, executablePath }) });
+  assert.equal(passed, true, messages.join('\n'));
+});

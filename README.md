@@ -1,8 +1,8 @@
 # Browser Playbook Recorder for MeetStream MIA
 
-Browser Playbook Recorder is an open-source browser extension that records a walkthrough in your browser once and turns it into a playbook for MIA, the MeetStream AI meeting agent. MIA is built to replay those steps on a shared screen during a Google Meet call. [MeetStream screen tools](https://docs.meetstream.ai/guides/features/mia-screen-sharing-and-custom-agents)
+Browser Playbook Recorder is an open-source browser extension that records a walkthrough in your browser once and turns it into a playbook for MIA, the MeetStream AI meeting agent. MIA replays those steps on a shared screen during a Google Meet call. [MeetStream screen tools](https://docs.meetstream.ai/guides/features/mia-screen-sharing-and-custom-agents)
 
-[![CI](https://github.com/ThalhaAhamed/browser-playbook-recorder/actions/workflows/ci.yml/badge.svg)](https://github.com/ThalhaAhamed/browser-playbook-recorder/actions/workflows/ci.yml) ![Node.js 20+](https://img.shields.io/badge/Node.js-20%2B-339933?logo=node.js&logoColor=white) [![MIT license](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE) [![MeetStream](https://img.shields.io/badge/MeetStream-API-5755d9)](https://meetstream.ai)
+[![CI](https://github.com/ThalhaAhamed/browser-playbook-recorder/actions/workflows/ci.yml/badge.svg)](https://github.com/ThalhaAhamed/browser-playbook-recorder/actions/workflows/ci.yml) ![Node.js 20+](https://img.shields.io/badge/Node.js-20%2B-339933) [![MIT license](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE) [![MeetStream](https://img.shields.io/badge/MeetStream-API-5755d9)](https://meetstream.ai)
 
 ## Quick start
 
@@ -64,6 +64,20 @@ The extension records clicks, field changes, navigation, scrolling, and supporte
 - Saving as a new agent creates a configuration. [MeetStream POST documentation](https://docs.meetstream.ai/guides/mia/mia-api-guide#post-apiv1mia)
 - Appending to an agent or restoring a backup updates its configuration. [MeetStream PUT documentation](https://docs.meetstream.ai/guides/mia/mia-api-guide#put-apiv1mia)
 
+### Run a saved playbook
+
+Open the browser tab where you want to run the playbook. In the side panel, open **Run a playbook**, choose an agent and one of its saved playbooks, leave **Where to run** set to **My browser**, and select **Run**. The extension uses your current tab and its existing sign-in session. If it pauses at a sign-in page, sign in on the page and select **Continue**.
+
+Local replay works on HTTP and HTTPS pages. Desktop apps are outside its scope. Some sites ignore synthetic input, which can prevent a step from working. To present a local run in a meeting, share the tab yourself.
+
+To start a local walkthrough from chat, keep exactly one Google Meet meeting tab open in the same browser as the extension. Select the agent, choose **Set up agent for my browser**, and review and confirm the prompt and chat settings. Open the demo tab, choose **Listen for Mia in Google Meet**, then share that tab yourself and ask Mia for a walkthrough. The extension looks for an exact `run <playbook-name>` message. Choose **Stop listening** to disarm chat commands, or **Stop** to end a run.
+
+On December 12, 2026, a typed request in a live Google Meet call in Chrome prompted Mia to post the command, and the extension ran the public Grafana walkthrough in the shared tab.
+
+A Meet display name cannot prove who sent a command. Anyone in the meeting who sends a matching command can start a walkthrough while listening is on. The extension only runs saved playbooks from the chosen agent, in the demo tab selected when listening began.
+
+For agent-side replay, choose **MIA's browser (in a meeting)**. If you previously set up the agent for local replay, choose **Set up agent for MIA's browser** and confirm the prompt change. In Google Meet, ask Mia to show the playbook. [MeetStream screen tools](https://docs.meetstream.ai/guides/features/mia-screen-sharing-and-custom-agents)
+
 ### CLI
 
 1. Open the starting page in Chrome. Open DevTools and select **More tools → Recorder**.
@@ -98,6 +112,8 @@ For local `check`, set `PLAYBOOK_LOGIN_EXAMPLE_LOGIN_USERNAME` and `PLAYBOOK_LOG
 
 ### Limits
 
+- While listening in Google Meet, live captions could render an exact `run <saved-name>` match and trigger that playbook.
+
 - Playbook names must match `^[a-z0-9][a-z0-9_-]{0,39}$`. Each playbook has 1–50 steps, and each agent holds up to 20 playbooks.
 - Recorder supports interactions that playbooks cannot express, including multiple tabs or frames, select changes, hover, double-click, and arbitrary wait expressions. The conversion report identifies unsupported interactions it detects. Scroll distances are approximate.
 - MIA's cloud browser may not reach internal apps. A successful local replay only verifies local Chrome, and selectors may break when a page changes. [MeetStream screen tools limits](https://docs.meetstream.ai/guides/features/mia-screen-sharing-and-custom-agents)
@@ -117,7 +133,7 @@ Run `node extension/build.mjs`, then `npm test`. It runs the offline tests, incl
 ## Not tested yet
 
 - Password prefill on the live MeetStream Logins tab.
-- Live replay of a playbook in a meeting.
+- Asking by voice in this mode.
 - Microsoft Teams and Zoom.
 
 ## Frequently asked questions
@@ -128,7 +144,7 @@ The recorder replaces a recognized sign-in with a named login step. The extensio
 
 ### Which meeting platforms support replay?
 
-The recorder targets Google Meet, where MeetStream documents MIA's screen tools. See **Not tested yet** above for the status of live replay. [MeetStream screen tools](https://docs.meetstream.ai/guides/features/mia-screen-sharing-and-custom-agents)
+MeetStream documents MIA's screen tools for Google Meet. With **My browser**, share the replay tab yourself. [MeetStream screen tools](https://docs.meetstream.ai/guides/features/mia-screen-sharing-and-custom-agents)
 
 ### Which AI model do I need?
 
@@ -145,6 +161,8 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) and [AGENTS.md](AGENTS.md). Report securi
 ## License
 
 [MIT](LICENSE)
+
+The bundled Geist font is licensed under the SIL Open Font License 1.1. [Geist license](extension/fonts/LICENSE)
 
 ## About MeetStream
 
