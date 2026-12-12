@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The README is a step-by-step setup and usage guide with a troubleshooting table. Bug reports and feature requests use GitHub issue forms.
 - The side panel shows walkthrough progress, clearer status messages, and hints for disabled Run and Save actions. Save fields appear once a recording exists.
 - My browser runs can pause between steps, highlight click and typing targets, and type at a readable pace.
 - Walkthrough highlights follow moving targets, and invalid CSS selectors are named in the failure status.
