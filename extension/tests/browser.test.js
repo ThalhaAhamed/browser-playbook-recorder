@@ -72,6 +72,10 @@ test('Chrome loads the unpacked extension and records a single tab across naviga
   });
   await panel.goto(`chrome-extension://${extensionId}/panel.html`);
   await panel.waitForSelector('#record');
+  assert.deepEqual(await panel.$eval('#playbook', card => [...card.children]
+    .filter(child => child.getClientRects().length).map(child => child.innerText)), [
+    'Save a playbook', 'Record a walkthrough above, then name it and save it here.'
+  ]);
   const fixture = await browser.newPage();
   await fixture.goto(url);
   await fixture.bringToFront();
@@ -107,6 +111,9 @@ test('Chrome loads the unpacked extension and records a single tab across naviga
     step.selectors?.flat().includes('aria/Next page action')), poll);
   await panel.$eval('#stop', button => button.click());
   await panel.waitForFunction(() => document.querySelector('#recording-status').textContent.startsWith('Recording stopped'), poll);
+  assert.equal(await panel.$eval('#save-empty', hint => hint.hidden), true);
+  assert.equal(await panel.$eval('#save-fields', fields => fields.hidden), false);
+  await waitPanelText(panel, '#save-hint', 'Add a playbook name.');
   assert.equal(await panel.$eval('#conversion-error', message => message.textContent),
     'Choose a login below, or New login…, for the recorded sign-in.');
   await panel.evaluate(() => chrome.storage.local.set({ apiKey: 'local-test-key' }));
@@ -135,11 +142,19 @@ test('Chrome loads the unpacked extension and records a single tab across naviga
   await panel.type('#name', 'fixture-playbook');
   assert.equal(await panel.$eval('#agent-name', input => input.placeholder), 'fixture-playbook');
   await panel.type('#agent-name', 'New Fixture Agent');
+  assert.equal(await panel.$eval('#save-hint', hint => hint.hidden), true);
+  await panel.$eval('#save', button => button.click());
+  await panel.waitForSelector('#confirm[open]', { timeout: 5_000 });
+  await panel.keyboard.press('Escape');
+  await panel.waitForFunction(() => !document.querySelector('#confirm').open &&
+    document.activeElement.id === 'save', poll);
+  assert.equal(writes.length, 0);
   await panel.$eval('#save', button => button.click());
   await panel.waitForSelector('#confirm[open]', { timeout: 5_000 });
   await panel.click('#confirm-action');
-  await panel.waitForFunction(() => Boolean(document.querySelector('#save-status').textContent), poll);
+  await panel.waitForFunction(() => document.querySelector('#save-status').dataset.state === 'success', poll);
   assert.match(await panel.$eval('#save-status', status => status.textContent), /Playbook saved and verified/);
+  assert.equal(await panel.$eval('#save-status', status => status.dataset.state), 'success');
   await panel.waitForSelector('#login-reminders:not([hidden])', { timeout: 5_000 });
   assert.equal(await panel.$eval('#login-reminders li', item => item.textContent),
     'Save the password for local-test-login once. MIA reuses it on every agent with this login name. Open Logins tab (if not saved yet)');
@@ -630,10 +645,10 @@ test('the dark-only theme meets contrast targets and fits a 320px viewport', { t
   const pages = [
     { file: 'panel.html', field: '#run-agent', colors: {
       primary: '#record', body: '#recording-status', muted: 'label', link: '#options',
-      error: '#conversion-error', warning: '#private-warning'
+      error: '#conversion-error', warning: '#private-warning', success: '#run-status'
     } },
     { file: 'options.html', field: '#key', colors: {
-      primary: '#settings [type=submit]', body: '#status', muted: 'label'
+      primary: '#settings [type=submit]', body: '#stored', muted: 'label', success: '#status'
     } }
   ];
   for (const { file, field, colors } of pages) {
@@ -671,12 +686,15 @@ test('the dark-only theme meets contrast targets and fits a 320px viewport', { t
         const [low, high] = [luminance(first), luminance(second)].sort((a, b) => a - b);
         return (high + 0.05) / (low + 0.05);
       }
-      for (const selector of ['#conversion-error', '#private-warning', '#status']) {
+      for (const selector of ['#conversion-error', '#private-warning', colors.success]) {
         const element = document.querySelector(selector);
         if (!element) continue;
         element.hidden = false;
         if (!element.textContent) element.textContent = 'Fixture status';
       }
+      document.querySelector(colors.success).dataset.state = 'success';
+      const saveFields = document.querySelector('#save-fields');
+      if (saveFields) saveFields.hidden = false;
       const ratios = Object.fromEntries(Object.entries(colors).map(([role, selector]) => {
         const element = document.querySelector(selector);
         const base = background(element);
@@ -698,7 +716,8 @@ test('the dark-only theme meets contrast targets and fits a 320px viewport', { t
       });
       return {
         ratios, fieldRatio: contrast(border, background(input.closest('.card'))),
-        typography, links, fieldLeft: document.querySelector('input.input').getBoundingClientRect().left,
+        typography, links, fieldLeft: (document.querySelector('#name') ??
+          document.querySelector('input.input')).getBoundingClientRect().left,
         width: document.documentElement.clientWidth, scrollWidth: document.documentElement.scrollWidth,
         bodyWidth: document.body.scrollWidth, fontLoaded: faces.some(face => face.status === 'loaded'),
         reducedMotion: getComputedStyle(document.querySelector(colors.primary)).transitionDuration === '0s'
@@ -742,6 +761,68 @@ test('the dark-only theme meets contrast targets and fits a 320px viewport', { t
     }, `${file} should stay dark with a light system preference`);
     await page.close();
   }
+});
+
+test('shows the Run prerequisites and distinguishes missing key, empty agents, and empty playbooks',
+  { timeout: 45_000 }, async t => {
+    const extension = await launchExtension(t);
+    if (!extension) return;
+    const { browser, extensionId } = extension;
+    const panel = await browser.newPage();
+    await panel.evaluateOnNewDocument(() => {
+      window.agentFixtures = [];
+      globalThis.fetch = async () => Response.json({ agent_configs: window.agentFixtures });
+    });
+    await panel.goto(`chrome-extension://${extensionId}/panel.html`);
+    await waitPanelText(panel, '#agents-status', 'Add your MeetStream API key in Options.');
+    await waitPanelText(panel, '#run-hint', 'Choose an agent.');
+    assert.equal(await panel.$eval('#agents-status button', button => button.textContent), 'Options');
+    await panel.evaluate(() => chrome.storage.local.set({ apiKey: 'fixture-key' }));
+    await waitPanelText(panel, '#agents-status', 'No agents found. Check your API key in Options.');
+    assert.equal(await panel.$eval('#agents-status button', button => button.textContent), 'Options');
+    await panel.evaluate(async () => {
+      window.agentFixtures = [{ AgentConfigID: 'fixture', AgentName: 'Fixture', Agent: { playbooks: [] } }];
+      await chrome.storage.local.set({ apiKey: 'updated-fixture-key' });
+    });
+    await panel.waitForSelector('#run-agent option[value="fixture"]');
+    await panel.select('#run-agent', 'fixture');
+    await panel.waitForSelector('#playbooks-empty', { visible: true });
+    await waitPanelText(panel, '#playbooks-empty', 'This agent has no saved playbooks yet.');
+    await waitPanelText(panel, '#run-hint', 'Choose a saved playbook.');
+    assert.equal(await panel.$eval('#run-start', button => button.disabled), true);
+  });
+
+test('shows walkthrough progress while running, paused for sign-in, and finished', { timeout: 45_000 }, async t => {
+  const run = await setupRunner(t, [
+    { type: 'wait_for', selector: '#ready' },
+    { type: 'login', name: 'fixture' },
+    { type: 'click', selector: '#ready' }
+  ], () => '<form><input type="password"></form>');
+  if (!run) return;
+  const { panel, tab } = run;
+  const progress = () => panel.$eval('#run-progress', bar => ({
+    hidden: bar.hidden, name: bar.getAttribute('aria-label'), fraction: bar.position
+  }));
+  assert.equal((await progress()).hidden, true);
+  assert.equal(await panel.$eval('#run-hint', hint => hint.hidden), true);
+  await run.press('run-start');
+  await run.status('Step 1 of 3');
+  assert.deepEqual(await progress(), { hidden: false, name: 'Walkthrough progress', fraction: 1 / 3 });
+  assert.equal(await panel.$eval('#run-status', status => status.dataset.state), 'waiting');
+  await tab.evaluate(() => {
+    const ready = document.createElement('button');
+    ready.id = 'ready';
+    ready.textContent = 'Ready';
+    document.body.append(ready);
+  });
+  await run.status('Sign in on the page');
+  assert.equal((await progress()).fraction, 2 / 3);
+  assert.equal(await panel.$eval('#run-status', status => status.dataset.state), 'waiting');
+  await tab.$eval('input[type=password]', field => field.remove());
+  await run.press('run-continue');
+  await run.status('Finished');
+  assert.equal((await progress()).fraction, 1);
+  assert.equal(await panel.$eval('#run-status', status => status.dataset.state), 'success');
 });
 
 async function interceptMeetingFixture(tab, body = '<h1>Meeting fixture</h1>') {

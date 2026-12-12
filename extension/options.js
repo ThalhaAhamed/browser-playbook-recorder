@@ -7,6 +7,11 @@ const stored = document.querySelector('#stored');
 const status = document.querySelector('#status');
 const test = document.querySelector('#test');
 
+function setStatus(message, state) {
+  status.textContent = message;
+  status.dataset.state = state;
+}
+
 const readKey = async () => (await storage.get(keySetting))[keySetting];
 const render = async () => {
   stored.textContent = await readKey() ? 'Saved key ••••••••' : 'No API key saved.';
@@ -16,30 +21,30 @@ form.addEventListener('submit', async event => {
   event.preventDefault();
   const key = input.value.trim();
   if (!key) {
-    status.textContent = 'Enter your MeetStream API key.';
+    setStatus('Enter your MeetStream API key.', 'error');
     return;
   }
   try {
     await storage.set({ [keySetting]: key });
     input.value = '';
     await render();
-    status.textContent = 'API key saved on this browser.';
+    setStatus('API key saved on this browser.', 'success');
   } catch {
-    status.textContent = 'The API key could not be saved.';
+    setStatus('The API key could not be saved.', 'error');
   }
 });
 
 test.addEventListener('click', async () => {
   test.disabled = true;
-  status.textContent = 'Testing key…';
+  setStatus('Testing key…', 'waiting');
   try {
     const { length } = await miaClient(input.value.trim() || await readKey()).list();
-    status.textContent = `Connected. ${length} ${length === 1 ? 'agent' : 'agents'} found.`;
+    setStatus(`Connected. ${length} ${length === 1 ? 'agent' : 'agents'} found.`, 'success');
   } catch (error) {
-    status.textContent = error.message;
+    setStatus(error.message, 'error');
   } finally {
     test.disabled = false;
   }
 });
 
-render().catch(() => { status.textContent = 'Could not read the saved key.'; });
+render().catch(() => setStatus('Could not read the saved key.', 'error'));
