@@ -2,6 +2,7 @@ import { validatePlaybook } from './core/playbook.js';
 import { draftDescription, nextDescription } from './lib/describe.js';
 import { hasSignIn, loginNamePattern, newLoginFor, referencedLogins } from './lib/logins.js';
 import { convertForReview, privateWarning } from './lib/review.js';
+import { normalizePacing, pacingSetting } from './lib/runner.js';
 import { createAgentWithPlaybook, hasMyBrowserBlock, keySetting, miaClient, restoreLastBackup, savePlaybook,
   setAgentRunMode } from './lib/save-browser.js';
 import { shouldWarnAboutVision } from './lib/vision.js';
@@ -13,6 +14,8 @@ const selectLogin = byId('login');
 const runAgent = byId('run-agent');
 const runPlaybook = byId('run-playbook');
 const runLocation = byId('run-location');
+const pacingEnabled = byId('pacing-enabled');
+const pacingSeconds = byId('pacing-seconds');
 const stepList = byId('steps');
 const form = byId('playbook');
 const saveStatus = byId('save-status');
@@ -40,6 +43,7 @@ let savedPlaybooks = [];
 let listening;
 let listenAction = false;
 let listenError = '';
+let pacingWrite = Promise.resolve();
 
 const node = (tag, text) => {
   const element = document.createElement(tag);
@@ -51,6 +55,20 @@ const shortId = id => id.length > 8 ? `${id.slice(0, 8)}…` : id;
 const agentLabel = config => `${config.AgentName || 'Unnamed agent'} (${shortId(config.AgentConfigID)})`;
 const createsAgent = () => destination.value === 'new';
 const selectedRunAgent = () => agents.find(config => config.AgentConfigID === runAgent.value);
+
+function renderPacing(value) {
+  const { enabled, seconds } = normalizePacing(value);
+  pacingEnabled.checked = enabled;
+  pacingSeconds.value = seconds;
+  pacingSeconds.disabled = !enabled;
+}
+
+function savePacing() {
+  const pacing = normalizePacing({ enabled: pacingEnabled.checked, seconds: pacingSeconds.valueAsNumber });
+  renderPacing(pacing);
+  pacingWrite = storage.set({ [pacingSetting]: pacing });
+  void pacingWrite.catch(() => {});
+}
 
 function updateControls() {
   const running = runner?.status === 'running' || runner?.status === 'paused';
@@ -71,6 +89,7 @@ function updateControls() {
   byId('run-continue').hidden = runner?.status !== 'paused';
   byId('run-continue').disabled = runnerAction;
   byId('run-actions').hidden = !local;
+  byId('pacing-controls').hidden = !local;
   byId('run-meeting').hidden = local;
   byId('run-status').hidden = !local;
   byId('run-say').hidden = !local || !runner?.say?.length;
@@ -454,6 +473,7 @@ async function controlRunner(action) {
   runnerError = '';
   renderRunner(runner);
   try {
+    if (action === 'start') await pacingWrite;
     const result = await chrome.runtime.sendMessage({
       kind: `runner.${action}`,
       ...(action === 'start' ? { playbook: savedPlaybooks[runPlaybook.value] } : {})
@@ -519,6 +539,8 @@ runAgent.addEventListener('change', () => {
 });
 runPlaybook.addEventListener('change', updateControls);
 runLocation.addEventListener('change', updateControls);
+pacingEnabled.addEventListener('change', savePacing);
+pacingSeconds.addEventListener('change', savePacing);
 byId('run-start').addEventListener('click', () => controlRunner('start'));
 byId('run-stop').addEventListener('click', () => controlRunner('stop'));
 byId('run-continue').addEventListener('click', () => controlRunner('continue'));
@@ -563,9 +585,13 @@ chrome.storage.onChanged.addListener((changes, area) => {
     renderListening(changes.meetListening.newValue);
   }
   if (area === 'local' && changes[keySetting]) void refreshAgents();
+  if (area === 'local' && changes[pacingSetting]) renderPacing(changes[pacingSetting].newValue);
 });
 
-const initial = await chrome.storage.session.get(['recording', 'runner', 'meetListening']);
+const [initial, preferences] = await Promise.all([
+  chrome.storage.session.get(['recording', 'runner', 'meetListening']), storage.get(pacingSetting)
+]);
+renderPacing(preferences[pacingSetting]);
 renderRecording(initial.recording);
 renderRunner(initial.runner);
 renderListening(initial.meetListening);

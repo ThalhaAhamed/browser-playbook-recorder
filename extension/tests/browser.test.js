@@ -544,7 +544,9 @@ test('replays typing in a late placeholder-only field and a standalone focus cli
   ]);
 });
 
-async function setupRunner(t, playbook, respond, { allowSetup = false, otherPlaybooks = [], otherAgents = [] } = {}) {
+async function setupRunner(t, playbook, respond, {
+  allowSetup = false, otherPlaybooks = [], otherAgents = [], useDefaultPacing = false
+} = {}) {
   const extension = await launchExtension(t);
   if (!extension) return;
   const { browser, extensionId } = extension;
@@ -585,7 +587,10 @@ async function setupRunner(t, playbook, respond, { allowSetup = false, otherPlay
     };
   }, [saved, ...otherPlaybooks], allowSetup, otherAgents);
   await panel.goto(`chrome-extension://${extensionId}/panel.html`);
-  await panel.evaluate(() => chrome.storage.local.set({ apiKey: 'fixture-key' }));
+  await panel.evaluate(defaultPacing => chrome.storage.local.set({
+    apiKey: 'fixture-key',
+    ...(defaultPacing ? {} : { presenterPacing: { enabled: false, seconds: 1.5 } })
+  }), useDefaultPacing);
   await panel.waitForSelector('#run-agent option[value="fixture-agent"]');
   await panel.select('#run-agent', 'fixture-agent');
   await panel.select('#run-playbook', '0');
@@ -1062,6 +1067,100 @@ test('stops listening when the demo tab opens Meet or recording starts', { timeo
   await settleMeet();
   assert.equal(await clickCount(run), 0);
   assert.deepEqual(await run.message('recorder.stop'), { ok: true });
+});
+
+const presentationFixture = () => `
+  <button id="first" onclick="record('first')">First</button>
+  <button id="second" onclick="record('second')">Second</button>
+  <input id="field" oninput="record('input', this.value)" onchange="record('change', this.value)"
+    onkeydown="if (event.key === 'Enter') record('enter', this.value)">
+  <script>
+    window.events = [];
+    window.record = (type, value) => events.push([type, performance.now(), value]);
+    new MutationObserver(records => {
+      for (const { addedNodes, removedNodes } of records) {
+        for (const node of addedNodes) if (node.hasAttribute?.('data-playbook-highlight')) record('shown');
+        for (const node of removedNodes) if (node.hasAttribute?.('data-playbook-highlight')) record('removed');
+      }
+    }).observe(document.documentElement, { childList: true });
+  </script>`;
+
+test('presentation pacing defaults on, outlines targets, and types one character per input', { timeout: 45_000 }, async t => {
+  const run = await setupRunner(t, [
+    { type: 'click', selector: '#first' },
+    { type: 'type', selector: '#field', text: 'abc', submit: true }
+  ], presentationFixture, { useDefaultPacing: true });
+  if (!run) return;
+  const { panel, tab } = run;
+  assert.equal(await panel.$eval('#pacing-enabled', field => field.checked), true);
+  assert.equal(await panel.$eval('#pacing-seconds', field => field.valueAsNumber), 1.5);
+  await run.press('run-start');
+  await tab.waitForSelector('[data-playbook-highlight]');
+  assert.deepEqual(await tab.$eval('[data-playbook-highlight]', element => {
+    const style = getComputedStyle(element);
+    return [style.position, style.outlineWidth, style.outlineColor, style.pointerEvents];
+  }), ['fixed', '3px', 'rgb(249, 115, 22)', 'none']);
+  await run.status('Finished');
+  assert.equal(await tab.$('[data-playbook-highlight]'), null);
+  const events = await tab.evaluate(() => window.events);
+  assert.deepEqual(events.map(([type]) => type),
+    ['shown', 'first', 'removed', 'shown', 'removed', 'input', 'input', 'input', 'change', 'enter']);
+  assert.ok(events[1][1] - events[0][1] >= 550, 'the first outline stays visible for about 600 ms');
+  assert.ok(events[3][1] - events[1][1] >= 1_450, 'the next step begins after the configured pause');
+  assert.deepEqual(events.slice(-5).map(([type, , value]) => [type, value]),
+    [['input', 'a'], ['input', 'ab'], ['input', 'abc'], ['change', 'abc'], ['enter', 'abc']]);
+  assert.equal(await tab.$eval('#field', field => field.value), 'abc');
+});
+
+test('Stop cancels a presentation pause and removes an active highlight', { timeout: 45_000 }, async t => {
+  const run = await setupRunner(t, [
+    { type: 'click', selector: '#first' },
+    { type: 'click', selector: '#second' }
+  ], presentationFixture, { useDefaultPacing: true });
+  if (!run) return;
+  const { tab } = run;
+  await run.press('run-start');
+  await tab.waitForFunction(() => window.events.some(([type]) => type === 'first'));
+  await run.press('run-stop');
+  await run.status('Stopped', 800);
+  assert.deepEqual(await tab.evaluate(() => window.events.map(([type]) => type)), ['shown', 'first', 'removed']);
+  await tab.evaluate(() => { window.events = []; });
+  await run.press('run-start');
+  await tab.waitForSelector('[data-playbook-highlight]');
+  await run.press('run-stop');
+  await run.status('Stopped', 800);
+  assert.equal(await tab.$('[data-playbook-highlight]'), null);
+  assert.deepEqual(await tab.evaluate(() => window.events.map(([type]) => type)), ['shown', 'removed']);
+});
+
+test('switching presentation pacing off persists and keeps immediate replay', { timeout: 45_000 }, async t => {
+  const run = await setupRunner(t, [
+    { type: 'click', selector: '#first' },
+    { type: 'type', selector: '#field', text: 'abc' }
+  ], presentationFixture, { useDefaultPacing: true });
+  if (!run) return;
+  const { panel, tab } = run;
+  await panel.evaluate(() => {
+    const seconds = document.getElementById('pacing-seconds');
+    seconds.value = '2.5';
+    seconds.dispatchEvent(new Event('change'));
+  });
+  await panel.waitForFunction(async () => (await chrome.storage.local.get('presenterPacing')).presenterPacing?.seconds === 2.5);
+  await run.press('pacing-enabled');
+  await panel.waitForFunction(async () => (await chrome.storage.local.get('presenterPacing')).presenterPacing?.enabled === false);
+  await panel.reload();
+  await panel.waitForFunction(() => document.getElementById('pacing-seconds').disabled);
+  assert.equal(await panel.$eval('#pacing-seconds', field => field.valueAsNumber), 2.5);
+  await panel.waitForSelector('#run-agent option[value="fixture-agent"]');
+  await panel.select('#run-agent', 'fixture-agent');
+  await panel.select('#run-playbook', '0');
+  await tab.bringToFront();
+  await run.press('run-start');
+  await run.status('Finished');
+  const events = await tab.evaluate(() => window.events);
+  assert.deepEqual(events.map(([type, , value]) => [type, value]),
+    [['first', null], ['input', 'abc'], ['change', 'abc']]);
+  assert.ok(events[1][1] - events[0][1] < 1_000);
 });
 
 test('opens a page that takes more than five seconds to respond', { timeout: 45_000 }, async t => {

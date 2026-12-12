@@ -35,6 +35,12 @@
           <option value="meeting">MIA's browser (in a meeting)</option>
         </select>
       </label>
+      <div id="pacing-controls">
+        <label><input id="pacing-enabled" type="checkbox" checked> Slow down for presenting</label>
+        <label>Pause between steps (seconds)
+          <input class="input" id="pacing-seconds" type="number" value="1.5" min="0" max="5" step="0.5">
+        </label>
+      </div>
       <div class="actions" id="run-actions">
         <button class="btn btn-primary" id="run-start" type="button" disabled>Run</button>
         <button class="btn" id="run-stop" type="button" disabled>Stop</button>

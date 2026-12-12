@@ -29,6 +29,8 @@ The panel warns when the selected template or existing agent reports a model out
 1. Open the HTTP or HTTPS tab where you want to run the playbook.
 2. In **Run a playbook**, choose an agent and one of its saved playbooks.
 3. Leave **Where to run** set to **My browser** and select **Run**. The extension keeps using that tab across page loads and shows progress and Say steps in the side panel.
+
+**Slow down for presenting** is on by default in **My browser**. It highlights click and typing targets, types one character at a time, and pauses for 1.5 seconds between steps by default. Set the pause from 0 to 5 seconds in half-second increments, or turn pacing off for immediate replay. The setting applies to runs you start from the panel and from Meet chat.
 4. If a login step finds a visible password field, sign in yourself and choose **Continue**. Choose **Stop** to end the run.
 
 Local replay covers browser pages. Some sites ignore synthetic input, and desktop apps are outside its scope.

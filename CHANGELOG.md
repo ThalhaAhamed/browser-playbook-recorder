@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- My browser runs can pause between steps, highlight click and typing targets, and type at a readable pace.
+
 - The panel, Options page, and dialog use a dark theme regardless of system preference. The extension bundles the Geist font.
 - Run a saved playbook in the active browser tab, with progress, Stop, and a prompt for manual sign-in.
 - Listen for walkthrough commands in Google Meet chat and run saved playbooks in a chosen demo tab.
