@@ -87,6 +87,16 @@ test('matches secret fields in any selector, even unsupported frames and selecto
   }
 });
 
+test('rejects unmarked TOTP and card codes, even without a login or inside a login sequence', () => {
+  for (const selector of ['#totp', '#cvv2']) {
+    const steps = [{ type: 'change', selectors: [[selector]], value: 'synthetic-code-123' }];
+    assert.throws(() => mapRecording({ steps }, flags), /Logins tab/);
+  }
+  const signIn = fixture('recorder-login');
+  signIn.steps[2] = { ...signIn.steps[2], selectors: [['#cvv']] };
+  assert.throws(() => mapRecording(signIn, { ...flags, login: 'work-login' }), /Logins tab/);
+});
+
 test('keeps redacted clicks and skips redacted changes without including their values', () => {
   const signIn = fixture('recorder-login');
   const value = 'synthetic-otp-value';

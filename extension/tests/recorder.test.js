@@ -45,13 +45,14 @@ test('classifies masked fields by secret tokens and phrases', () => {
   for (const attributes of [
     { name: 'cvv' }, { name: 'otp' }, { autocomplete: 'one-time-code' }, { name: 'pin' },
     { name: 'otpCode' }, { id: 'pinCode' }, { name: 'loginOTPCode' },
-    { id: 'pin_code' }, { accessibleName: 'Card security code' }, { placeholder: 'Verification code' }
+    { id: 'pin_code' }, { accessibleName: 'Card security code' }, { placeholder: 'Verification code' },
+    { id: 'totp' }, { name: 'cvv2' }, { name: 'cvc2' }
   ]) {
     const field = { ...attributes, type: 'password' };
     assert.equal(isSignInPassword(field), false, JSON.stringify(attributes));
     assert.equal(isSecret(field), true);
   }
-  for (const name of ['otpCode', 'pinCode', 'oneTimeCode', 'loginOTPCode', 'pincode', 'otp1', 'otpcodeinput', 'pin2']) {
+  for (const name of ['otpCode', 'pinCode', 'oneTimeCode', 'loginOTPCode', 'pincode', 'otp1', 'otpcodeinput', 'pin2', 'totp', 'cvv2']) {
     assert.deepEqual(makeStep({ type: 'change', field: { type: 'text', name }, value: 'fixture-code' }),
       { type: 'change', selectors: [['aria/Secret']], value: '', redacted: true });
   }
