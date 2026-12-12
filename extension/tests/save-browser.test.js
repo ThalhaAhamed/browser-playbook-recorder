@@ -147,6 +147,22 @@ test('leaves a concurrent dashboard edit intact after a failed save PUT', async 
   assert.deepEqual(Object.values(storage.values), [original]);
 });
 
+test('leaves a newer dashboard Model intact after an acknowledged save PUT', async () => {
+  const { config, payloads, args, storage } = setup({
+    afterPut(current) {
+      current.Model.system_prompt = 'New dashboard prompt.';
+      current.UpdatedAt = 'dashboard-editor';
+    }
+  });
+  config.Model.system_prompt = managedPrompt;
+  const before = structuredClone(config);
+  await assert.rejects(savePlaybook(added, args), /changes outside this save/);
+  assert.equal(payloads.length, 1);
+  assert.equal(config.Model.system_prompt, 'New dashboard prompt.');
+  assert.deepEqual(config.Agent.playbooks, [existing, added]);
+  assert.deepEqual(Object.values(storage.values), [before]);
+});
+
 test('reports an unverified rollback when the acknowledged PUT does not restore the Model', async () => {
   const { config, payloads, args, storage } = setup({
     afterPut(current, count) {

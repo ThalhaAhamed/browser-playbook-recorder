@@ -185,6 +185,20 @@ function comparableConfig({ UpdatedAt, ...config }) {
   return comparableValue(config);
 }
 
+function matchesPartialPlaybooks(observed, attempted) {
+  const { playbooks, ...rest } = observed;
+  const { playbooks: expected, ...intended } = attempted;
+  if (!Array.isArray(playbooks) || comparableValue(rest) !== comparableValue(intended)) return false;
+  const candidates = expected.map(comparableValue);
+  let next = 0;
+  return playbooks.every(playbook => {
+    const index = candidates.indexOf(comparableValue(playbook), next);
+    if (index === -1) return false;
+    next = index + 1;
+    return true;
+  });
+}
+
 export async function setAgentRunMode({ id, local, api, storage, confirm, now = () => new Date() }) {
   validateId(id);
   const before = await api.get(id);
@@ -250,14 +264,13 @@ export async function savePlaybook(playbook, { id, api, storage, confirm, newLog
   if (!saved) {
     throw new Error('Save verification failed. The current state could not be checked before rollback. The local backup is still available.');
   }
-  if (putFailed) {
-    const knownAgent = [before.Agent, agent].some(section => comparableValue(section) === comparableValue(saved.Agent));
-    const knownModel = [before.Model, model ?? before.Model]
-      .some(section => comparableValue(section) === comparableValue(saved.Model));
-    const otherSections = comparableConfig({ ...saved, Agent: before.Agent, Model: before.Model });
-    if (!knownAgent || !knownModel || otherSections !== comparableConfig(before)) {
-      throw new Error('Save verification failed. The agent has changes outside this save. The local backup is still available.');
-    }
+  const knownAgent = [before.Agent, agent].some(section => comparableValue(section) === comparableValue(saved.Agent)) ||
+    (!putFailed && !model && matchesPartialPlaybooks(saved.Agent, agent));
+  const knownModel = [before.Model, model ?? before.Model]
+    .some(section => comparableValue(section) === comparableValue(saved.Model));
+  const otherSections = comparableConfig({ ...saved, Agent: before.Agent, Model: before.Model });
+  if (!knownAgent || !knownModel || otherSections !== comparableConfig(before)) {
+    throw new Error('Save verification failed. The agent has changes outside this save. The local backup is still available.');
   }
   // The write API is unconditional. Check the observed version again before compensating.
   try {
