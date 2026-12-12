@@ -453,7 +453,7 @@ function confirmChange(action, { config, before, after, template, name, addScree
 }
 
 // The extension cannot see whether the account already saved a password, so it always offers the tab.
-function renderPasswordReminders(agentId, agentName, names, recordingId) {
+function renderPasswordReminders(agentId, agentName, names, recordingId, recordedLogin) {
   loginReminders.replaceChildren(...names.map(name => {
     const item = node('li', `Save the password for ${name} once. MIA reuses it on every agent with this login name. `);
     const open = node('button', 'Save password to agent');
@@ -469,7 +469,9 @@ function renderPasswordReminders(agentId, agentName, names, recordingId) {
       status.textContent = '';
       const requestId = crypto.randomUUID();
       item.dataset.loginRequest = requestId;
-      const result = await chrome.runtime.sendMessage({ kind: 'login.open', name, agentId, recordingId, requestId }).catch(() => null);
+      const confirmedRecording = names.length === 1 && name === recordedLogin ? recordingId : undefined;
+      const result = await chrome.runtime.sendMessage({ kind: 'login.open', name, agentId,
+        recordingId: confirmedRecording, requestId }).catch(() => null);
       if (result?.ok || item.dataset.loginRequest !== requestId) return;
       delete item.dataset.loginRequest;
       status.textContent = ' Type the password on the Logins tab.';
@@ -492,6 +494,7 @@ async function runMutation(action, trigger) {
   loginReminders.hidden = true;
   const id = selectAgent.value;
   const recordingId = recording?.id;
+  const recordedLogin = reviewedLogin;
   let showedDialog = false;
   try {
     await navigator.locks.request(`mia-agent:${id}`, async () => {
@@ -513,7 +516,7 @@ async function runMutation(action, trigger) {
       if (action === 'new') {
         const result = await createAgentWithPlaybook(playbook, { ...args, newLogin, templateId: id, name: newAgentName.value.trim() || playbook.name });
         setStatus('save-status', `Playbook saved and verified on ${result.name} (${shortId(result.id)}).`, 'success');
-        renderPasswordReminders(result.id, result.name, result.logins, recordingId);
+        renderPasswordReminders(result.id, result.name, result.logins, recordingId, recordedLogin);
         if (!result.logins.length) forgetCredential();
         return;
       }
@@ -522,7 +525,7 @@ async function runMutation(action, trigger) {
       setStatus('save-status', 'Playbook saved and verified.' +
         (rearm ? ' Stop and restart Google Meet listening to use this playbook from chat.' : ''), 'success');
       const agentName = agents.find(agent => agent.AgentConfigID === id)?.AgentName || 'Unnamed agent';
-      renderPasswordReminders(id, agentName, referencedLogins(playbook), recordingId);
+      renderPasswordReminders(id, agentName, referencedLogins(playbook), recordingId, recordedLogin);
       if (!referencedLogins(playbook).length) forgetCredential();
     });
     await refreshAgents();

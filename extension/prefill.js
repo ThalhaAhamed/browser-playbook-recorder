@@ -17,19 +17,31 @@
   const isPassword = (root, input) => type(input) === 'password' && !isOtherSecret(root, input);
 
   function findCard(root, name) {
-    const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const named = new RegExp(`(?:^|[^a-z0-9_-])${escaped}(?:$|[^a-z0-9_-])`, 'i');
-    let best;
+    const expected = name.toLowerCase();
+    const isNamedCard = (node, inputs) => {
+      const nameFields = inputs.filter(input => type(input) === 'text' &&
+        labelsOf(root, input).some(label => /^name\s*\*?$/i.test(label.trim())));
+      if (nameFields.length) return nameFields.length === 1 && nameFields[0].value.trim().toLowerCase() === expected;
+      const headings = node.querySelectorAll('h1, h2, h3, h4, h5, h6, [role="heading"]');
+      return [...headings].some(heading => heading.textContent.trim().toLowerCase()
+        .replace(/^login\s+\d+\s*[·:–-]\s*/, '') === expected);
+    };
+    const matches = new Set();
     for (const input of root.querySelectorAll('input')) {
       if (!isPassword(root, input)) continue;
       const boundary = input.closest('section, article, .card');
-      let node = input.parentElement;
-      while (node && node !== boundary && !named.test(node.textContent ?? '')) node = node.parentElement;
-      // The smallest container holding the name is that login's card, not the whole list.
-      if (!node || node === root || ['html', 'body', 'main'].includes(node.localName) || !named.test(node.textContent ?? '')) continue;
-      if (!best || node.querySelectorAll('*').length < best.querySelectorAll('*').length) best = node;
+      for (let node = input.parentElement; node && node !== root; node = node.parentElement) {
+        if (['html', 'body', 'main'].includes(node.localName)) break;
+        const inputs = [...node.querySelectorAll('input')];
+        if (inputs.filter(candidate => isPassword(root, candidate)).length !== 1) break;
+        if (isNamedCard(node, inputs)) {
+          matches.add(node);
+          break;
+        }
+        if (node === boundary) break;
+      }
     }
-    return best;
+    if (matches.size === 1) return [...matches][0];
   }
 
   function setValue(input, value) {
@@ -69,11 +81,13 @@
   const savedCount = text => [...text.replace(/\bno password saved yet\b/gi, '').matchAll(/saved|password set|updated/gi)].length;
   const errorCount = text => [...text.matchAll(/error|failed|invalid/gi)].length;
 
-  async function saveLogin(root, name, { card, userField, passwordField }, { username, password }) {
+  async function saveLogin(root, name, requestId, { card, userField, passwordField }, { username, password }) {
     const button = [...card.querySelectorAll(saveButtons)].find(canSave);
     if (!button) return { saved: false, reason: 'no-save-button' };
 
     await new Promise(resolve => requestAnimationFrame(resolve));
+    const approved = await chrome.runtime.sendMessage({ kind: 'login.submit', requestId });
+    if (!approved?.ok) return { saved: false, reason: 'unconfirmed' };
     if (!card.contains(button) || !canSave(button)) return { saved: false, reason: 'no-save-button' };
     if (findCard(root, name) !== card || !card.contains(userField) || !card.contains(passwordField) ||
         userField.value !== username || passwordField.value !== password || passwordField.disabled) {
@@ -110,10 +124,10 @@
       // The dashboard renders the Logins tab after it loads the agent.
       for (let tries = 0; tries < 50 && !findCard(document, name); tries++) await new Promise(r => setTimeout(r, 300));
       if (!findCard(document, name)) return;
-      const credential = await chrome.runtime.sendMessage({ kind: 'login.prefill' });
+      const credential = await chrome.runtime.sendMessage({ kind: 'login.prefill', requestId });
       const fields = fillLogin(document, name, credential ?? {});
       ok = Boolean(fields);
-      if (fields) ({ saved, reason } = await saveLogin(document, name, fields, credential));
+      if (fields) ({ saved, reason } = await saveLogin(document, name, requestId, fields, credential));
     } catch {
       if (ok) reason = 'unconfirmed';
     } finally {
