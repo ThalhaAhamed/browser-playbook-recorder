@@ -192,26 +192,36 @@ function copyToolForCreate(tool, fallbackName, missingToolHeaders) {
 
 const serverError = error => error?.status >= 500 && error.status <= 599;
 
-// After a 5xx the agent may still have been created. Find one with this name created in the last minute.
-async function recentlyCreated(api, name, now) {
-  const agents = await api.list();
-  return agents.find(agent => agent?.AgentName === name && Date.parse(agent.CreatedAt) >= now() - 60_000)?.AgentConfigID;
-}
+const checkDashboard = (status, name) => new Error(
+  `MeetStream had a server error (HTTP ${status}). Check the dashboard for an agent named ${name} before trying again.`);
+
+// A recovered agent must be new since just before the POST and match what this request asked for.
+const matchesRequest = (agent, body, playbook) => agent?.AgentName === body.agent_name && agent.Mode === body.mode &&
+  ['provider', 'model'].every(key => agent.Model?.[key] === body.model?.[key]) &&
+  agent.Agent?.playbooks?.length === 1 && verifySave({}, agent.Agent, playbook);
 
 // Retry a 5xx once with the same body, but never when the first attempt may already have created the agent.
-async function createOnce(api, body, now) {
+async function createOnce(api, body, playbook) {
+  let before;
+  try {
+    before = new Set((await api.list()).map(agent => agent?.AgentConfigID));
+  } catch {
+    // Without a snapshot a created agent cannot be told apart from an older one, so a 5xx is not retried.
+  }
   for (let attempt = 1; ; attempt++) {
     try {
       return await api.create(body);
     } catch (error) {
       if (!serverError(error)) throw error;
-      let existing;
+      if (!before) throw checkDashboard(error.status, body.agent_name);
+      let created;
       try {
-        existing = await recentlyCreated(api, body.agent_name, now);
+        created = (await api.list()).filter(agent => !before.has(agent?.AgentConfigID) && matchesRequest(agent, body, playbook));
       } catch {
-        throw new Error(`MeetStream had a server error (HTTP ${error.status}). Check the dashboard for an agent named ${body.agent_name} before trying again.`);
+        throw checkDashboard(error.status, body.agent_name);
       }
-      if (existing) return existing;
+      if (created.length === 1) return created[0].AgentConfigID;
+      if (created.length > 1) throw checkDashboard(error.status, body.agent_name);
       if (attempt === 2) {
         throw new Error(`MeetStream had a server error (HTTP ${error.status}). Nothing was created. Try again, or use Add to existing agent.`);
       }
@@ -232,8 +242,7 @@ function withLogin(agent, newLogin) {
   return { ...agent, logins: [...logins, loginMetadata(newLogin)] };
 }
 
-export async function createAgentWithPlaybook(playbook, { templateId, name = playbook?.name, api, confirm, newLogin,
-  now = Date.now }) {
+export async function createAgentWithPlaybook(playbook, { templateId, name = playbook?.name, api, confirm, newLogin }) {
   validatePlaybook(playbook);
   validateId(templateId);
   const agentName = typeof name === 'string' && name.trim();
@@ -279,7 +288,7 @@ export async function createAgentWithPlaybook(playbook, { templateId, name = pla
     ...(Transcriber == null || !pipeline ? {} : { transcriber: Transcriber }),
     ...(WakeWord == null || !pipeline ? {} : { wake_word: WakeWord }),
     agent
-  }, now);
+  }, playbook);
   let created;
   try {
     if (id !== templateId) created = await api.get(id);

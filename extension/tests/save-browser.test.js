@@ -329,7 +329,7 @@ test('creates a new agent from selected settings and verifies the new ID', async
     assert.equal(info.template.AgentConfigID, id);
     return true;
   } });
-  assert.deepEqual(calls, ['GET', 'POST', {
+  assert.deepEqual(calls, ['GET', 'GET', 'POST', {
     agent_name: 'Renamed agent', mode: 'pipeline', model: template.Model, voice: template.Voice,
     transcriber: template.Transcriber, wake_word: template.WakeWord,
     agent: { instructions: 'Keep these settings', tools: ['current_time', 'screen'], playbooks: [playbook],
@@ -347,7 +347,7 @@ test('defaults the agent name to the playbook name and preserves a single screen
   const result = await createAgentWithPlaybook(added, args);
   assert.equal(result.name, added.name);
   assert.deepEqual(result.logins, []);
-  assert.deepEqual(calls[2], { agent_name: added.name, mode: 'realtime', model: template.Model,
+  assert.deepEqual(calls[3], { agent_name: added.name, mode: 'realtime', model: template.Model,
     agent: { instructions: 'Keep these settings', tools: ['screen', 'current_time'], playbooks: [added] } });
 });
 
@@ -394,7 +394,7 @@ test('preserves unmasked headers without a confirmation or success warning', asy
     return true;
   } });
   assert.equal(toolCredentialsWarning(result.missingToolHeaders), '');
-  assert.deepEqual(calls[2].agent.custom_functions, [fn]);
+  assert.deepEqual(calls[3].agent.custom_functions, [fn]);
 });
 
 test('does not POST after cancellation or modify any agent when a new agent fails verification', async () => {
@@ -402,7 +402,7 @@ test('does not POST after cancellation or modify any agent when a new agent fail
   await assert.rejects(createAgentWithPlaybook(added, { ...args, confirm: () => false }), /cancelled/);
   assert.deepEqual(calls, ['GET']);
   await assert.rejects(createAgentWithPlaybook(added, args), /could not be verified.*new-agent/);
-  assert.deepEqual(calls.filter(item => typeof item === 'string'), ['GET', 'GET', 'POST', 'GET']);
+  assert.deepEqual(calls.filter(item => typeof item === 'string'), ['GET', 'GET', 'GET', 'POST', 'GET']);
 });
 
 test('omits empty tool headers and pipeline-only sections from a realtime create', async () => {
@@ -420,29 +420,51 @@ test('omits empty tool headers and pipeline-only sections from a realtime create
   assert.deepEqual(result.missingToolHeaders, [{ tool: 'only-secret', headers: ['Authorization'] }]);
 });
 
-function setupServerError(statuses, { createdAnyway = false } = {}) {
-  const now = () => Date.parse('2026-12-12T10:00:00Z');
+function setupServerError(statuses, { createdAnyway = false, alterCreated, failGet } = {}) {
   const template = { AgentConfigID: id, AgentName: 'Template', Mode: 'pipeline', Model: { provider: 'openai', model: 'fixture' },
     Agent: { tools: [] } };
-  // An older agent with the same name must not be mistaken for the one this save created.
-  const older = { AgentConfigID: 'older', AgentName: added.name, CreatedAt: '2026-12-12T09:50:00Z', Agent: {} };
+  // An identical agent that existed before this save must never be mistaken for the one it created.
+  const older = { AgentConfigID: 'older', AgentName: added.name, Mode: 'pipeline', Model: structuredClone(template.Model),
+    Agent: { playbooks: [added], tools: ['screen'] } };
   const posts = [];
+  let gets = 0;
   let created;
   const api = miaClient('test-key', async (url, request) => {
-    if (request.method === 'GET') return Response.json({ agent_configs: [template, older, ...(created ? [created] : [])] });
+    if (request.method === 'GET') {
+      gets++;
+      if (gets === failGet) return Response.json({ detail: 'Unavailable' }, { status: 503 });
+      return Response.json({ agent_configs: [template, older, ...(created ? [created] : [])] });
+    }
     assert.equal(request.method, 'POST');
     const body = JSON.parse(request.body);
     posts.push(body);
     const status = statuses.shift();
     if (status === 200 || createdAnyway) {
-      created = { AgentConfigID: `new-${posts.length}`, AgentName: body.agent_name, CreatedAt: new Date(now() - 5_000).toISOString(),
+      created = { AgentConfigID: `new-${posts.length}`, AgentName: body.agent_name, Mode: body.mode,
         Agent: structuredClone(body.agent), Model: structuredClone(body.model) };
+      alterCreated?.(created);
     }
     return status === 200 ? Response.json({ agent_config_id: created.AgentConfigID }) :
       Response.json({ detail: 'Internal server error' }, { status });
   });
-  return { posts, args: { templateId: id, api, confirm: () => true, now } };
+  return { posts, args: { templateId: id, api, confirm: () => true } };
 }
+
+test('does not adopt a new same-name agent that does not match the request', async () => {
+  const { posts, args } = setupServerError([500, 503], { createdAnyway: true,
+    alterCreated(config) { config.Model.model = 'other'; } });
+  await assert.rejects(createAgentWithPlaybook(added, args), /HTTP 503\)\. Nothing was created/);
+  assert.equal(posts.length, 2);
+});
+
+test('does not retry a server error when the agent list could not be read first', async () => {
+  // The first GET loads the template; the second is the snapshot taken just before the POST.
+  const { posts, args } = setupServerError([500, 200], { failGet: 2 });
+  await assert.rejects(createAgentWithPlaybook(added, args), {
+    message: `MeetStream had a server error (HTTP 500). Check the dashboard for an agent named ${added.name} before trying again.`
+  });
+  assert.equal(posts.length, 1);
+});
 
 test('retries a server error once with the same body', async () => {
   const { posts, args } = setupServerError([500, 200]);
@@ -672,7 +694,7 @@ test('creates a new agent without inheriting the template’s my-browser prompt'
   const { template, calls, args } = setupCreate();
   template.Model.system_prompt = managedPrompt;
   await createAgentWithPlaybook(added, args);
-  assert.deepEqual(calls[2].model, { ...template.Model, system_prompt: 'Keep this prompt.' });
+  assert.deepEqual(calls[3].model, { ...template.Model, system_prompt: 'Keep this prompt.' });
   assert.equal(template.Model.system_prompt, managedPrompt);
 });
 

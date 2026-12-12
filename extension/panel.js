@@ -56,8 +56,11 @@ const agentLabel = config => `${config.AgentName || 'Unnamed agent'} (${shortId(
 const createsAgent = () => Boolean(recording) && destination.value === 'new';
 // The typed name is converted to the saved format; an empty field has no name yet.
 const savedName = () => playbookName.value.trim() ? formatPlaybookName(playbookName.value) : '';
-const takenNames = () => createsAgent() ? [] :
-  (agents.find(config => config.AgentConfigID === selectAgent.value)?.Agent?.playbooks ?? []).map(item => item?.name);
+// An invalid stored list counts as empty here; mergePlaybook rejects it when saving.
+const takenNames = () => {
+  const playbooks = createsAgent() ? [] : agents.find(config => config.AgentConfigID === selectAgent.value)?.Agent?.playbooks;
+  return Array.isArray(playbooks) ? playbooks.map(item => item?.name) : [];
+};
 const selectedRunAgent = () => agents.find(config => config.AgentConfigID === runAgent.value);
 
 function setStatus(id, message, state = 'neutral') {
