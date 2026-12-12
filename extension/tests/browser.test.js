@@ -144,6 +144,24 @@ test('Chrome loads the unpacked extension and records a single tab across naviga
   assert.equal(await panel.$eval('#name-preview:not([hidden])', preview => preview.textContent), 'Saved as: fixture-playbook');
   assert.equal(await panel.$eval('#agent-name', input => input.placeholder), 'fixture-playbook');
   await panel.type('#agent-name', 'New Fixture Agent');
+  const setDescription = text => panel.$eval('#description', (field, value) => {
+    const before = field.value;
+    field.value = value ?? before;
+    field.dispatchEvent(new Event('input', { bubbles: true }));
+    const counter = document.querySelector('#description-count');
+    return { before, counter: counter.textContent, state: counter.dataset.state, warning: counter.classList.contains('warning'),
+      invalid: field.getAttribute('aria-invalid'), save: document.querySelector('#save').disabled,
+      hint: document.querySelector('#save-hint').textContent };
+  }, text);
+  const tooLong = 'Description is too long: MeetStream accepts up to 500 characters.';
+  const over = await setDescription('d'.repeat(501));
+  assert.deepEqual({ ...over, before: undefined }, { before: undefined, counter: `501 / 500. ${tooLong}`, state: 'error',
+    warning: false, invalid: 'true', save: true, hint: tooLong });
+  assert.ok([...over.before].length <= 500, 'the drafted description fits MeetStream');
+  assert.deepEqual(await setDescription('d'.repeat(480)).then(({ counter, state, warning, invalid }) => ({ counter, state, warning, invalid })),
+    { counter: '480 / 500', state: 'neutral', warning: true, invalid: null });
+  await setDescription(over.before);
+  assert.equal(await panel.$eval('#description', field => field.getAttribute('aria-invalid')), null);
   assert.equal(await panel.$eval('#save-hint', hint => hint.hidden), true);
   await panel.$eval('#save', button => button.click());
   await panel.waitForSelector('#confirm[open]', { timeout: 5_000 });

@@ -151,6 +151,24 @@ export function miaClient(apiKey, fetchImpl = fetch) {
   };
 }
 
+// MeetStream rejects playbook descriptions over 500 characters. Count code points, as the server does.
+export const descriptionLimit = 500;
+export const descriptionTooLong = 'Description is too long: MeetStream accepts up to 500 characters.';
+export const descriptionLength = value => [...String(value ?? '')].length;
+
+function assertDescriptionFits(description) {
+  if (descriptionLength(description) > descriptionLimit) throw new Error(descriptionTooLong);
+}
+
+// Fit a drafted description into the limit, cutting at a word boundary and ending with an ellipsis.
+export function fitDescription(value) {
+  const characters = [...String(value ?? '')];
+  if (characters.length <= descriptionLimit) return characters.join('');
+  const cut = characters.slice(0, descriptionLimit - 1).join('');
+  const space = cut.lastIndexOf(' ');
+  return `${(space > 0 ? cut.slice(0, space) : cut).trimEnd()}…`;
+}
+
 const trimName = value => value.replace(/^[-_]+|[-_]+$/g, '');
 
 // Mia types `run <name>` in chat, so names are 1–40 lowercase letters, digits, - or _.
@@ -239,6 +257,7 @@ function withLogin(agent, newLogin) {
 
 export async function createAgentWithPlaybook(playbook, { templateId, name = playbook?.name, api, confirm, newLogin }) {
   validatePlaybook(playbook);
+  assertDescriptionFits(playbook.description);
   validateId(templateId);
   const agentName = typeof name === 'string' && name.trim();
   if (!agentName) throw new Error('Enter a name for the new agent.');
@@ -454,6 +473,7 @@ export async function setAgentRunMode({ id, local, api, storage, confirm, now = 
 
 export async function savePlaybook(playbook, { id, api, storage, confirm, newLogin, now = () => new Date() }) {
   validatePlaybook(playbook);
+  assertDescriptionFits(playbook.description);
   validateId(id);
   const before = await api.get(id);
   const agent = mergePlaybook(withLogin(before.Agent, newLogin), playbook);

@@ -3,8 +3,9 @@ import { draftDescription, nextDescription } from './lib/describe.js';
 import { hasSignIn, loginNamePattern, newLoginFor, referencedLogins, singleSignIn } from './lib/logins.js';
 import { convertForReview, privateWarning } from './lib/review.js';
 import { normalizePacing, pacingSetting } from './lib/runner.js';
-import { availablePlaybookName, createAgentWithPlaybook, formatPlaybookName, hasMyBrowserBlock, keySetting, miaClient,
-  restoreLastBackup, savePlaybook, setAgentRunMode, toolCredentialsWarning } from './lib/save-browser.js';
+import { availablePlaybookName, createAgentWithPlaybook, descriptionLength, descriptionLimit, descriptionTooLong,
+  fitDescription, formatPlaybookName, hasMyBrowserBlock, keySetting, miaClient, restoreLastBackup, savePlaybook,
+  setAgentRunMode, toolCredentialsWarning } from './lib/save-browser.js';
 import { shouldWarnAboutVision } from './lib/vision.js';
 
 const byId = id => document.getElementById(id);
@@ -102,8 +103,18 @@ function updateControls() {
   const name = savedName();
   byId('name-preview-value').textContent = name;
   byId('name-preview').hidden = !name;
+  // Live description counter: warning colour near the limit, error colour and a blocked Save above it.
+  const length = descriptionLength(description.value);
+  const tooLong = length > descriptionLimit;
+  const counter = byId('description-count');
+  counter.textContent = tooLong ? `${length} / ${descriptionLimit}. ${descriptionTooLong}` : `${length} / ${descriptionLimit}`;
+  counter.classList.toggle('warning', !tooLong && length > descriptionLimit - 50);
+  counter.dataset.state = tooLong ? 'error' : 'neutral';
+  if (tooLong) description.setAttribute('aria-invalid', 'true');
+  else description.removeAttribute('aria-invalid');
   const saveHint = stopRecordingHint ||
     (!name ? 'Add a playbook name.'
+      : tooLong ? descriptionTooLong
       : takenNames().includes(name) ? `${name} is already on this agent. Try ${availablePlaybookName(name, takenNames())}.`
       : !selectAgent.value ? (createsAgent() ? 'Choose a template agent.' : 'Choose an existing agent.')
       : conversionError ? 'Resolve the recording error.'
@@ -322,7 +333,7 @@ function renderReview() {
     return;
   }
   if (reviewedId !== recording.id) {
-    description.value = nextDescription(description.value, descriptionWritten, draftDescription(recording, { name: savedName() }));
+    description.value = nextDescription(description.value, descriptionWritten, fitDescription(draftDescription(recording, { name: savedName() })));
   }
   reviewedId = recording.id;
   reviewedLogin = login;
@@ -672,10 +683,11 @@ playbookName.addEventListener('input', () => {
   updateControls();
 });
 selectAgent.addEventListener('change', renderLogins);
-description.addEventListener('input', () => { descriptionWritten = true; });
+description.addEventListener('input', () => { descriptionWritten = true; updateControls(); });
 byId('redraft').addEventListener('click', () => {
   if (!recording || recording.active) return;
-  description.value = draftDescription(recording, { name: savedName() });
+  description.value = fitDescription(draftDescription(recording, { name: savedName() }));
+  updateControls();
   descriptionWritten = false;
 });
 selectLogin.addEventListener('change', () => { renderNewLogin(); renderReview(); updateControls(); });

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { availablePlaybookName, createAgentWithPlaybook, formatPlaybookName, hasCurrentMyBrowserSetup, hasMyBrowserBlock, miaClient, restoreLastBackup, savePlaybook,
+import { availablePlaybookName, createAgentWithPlaybook, descriptionLimit, descriptionTooLong, fitDescription, formatPlaybookName, hasCurrentMyBrowserSetup, hasMyBrowserBlock, miaClient, restoreLastBackup, savePlaybook,
   setAgentRunMode, toolCredentialsWarning } from '../lib/save-browser.js';
 
 const existing = { name: 'existing', description: '', steps: [{ type: 'say', text: 'Earlier playbook' }] };
@@ -726,4 +726,30 @@ test('suggests the next free playbook name when the converted name is taken', ()
   assert.equal(availablePlaybookName('alert-tour', ['alert-tour', 'alert-tour-2']), 'alert-tour-3');
   const long = 'c'.repeat(40);
   assert.equal(availablePlaybookName(long, [long]), `${'c'.repeat(38)}-2`);
+});
+
+test('saves a 500-character description and blocks 501 before any write', async () => {
+  const fits = { ...added, description: 'd'.repeat(descriptionLimit) };
+  const tooLong = { ...added, description: 'd'.repeat(descriptionLimit + 1) };
+  const created = setupCreate();
+  await assert.rejects(createAgentWithPlaybook(tooLong, created.args), { message: descriptionTooLong });
+  assert.equal(created.calls.includes('POST'), false);
+  assert.equal((await createAgentWithPlaybook(fits, created.args)).id, 'new-agent');
+  const saved = setup();
+  await assert.rejects(savePlaybook(tooLong, saved.args), { message: descriptionTooLong });
+  assert.equal(saved.puts.length, 0);
+  await savePlaybook(fits, saved.args);
+  assert.equal(saved.puts.length, 1);
+});
+
+test('keeps drafted descriptions within 500 characters at a word boundary', async () => {
+  const { draftDescription } = await import('../lib/describe.js');
+  const short = 'Run when someone asks.';
+  assert.equal(fitDescription(short), short);
+  assert.equal(fitDescription('x'.repeat(descriptionLimit)), 'x'.repeat(descriptionLimit));
+  const long = fitDescription('word '.repeat(150));
+  assert.ok([...long].length <= descriptionLimit);
+  assert.match(long, /word…$/);
+  const draft = fitDescription(draftDescription({ titles: ['T'.repeat(800)], steps: [] }, { name: 'n'.repeat(800) }));
+  assert.ok([...draft].length <= descriptionLimit);
 });
