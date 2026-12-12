@@ -1,6 +1,6 @@
 // Keep this pattern aligned with stripSecrets in src/core/convert.js.
 const passwordPattern = /pass(word|code)?|pwd|secret|token|api.?key/i;
-const otherSecretPattern = /(?:^|[^a-z0-9])(?:t?otp[a-z0-9]*|pin(?:code|number|input|field|entry|value|digit|[0-9])*|(?:cvv|cvc|csc)[0-9]*|one[-_ ]?time(?:[-_ ]?code)?|card[-_ ]?(?:number|code|security)|(?:security|verification)[-_ ]?code|[a-z]*(?:otp|pin)|(?:mfa|2fa|auth|sms|login|access|verify)[-_ ]?code|digit[-_ ]?code)(?=$|[^a-z0-9])|^#?code$/i;
+const otherSecretPattern = /(?:^|[^a-z0-9])(?:t?otp[a-z0-9]*|pin(?:code|number|input|field|entry|value|digit|[0-9])*|(?:cvv|cvc|csc)[0-9]*|one[-_ ]?time(?:[-_ ]?code)?|card[-_ ]?(?:number|code|security)|(?:security|verification)[-_ ]?code|[a-z]*(?:otp|pin)|(?:mfa|2fa|auth|sms|login|access|verify)[-_ ]?code|digit[-_ ]?code)(?=$|[^a-z0-9])|(?:^|[#/"'=])code(?=$|["'\]])/i;
 const secretPattern = new RegExp(passwordPattern.source + '|' + otherSecretPattern.source, 'i');
 const splitIdentifier = value => value.replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2').replace(/([a-z0-9])([A-Z])/g, '$1 $2');
 const navigationKeys = new Set(['Enter', 'Tab']);

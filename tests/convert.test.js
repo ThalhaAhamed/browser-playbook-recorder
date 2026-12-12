@@ -154,7 +154,7 @@ const secretNames = ['userpin', 'newpin', 'cardpin', 'mfaotp', 'smsotp', 'mfa_co
 const plainNames = ['shipping_address', 'spinner', 'opinion', 'zipcode', 'postal_code', 'promo_code', 'coupon_code'];
 
 test('rejects lowercase PIN/OTP compounds and generic code fields but converts look-alikes', () => {
-  for (const name of [...secretNames.map(name => '#' + name), 'aria/Enter the 6-digit code']) {
+  for (const name of [...secretNames.map(name => '#' + name), 'aria/Enter the 6-digit code', 'aria/Code', 'input#code', '[name="code"]']) {
     assert.throws(() => mapRecording({ steps: [{ type: 'change', selectors: [[name]], value: '4821' }] }, flags), /Logins tab/, name);
   }
   for (const name of plainNames) {
