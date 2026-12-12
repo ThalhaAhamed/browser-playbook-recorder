@@ -147,3 +147,22 @@ test('review collapses recorded focus actions and an Enter submit into a login',
   assert.equal(result.report.length, steps.length);
   assert.match(result.report[4], /^5\. keyUp.*replaced-by-login/);
 });
+
+const secretNames = ['userpin', 'newpin', 'cardpin', 'mfaotp', 'smsotp', 'mfa_code', 'auth_code', '2fa_code', 'code', 'cvv2', 'totpCode'];
+const plainNames = ['shipping_address', 'spinner', 'opinion', 'zipcode', 'postal_code', 'promo_code', 'coupon_code'];
+
+test('classifies lowercase PIN/OTP compounds and generic code fields as other secrets', () => {
+  for (const name of secretNames) {
+    assert.equal(isSecret({ type: 'text', name, css: '#' + name }), true, name);
+    assert.equal(isSignInPassword({ type: 'password', name }), false, name);
+  }
+  const label = { accessibleName: 'Enter the 6-digit code' };
+  assert.equal(isSecret({ ...label, type: 'text' }), true);
+  assert.equal(isSignInPassword({ ...label, type: 'password' }), false);
+  for (const name of plainNames) assert.equal(isSecret({ type: 'text', name, css: '#' + name }), false, name);
+  for (const field of [{ placeholder: 'Passcode' }, { accessibleName: 'Security password' }, { name: 'discard_pw' }, { name: 'password' }]) {
+    assert.equal(isSignInPassword({ ...field, type: 'password' }), true, JSON.stringify(field));
+  }
+  assert.deepEqual(makeStep({ type: 'navigate', url: 'https://example.test/?newpin=1&mfa_code=2&smsotp=3&zipcode=4' }),
+    { type: 'navigate', url: 'https://example.test/?zipcode=4' });
+});
