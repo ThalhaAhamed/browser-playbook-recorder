@@ -1599,3 +1599,46 @@ test('refuses to run while the recorder is active', { timeout: 45_000 }, async t
   assert.equal(await run.tab.$eval('#ready', node => node.textContent), 'Ready');
   assert.deepEqual(await run.message('recorder.stop'), { ok: true });
 });
+
+test('adds a saved playbook to the Run picker without a manual refresh', { timeout: 45_000 }, async t => {
+  const loaded = await launchExtension(t);
+  if (!loaded) return;
+  const { browser, extensionId } = loaded;
+  const panel = await browser.newPage();
+  await panel.evaluateOnNewDocument(() => {
+    const agent = { AgentConfigID: 'save-fixture', AgentName: 'Save fixture', UpdatedAt: 'initial',
+      Agent: { playbooks: [{ name: 'existing', description: '', steps: [{ type: 'say', text: 'Existing' }] }] } };
+    globalThis.fetch = async (url, request) => {
+      if (url !== 'https://api.meetstream.ai/api/v1/mia') throw new Error('Unexpected fixture request.');
+      if (request.method === 'GET') return Response.json({ agent_configs: [agent] });
+      const body = JSON.parse(request.body);
+      if (request.method !== 'PUT' || body.agent_config_id !== agent.AgentConfigID) {
+        throw new Error('Unexpected fixture write.');
+      }
+      agent.Agent = body.agent;
+      agent.UpdatedAt = 'saved';
+      return new Response(null, { status: 200 });
+    };
+  });
+  await panel.goto(`chrome-extension://${extensionId}/panel.html`);
+  await panel.evaluate(async () => {
+    await chrome.storage.session.set({ recording: { id: 'save-recording', active: false, title: 'Save fixture',
+      steps: [{ type: 'navigate', url: 'https://example.test/' }] } });
+    await chrome.storage.local.set({ apiKey: 'save-fixture-key' });
+  });
+  await panel.reload();
+  await panel.waitForSelector('#run-agent option[value="save-fixture"]', storedStep);
+  await panel.select('#run-agent', 'save-fixture');
+  await panel.select('#run-playbook', '0');
+  await panel.select('#destination', 'existing');
+  await panel.select('#agent', 'save-fixture');
+  await panel.type('#name', 'new-demo');
+  await panel.waitForSelector('#save:enabled', { ...storedStep, visible: true });
+  await panel.$eval('#save', button => button.click());
+  await panel.waitForSelector('#confirm[open]', storedStep);
+  await panel.click('#confirm-action');
+  await panel.waitForFunction(() => [...document.querySelector('#run-playbook').options]
+    .some(option => option.textContent === 'new-demo'), storedStep);
+  assert.equal(await panel.$eval('#run-playbook', picker => picker.selectedOptions[0].textContent), 'existing');
+  await waitPanelText(panel, '#save-status', 'Playbook saved and verified.');
+});

@@ -505,6 +505,7 @@ async function runMutation(action, trigger) {
       renderPasswordReminders(id, referencedLogins(playbook));
       if (!referencedLogins(playbook).length) forgetCredential();
     });
+    await refreshAgents();
   } catch (error) {
     setStatus('save-status', error.message, 'error');
   } finally {
