@@ -6,6 +6,7 @@ import { createAgentWithPlaybook, hasCurrentMyBrowserSetup, hasMyBrowserBlock, m
 const existing = { name: 'existing', description: '', steps: [{ type: 'say', text: 'Earlier playbook' }] };
 const added = { name: 'new-playbook', description: '', steps: [{ type: 'say', text: 'New playbook' }] };
 const id = 'agent-001';
+const managedPrompt = 'Keep this prompt.\n\n[browser-playbook-recorder:my-browser]\nRun existing.\n[/browser-playbook-recorder:my-browser]';
 
 function fakeStorage() {
   const values = {};
@@ -17,7 +18,7 @@ function fakeStorage() {
   };
 }
 
-function setup({ afterPut } = {}) {
+function setup({ beforePut, afterPut } = {}) {
   const config = { AgentConfigID: id, AgentName: 'Repeated name', UpdatedAt: 'initial',
     Model: { provider: 'fixture', system_prompt: 'Keep this system prompt.', options: { temperature: 0.1 } },
     Voice: { voice_id: 'fixture' }, Agent: {
@@ -39,6 +40,7 @@ function setup({ afterPut } = {}) {
     assert.equal(data.agent_config_id, id);
     payloads.push(structuredClone(data));
     puts.push(structuredClone(data.agent));
+    beforePut?.(puts.length);
     config.Agent = data.agent;
     if (data.model) config.Model = data.model;
     config.UpdatedAt = `version-${puts.length}`;
@@ -50,19 +52,81 @@ function setup({ afterPut } = {}) {
   return { config, original, other, puts, payloads, storage, args };
 }
 
-test('backs up before confirming and preserves existing playbooks and full Agent data', async () => {
-  const { config, original, other, puts, storage, args } = setup();
+test('backs up only after confirmation and preserves existing playbooks and full Agent data', async () => {
+  const { config, original, other, puts, payloads, storage, args } = setup();
+  const earlier = { ...original, UpdatedAt: 'earlier' };
+  const earlierKey = `agent-backup:${id}:2025-12-31T00:00:00.000Z:fixture`;
+  await storage.set({ [earlierKey]: earlier });
+  await assert.rejects(savePlaybook(added, { ...args, confirm: () => false }), /Save cancelled/);
+  assert.deepEqual(storage.values, { [earlierKey]: earlier });
   const key = await savePlaybook(added, { ...args, confirm: async info => {
     assert.equal(info.config.AgentConfigID, id);
     assert.deepEqual([info.before, info.after], [1, 2]);
-    assert.deepEqual(Object.values(storage.values), [original]);
+    assert.deepEqual(storage.values, { [earlierKey]: earlier });
     assert.equal(puts.length, 0);
     return true;
   } });
   assert.match(key, /^agent-backup:agent-001:\d{4}-\d{2}-\d{2}T/);
+  assert.deepEqual(storage.values, { [earlierKey]: earlier, [key]: original });
   assert.deepEqual(config.Agent, { ...original.Agent, playbooks: [existing, added] });
   assert.deepEqual(other.Agent, original.Agent);
   assert.equal(puts.length, 1);
+  assert.deepEqual(payloads, [{ agent_config_id: id, agent: config.Agent }]);
+});
+
+test('appends the new playbook to a my-browser agent and refreshes its prompt', async () => {
+  const { config, original, payloads, args } = setup();
+  config.Model.system_prompt = managedPrompt;
+  await savePlaybook(added, args);
+  assert.equal(hasCurrentMyBrowserSetup(config), true);
+  assert.match(config.Model.system_prompt, /^new-playbook: /m);
+  assert.match(config.Model.system_prompt, /^Keep this prompt\./);
+  assert.deepEqual(payloads, [{
+    agent_config_id: id, agent: { ...original.Agent, playbooks: [existing, added] },
+    model: { ...original.Model, system_prompt: config.Model.system_prompt }
+  }]);
+});
+
+test('rejects an invalid my-browser playbook list before writing or backing up', async () => {
+  const { config, payloads, storage, args } = setup();
+  config.Model.system_prompt = managedPrompt;
+  config.Agent.playbooks = [{ ...existing, name: 'invalid name' }];
+  await assert.rejects(savePlaybook(added, args), /invalid saved playbook list/);
+  assert.deepEqual(payloads, []);
+  assert.deepEqual(storage.values, {});
+});
+
+test('rolls back both sections if the appended playbook is saved with a stale my-browser prompt', async () => {
+  const { config, payloads, args } = setup({
+    afterPut(current, count) { if (count === 1) current.Model.system_prompt = managedPrompt; }
+  });
+  config.Model.system_prompt = managedPrompt;
+  const before = structuredClone(config);
+  await assert.rejects(savePlaybook(added, args), /restored from backup/);
+  assert.equal(payloads.length, 2);
+  assert.deepEqual(payloads[1], { agent_config_id: id, agent: before.Agent, model: before.Model });
+  assert.deepEqual(config.Agent, before.Agent);
+  assert.deepEqual(config.Model, before.Model);
+});
+
+test('accepts a save PUT that applied before the request failed', async () => {
+  const { config, payloads, storage, args } = setup({
+    afterPut() { throw new Error('Connection closed after write'); }
+  });
+  const key = await savePlaybook(added, args);
+  assert.deepEqual(config.Agent.playbooks, [existing, added]);
+  assert.equal(payloads.length, 1);
+  assert.deepEqual(storage.values[key].Agent.playbooks, [existing]);
+});
+
+test('rolls back a save PUT that failed before applying', async () => {
+  const { config, original, payloads, args } = setup({
+    beforePut(count) { if (count === 1) throw new Error('Connection closed before write'); }
+  });
+  await assert.rejects(savePlaybook(added, args), /restored from backup/);
+  assert.equal(payloads.length, 2);
+  assert.deepEqual(payloads[1], { agent_config_id: id, agent: original.Agent });
+  assert.deepEqual(config.Agent, original.Agent);
 });
 
 test('aborts on UpdatedAt changes after confirmation and retains the backup', async () => {
@@ -298,7 +362,33 @@ test('asks for confirmation with restoresModel true only when the backed-up Mode
   assert.equal(payloads.length, 0);
 });
 
-const managedPrompt = 'Keep this prompt.\n\n[browser-playbook-recorder:my-browser]\nRun existing.\n[/browser-playbook-recorder:my-browser]';
+test('accepts a restore PUT that applied before the request failed', async () => {
+  const { config, original, payloads, storage, args } = setup({
+    afterPut() { throw new Error('Connection closed after write'); }
+  });
+  await storage.set({ 'agent-backup:agent-001:fixture': original });
+  config.Agent.playbooks = [added];
+  config.Model.system_prompt = 'Changed prompt';
+  await restoreLastBackup(args);
+  assert.equal(payloads.length, 1);
+  assert.deepEqual(config.Agent, original.Agent);
+  assert.deepEqual(config.Model, original.Model);
+});
+
+test('reports verification failure when a restore PUT fails before applying', async () => {
+  const { config, original, payloads, storage, args } = setup({
+    beforePut() { throw new Error('Connection closed before write'); }
+  });
+  const key = 'agent-backup:agent-001:fixture';
+  await storage.set({ [key]: original });
+  config.Agent.playbooks = [added];
+  await assert.rejects(restoreLastBackup(args), {
+    message: 'Restore verification failed. The local backup is still available.'
+  });
+  assert.equal(payloads.length, 1);
+  assert.deepEqual(config.Agent.playbooks, [added]);
+  assert.deepEqual(storage.values[key], original);
+});
 
 test('creates a new agent without inheriting the template’s my-browser prompt', async () => {
   const { template, calls, args } = setupCreate();
