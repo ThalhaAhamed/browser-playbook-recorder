@@ -222,31 +222,56 @@ export async function savePlaybook(playbook, { id, api, storage, confirm, newLog
   validatePlaybook(playbook);
   validateId(id);
   const before = await api.get(id);
-  const backupKey = await keepBackup(storage, before, now);
   const agent = mergePlaybook(withLogin(before.Agent, newLogin), playbook);
   const keptLogins = (agent.logins ?? []).map(login => login?.name);
-  if (!await confirm({ config: before, before: agent.playbooks.length - 1, after: agent.playbooks.length })) {
+  let model;
+  if (hasMyBrowserBlock(before)) {
+    const instructions = browserInstructions(agent);
+    if (instructions === undefined) throw new Error('The agent has an invalid saved playbook list.');
+    model = { ...before.Model, system_prompt: updatePrompt(before.Model.system_prompt, instructions) };
+  }
+  if (!await confirm({ config: before, before: agent.playbooks.length - 1, after: agent.playbooks.length,
+    updatesMyBrowserPrompt: Boolean(model) })) {
     throw new Error('Save cancelled.');
   }
+  const backupKey = await keepBackup(storage, before, now);
   await assertUnchanged(api, before);
-  await api.put(id, agent);
-
-  let verified = false;
   try {
-    const saved = (await api.get(id)).Agent;
-    verified = verifySave(before.Agent, saved, playbook) && hasLogins(saved, keptLogins);
+    await api.put(id, agent, model);
   } catch {
-    // An unsuccessful GET also means the write could not be verified.
+    // A failed response can arrive after the service applied all or part of the write.
   }
-  if (!verified) {
-    try {
-      await api.put(id, before.Agent);
-    } catch {
-      throw new Error('Save verification failed and the restore request failed. The local backup is still available.');
-    }
-    throw new Error('Save verification failed. The agent was restored from backup.');
+
+  const saved = await api.get(id).catch(() => null);
+  if (saved && verifySave(before.Agent, saved.Agent, playbook) && hasLogins(saved.Agent, keptLogins) &&
+      (!model || hasCurrentMyBrowserSetup(saved))) return backupKey;
+  if (!saved) {
+    throw new Error('Save verification failed. The current state could not be checked before rollback. The local backup is still available.');
   }
-  return backupKey;
+  const knownAgent = [before.Agent, agent].some(section => comparableValue(section) === comparableValue(saved.Agent));
+  const knownModel = [before.Model, model ?? before.Model]
+    .some(section => comparableValue(section) === comparableValue(saved.Model));
+  const otherSections = comparableConfig({ ...saved, Agent: before.Agent, Model: before.Model });
+  if (!knownAgent || !knownModel || otherSections !== comparableConfig(before)) {
+    throw new Error('Save verification failed. The agent has changes outside this save. The local backup is still available.');
+  }
+  // The write API is unconditional. Check the observed version again before compensating.
+  try {
+    await assertUnchanged(api, saved);
+  } catch {
+    throw new Error('Save verification failed. The agent version could not be confirmed before rollback. The local backup is still available.');
+  }
+  try {
+    await api.put(id, before.Agent, model ? before.Model : undefined);
+  } catch {
+    // Verify the rollback even if its response was lost.
+  }
+  const restored = await api.get(id).catch(() => null);
+  if (!restored || comparableValue(restored.Agent) !== comparableValue(before.Agent) ||
+      (model && comparableValue(restored.Model) !== comparableValue(before.Model))) {
+    throw new Error('Save verification failed and the restore could not be verified. The local backup is still available.');
+  }
+  throw new Error('Save verification failed. The agent was restored from backup.');
 }
 
 export async function restoreLastBackup({ id, api, storage, confirm }) {
@@ -262,7 +287,11 @@ export async function restoreLastBackup({ id, api, storage, confirm }) {
   if (!await confirm({ config: current, before: current.Agent.playbooks?.length ?? 0,
     after: backup.Agent.playbooks?.length ?? 0, restoresModel: model !== undefined })) throw new Error('Restore cancelled.');
   await assertUnchanged(api, current);
-  await api.put(id, backup.Agent, model);
+  try {
+    await api.put(id, backup.Agent, model);
+  } catch {
+    // The read-back determines whether the backup took effect.
+  }
   const saved = await api.get(id).catch(() => null);
   if (!saved || comparableValue(saved.Agent) !== comparableValue(backup.Agent) ||
       comparableValue(saved.Model) !== comparableValue(expectedModel)) {

@@ -420,7 +420,7 @@ async function refreshAgents() {
   }
 }
 
-function confirmChange(action, { config, before, after, template, name, addScreen, restoresModel }) {
+function confirmChange(action, { config, before, after, template, name, addScreen, restoresModel, updatesMyBrowserPrompt }) {
   const dialog = byId('confirm');
   const title = { new: 'Create a new agent?', existing: 'Add playbook to this agent?', restore: 'Restore last backup?',
     'setup-local': 'Set up agent for my browser?', 'setup-meeting': "Set up agent for MIA's browser?" };
@@ -434,6 +434,9 @@ function confirmChange(action, { config, before, after, template, name, addScree
   byId('confirm-title').textContent = title[action];
   byId('confirm-agent').textContent = action === 'new' ? `Create ${name} using ${agentLabel(template)} as the template.` : agentLabel(config);
   byId('confirm-count').textContent = changes[action] ?? (action === 'new' ? 'Playbooks 0 → 1' : `Playbooks ${before} → ${after}`);
+  if (updatesMyBrowserPrompt) {
+    byId('confirm-count').textContent += ' Updates Mia’s system prompt for My browser using the saved playbook names and descriptions.';
+  }
   byId('confirm-description').hidden = action !== 'restore';
   byId('confirm-model-description').hidden = action !== 'restore' || !restoresModel;
   byId('confirm-action').textContent = label[action];
@@ -501,10 +504,13 @@ async function runMutation(action, trigger) {
         return;
       }
       await savePlaybook(playbook, { ...args, newLogin });
-      setStatus('save-status', 'Playbook saved and verified.', 'success');
+      const rearm = listening?.active && listening.agentId === id;
+      setStatus('save-status', 'Playbook saved and verified.' +
+        (rearm ? ' Stop and restart Google Meet listening to use this playbook from chat.' : ''), 'success');
       renderPasswordReminders(id, referencedLogins(playbook));
       if (!referencedLogins(playbook).length) forgetCredential();
     });
+    await refreshAgents();
   } catch (error) {
     setStatus('save-status', error.message, 'error');
   } finally {
