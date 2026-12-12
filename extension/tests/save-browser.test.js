@@ -446,10 +446,7 @@ test('sets up both browser modes using whole sections and replaces a stale playb
 
 test('restores both stored sections when run-mode setup verification fails', async () => {
   const { config, original, payloads, storage, args } = setup({ toolCredentials: true, afterPut(config, count) {
-    if (count === 1) {
-      delete config.Model.options;
-      config.Agent.playbooks = [];
-    }
+    if (count === 1) config.Agent = structuredClone(original.Agent);
   } });
   await assert.rejects(setAgentRunMode({ ...args, local: true }), /Model and Agent sections were restored from backup/);
   assert.equal(payloads.length, 2);
@@ -473,7 +470,7 @@ test('accepts a run-mode PUT that applied before the request failed', async () =
 test('restores and verifies both sections when a throwing PUT only partly applied', async () => {
   const { config, original, payloads, args } = setup({ afterPut(current, count) {
     if (count === 1) {
-      current.Agent.playbooks = [];
+      current.Agent = structuredClone(original.Agent);
       throw new Error('Connection closed during write');
     }
   } });
@@ -520,13 +517,30 @@ test('retries a transient setup read failure before rolling back a partial write
         throw new Error('The first post-write read failed.');
       }
     },
-    afterPut(current, count) { if (count === 1) current.Agent.playbooks = []; }
+    afterPut(current, count) { if (count === 1) current.Agent = structuredClone(original.Agent); }
   });
   await assert.rejects(setAgentRunMode({ ...args, local: true }), /Model and Agent sections were restored from backup/);
   assert.equal(failedRead, true);
   assert.equal(payloads.length, 2);
   assert.deepEqual(config.Agent, original.Agent);
   assert.deepEqual(config.Model, original.Model);
+});
+
+test('preserves unrelated changes found after a transient setup read failure', async () => {
+  let failedRead = false;
+  const { config, payloads, args } = setup({ toolCredentials: true,
+    beforeGet(putCount) {
+      if (putCount === 1 && !failedRead) {
+        failedRead = true;
+        throw new Error('The first post-write read failed.');
+      }
+    },
+    afterPut(current, count) { if (count === 1) current.Agent.instructions = 'A new dashboard edit.'; }
+  });
+  await assert.rejects(setAgentRunMode({ ...args, local: true }), /changes outside this setup/);
+  assert.equal(failedRead, true);
+  assert.equal(payloads.length, 1);
+  assert.equal(config.Agent.instructions, 'A new dashboard edit.');
 });
 
 test('restores only Agent if Model matches and reports a failed read-back', async () => {

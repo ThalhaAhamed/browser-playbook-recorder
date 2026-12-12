@@ -311,6 +311,16 @@ function comparableConfig({ UpdatedAt, ...config }) {
   return comparableValue(config);
 }
 
+function assertKnownWriteState(saved, before, agent, model, action) {
+  const knownAgent = [before.Agent, agent].some(section => comparableValue(section) === comparableValue(saved.Agent));
+  const knownModel = [before.Model, model ?? before.Model]
+    .some(section => comparableValue(section) === comparableValue(saved.Model));
+  const otherSections = comparableConfig({ ...saved, Agent: before.Agent, Model: before.Model });
+  if (!knownAgent || !knownModel || otherSections !== comparableConfig(before)) {
+    throw new Error(`${action} verification failed. The agent has changes outside this ${action.toLowerCase()}. The local backup is still available.`);
+  }
+}
+
 function toolCredentialBindings(agent) {
   const bindings = new Map();
   for (const [section, label] of [['custom_functions', 'Custom function'], ['mcp_servers', 'MCP server']]) {
@@ -371,7 +381,9 @@ export async function setAgentRunMode({ id, local, api, storage, confirm, now = 
   if (!saved) {
     throw new Error('Agent setup verification failed. The current state could not be checked before rollback. The local backup is still available.');
   }
-  assertToolCredentialsUnchanged(before.Agent, (await assertUnchanged(api, saved)).Agent);
+  const latest = await assertUnchanged(api, saved);
+  assertToolCredentialsUnchanged(before.Agent, latest.Agent);
+  assertKnownWriteState(latest, before, agent, model, 'Setup');
   try {
     await api.put(id, before.Agent, before.Model);
     if (comparableConfig(await api.get(id)) !== comparableConfig(before)) throw new Error('Restore verification failed.');
@@ -412,13 +424,7 @@ export async function savePlaybook(playbook, { id, api, storage, confirm, newLog
     throw new Error('Save verification failed. The current state could not be checked before rollback. The local backup is still available.');
   }
   assertToolCredentialsUnchanged(before.Agent, saved.Agent);
-  const knownAgent = [before.Agent, agent].some(section => comparableValue(section) === comparableValue(saved.Agent));
-  const knownModel = [before.Model, model ?? before.Model]
-    .some(section => comparableValue(section) === comparableValue(saved.Model));
-  const otherSections = comparableConfig({ ...saved, Agent: before.Agent, Model: before.Model });
-  if (!knownAgent || !knownModel || otherSections !== comparableConfig(before)) {
-    throw new Error('Save verification failed. The agent has changes outside this save. The local backup is still available.');
-  }
+  assertKnownWriteState(saved, before, agent, model, 'Save');
   // The write API is unconditional. Check the observed version again before compensating.
   let current;
   try {
