@@ -9,9 +9,11 @@ function validateId(id) {
 }
 
 function firstErrorMessage(value) {
-  if (typeof value === 'string') return value.trim();
-  if (Array.isArray(value)) return value.map(firstErrorMessage).find(Boolean);
-  if (isRecord(value)) return firstErrorMessage(value.msg) || firstErrorMessage(value.message);
+  for (const item of Array.isArray(value) ? value : [value]) {
+    for (const message of [item, item?.msg, item?.message]) {
+      if (typeof message === 'string' && message.trim()) return message.trim();
+    }
+  }
 }
 
 function structuredErrorReason(data) {
@@ -24,18 +26,61 @@ function structuredErrorReason(data) {
   }
 }
 
-async function responseErrorReason(response, apiKey) {
-  const body = await response.text().catch(() => '');
-  let data = body;
+async function readErrorBody(response) {
+  const reader = response.body?.getReader();
+  if (!reader) return '';
+  const decoder = new TextDecoder();
+  let bytes = 0;
+  let text = '';
   try {
-    data = JSON.parse(body);
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) return text + decoder.decode();
+      bytes += value.byteLength;
+      if (bytes > 8192) {
+        void reader.cancel().catch(() => {});
+        return '';
+      }
+      text += decoder.decode(value, { stream: true });
+    }
+  } catch {
+    return '';
+  } finally {
+    reader.releaseLock();
+  }
+}
+
+function requestToolHeaderValues(agent) {
+  const values = new Set();
+  for (const section of [agent?.custom_functions, agent?.mcp_servers]) {
+    if (!Array.isArray(section) && !isRecord(section)) continue;
+    for (const tool of Object.values(section)) {
+      if (!isRecord(tool?.headers)) continue;
+      for (const value of Object.values(tool.headers)) {
+        if (typeof value === 'string' && value.trim()) values.add(value.trim());
+      }
+    }
+  }
+  return values;
+}
+
+async function responseErrorReason(response, apiKey, requestBody) {
+  let data = await readErrorBody(response);
+  try {
+    data = JSON.parse(data);
   } catch {
     // Non-JSON error responses are plain text.
   }
-  const reason = typeof data === 'string' ? data : structuredErrorReason(data);
+  let reason = typeof data === 'string' ? data : structuredErrorReason(data);
   if (!reason) return '';
+  // Header dumps can span lines and include arbitrary header names.
+  const headerDump = reason.search(/\bheaders?["']?[ \t]*[:=]/i);
+  if (headerDump !== -1) reason = `${reason.slice(0, headerDump)} [redacted]`;
+  for (const value of requestToolHeaderValues(requestBody?.agent)) {
+    if (reason.includes(value)) return '';
+  }
   return reason.replaceAll(apiKey.trim(), '[redacted]')
-    .replace(/\b(?:authorization|proxy-authorization|content-type|cookies?|(?:request[_ -]?)?headers?|[\w-]*password|[\w-]*api[_-]?key|[\w-]*secret|[\w-]*token)["']?\s*[:=][^\r\n]*/gi, '[redacted]')
+    .replace(/\b(?:authorization|proxy-authorization|content-type|cookies?|[\w-]{0,64}(?:password|api[_-]?key|secret|token))["']?[ \t]*[:=][^\r\n]*/gi, '[redacted]')
     .replace(/\b(?:Bearer|Token)[ \t]+[^\s'",;}]+/g, '[redacted]')
     .replace(/\s+/g, ' ').trim().slice(0, 300);
 }
@@ -57,7 +102,7 @@ export function miaClient(apiKey, fetchImpl = fetch) {
       throw new Error(`MeetStream ${method} request failed.`);
     }
     if (!response.ok) {
-      const reason = await responseErrorReason(response, apiKey);
+      const reason = await responseErrorReason(response, apiKey, body);
       throw new Error(`MeetStream ${method} failed (HTTP ${response.status})${reason ? `: ${reason}` : '.'}`);
     }
     return response;

@@ -30,9 +30,25 @@ test('reports plain-text errors with credentials redacted and the reason limited
   await assert.rejects(api.create({}), { message: `MeetStream POST failed (HTTP 400): ${expected.slice(0, 300)}` });
 });
 
+test('suppresses multiline header dumps and reflected custom tool credentials', async () => {
+  const fixture = 'synthetic-service-credential';
+  const dump = `Invalid request\nheaders: {\n  "X-Service-Key": "${fixture}"\n}`;
+  const api = miaClient('test-key', async () => new Response(dump, { status: 400 }));
+  await assert.rejects(api.create({}), { message: 'MeetStream POST failed (HTTP 400): Invalid request [redacted]' });
+
+  const reflected = miaClient('test-key', async () => Response.json({ message: `Rejected ${fixture}` }, { status: 400 }));
+  const agent = { mcp_servers: { fixture: { headers: { 'X-Service-Key': fixture } } } };
+  await assert.rejects(reflected.create({ agent }), { message: 'MeetStream POST failed (HTTP 400).' });
+});
+
+test('keeps the status when the diagnostic body exceeds the read limit', async () => {
+  const api = miaClient('test-key', async () => new Response('a-'.repeat(10000), { status: 400 }));
+  await assert.rejects(api.create({}), { message: 'MeetStream POST failed (HTTP 400).' });
+});
+
 test('keeps the status-only message when the MeetStream error body is empty or unreadable', async () => {
   for (const response of [new Response(null, { status: 400 }), Response.json({}, { status: 400 }),
-    { ok: false, status: 400, text: async () => { throw new Error(); } }]) {
+    new Response(new ReadableStream({ start(controller) { controller.error(new Error()); } }), { status: 400 })]) {
     const api = miaClient('test-key', async () => response);
     await assert.rejects(api.create({}), { message: 'MeetStream POST failed (HTTP 400).' });
   }
