@@ -423,6 +423,7 @@ async function refreshAgents() {
 function confirmChange(action, { config, before, after, template, name, addScreen, restoresModel, updatesMyBrowserPrompt,
   loginName, agentName }) {
   const dialog = byId('confirm');
+  if (dialog.open) return Promise.resolve(false);
   const title = { new: 'Create a new agent?', existing: 'Add playbook to this agent?', restore: 'Restore last backup?',
     'setup-local': 'Set up agent for my browser?', 'setup-meeting': "Set up agent for MIA's browser?",
     password: `Save the password for "${loginName}" to ${agentName}'s Logins on the MeetStream dashboard?` };
@@ -452,22 +453,26 @@ function confirmChange(action, { config, before, after, template, name, addScree
 }
 
 // The extension cannot see whether the account already saved a password, so it always offers the tab.
-function renderPasswordReminders(agentId, agentName, names) {
+function renderPasswordReminders(agentId, agentName, names, recordingId) {
   loginReminders.replaceChildren(...names.map(name => {
     const item = node('li', `Save the password for ${name} once. MIA reuses it on every agent with this login name. `);
     const open = node('button', 'Save password to agent');
     open.className = 'btn btn-link';
     open.type = 'button';
     open.addEventListener('click', async () => {
-      if (byId('confirm').open) return;
+      if (acting || byId('confirm').open) return;
       const confirmed = await confirmChange('password', { loginName: name, agentName });
       open.focus();
       if (!confirmed) return;
       const status = item.querySelector('[role=status]') ?? item.appendChild(node('span'));
       status.setAttribute('role', 'status');
       status.textContent = '';
-      const result = await chrome.runtime.sendMessage({ kind: 'login.open', name, agentId }).catch(() => null);
-      if (!result?.ok) status.textContent = ' Type the password on the Logins tab.';
+      const requestId = crypto.randomUUID();
+      item.dataset.loginRequest = requestId;
+      const result = await chrome.runtime.sendMessage({ kind: 'login.open', name, agentId, recordingId, requestId }).catch(() => null);
+      if (result?.ok || item.dataset.loginRequest !== requestId) return;
+      delete item.dataset.loginRequest;
+      status.textContent = ' Type the password on the Logins tab.';
     });
     item.append(open);
     return item;
@@ -486,6 +491,7 @@ async function runMutation(action, trigger) {
   loginReminders.replaceChildren();
   loginReminders.hidden = true;
   const id = selectAgent.value;
+  const recordingId = recording?.id;
   let showedDialog = false;
   try {
     await navigator.locks.request(`mia-agent:${id}`, async () => {
@@ -507,7 +513,7 @@ async function runMutation(action, trigger) {
       if (action === 'new') {
         const result = await createAgentWithPlaybook(playbook, { ...args, newLogin, templateId: id, name: newAgentName.value.trim() || playbook.name });
         setStatus('save-status', `Playbook saved and verified on ${result.name} (${shortId(result.id)}).`, 'success');
-        renderPasswordReminders(result.id, result.name, result.logins);
+        renderPasswordReminders(result.id, result.name, result.logins, recordingId);
         if (!result.logins.length) forgetCredential();
         return;
       }
@@ -515,7 +521,8 @@ async function runMutation(action, trigger) {
       const rearm = listening?.active && listening.agentId === id;
       setStatus('save-status', 'Playbook saved and verified.' +
         (rearm ? ' Stop and restart Google Meet listening to use this playbook from chat.' : ''), 'success');
-      renderPasswordReminders(id, agents.find(agent => agent.AgentConfigID === id)?.AgentName || 'Unnamed agent', referencedLogins(playbook));
+      const agentName = agents.find(agent => agent.AgentConfigID === id)?.AgentName || 'Unnamed agent';
+      renderPasswordReminders(id, agentName, referencedLogins(playbook), recordingId);
       if (!referencedLogins(playbook).length) forgetCredential();
     });
     await refreshAgents();
@@ -640,9 +647,10 @@ selectLogin.addEventListener('change', () => { renderNewLogin(); renderReview();
 newLoginName.addEventListener('input', () => { renderReview(); updateControls(); });
 // The Logins tab reports whether the password was saved, filled only, or not filled.
 chrome.runtime.onMessage.addListener(message => {
-  if (message?.kind !== 'login.prefilled') return;
-  const item = [...loginReminders.children].find(entry => entry.textContent.startsWith(`Save the password for ${message.name} `));
+  if (message?.kind !== 'login.prefilled' || !message.requestId) return;
+  const item = [...loginReminders.children].find(entry => entry.dataset.loginRequest === message.requestId);
   if (!item) return;
+  delete item.dataset.loginRequest;
   const status = item.querySelector('[role=status]') ?? item.appendChild(node('span'));
   status.setAttribute('role', 'status');
   status.textContent = message.saved ? ' Password saved to the agent.' :

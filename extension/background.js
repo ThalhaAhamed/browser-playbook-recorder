@@ -259,10 +259,10 @@ async function discard() {
 }
 
 // Open the agent's Logins tab and inject the prefill script, which asks for the credential once.
-async function openLogins({ name, agentId }) {
+async function openLogins({ name, agentId, recordingId, requestId }) {
   if (!loginNamePattern.test(name ?? '') || !/^[a-z0-9_-]+$/i.test(agentId ?? '')) throw new Error('Invalid login.');
   const tab = await chrome.tabs.create({ url: logInsUrl(agentId) });
-  await storage.set({ [prefillTarget]: { tabId: tab.id, name } });
+  await storage.set({ [prefillTarget]: { tabId: tab.id, name, recordingId, requestId } });
   await new Promise((resolve, reject) => {
     const finish = error => {
       clearTimeout(timer);
@@ -333,13 +333,15 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
     enqueue(async () => {
       const target = (await storage.get(prefillTarget))[prefillTarget];
       if (target?.tabId !== sender.tab.id) return {};
-      if (message.kind === 'login.target') return { name: target.name };
+      if (message.kind === 'login.target') return { name: target.name, requestId: target.requestId };
+      await storage.remove(prefillTarget);
+      // A pending dashboard tab must only consume or clear the stopped capture the panel confirmed.
+      const recording = await getRecording();
+      if (!recording || recording.active || recording.id !== target.recordingId) return {};
       if (message.kind === 'login.prefilled') {
-        await storage.remove(prefillTarget);
         await forgetCredential();
         return {};
       }
-      await storage.remove(prefillTarget);
       const credential = await takeCredential(storage);
       await forgetCredential();
       return { name: target.name, ...credential };

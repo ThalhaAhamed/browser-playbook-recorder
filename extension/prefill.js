@@ -57,7 +57,7 @@
       if (!userField) return false;
       setValue(userField, username);
       setValue(passwordField, password);
-      return card;
+      return { card, userField, passwordField };
     } catch {
       return false;
     }
@@ -66,22 +66,28 @@
   const saveButtons = 'button, [role="button"]';
   const canSave = button => /^save( password)?$/i.test(button.textContent.trim()) &&
     !button.matches(':disabled') && button.getAttribute('aria-disabled') !== 'true';
-  const savedText = text => /saved|password set|updated/i.test(text.replace(/\bno password saved yet\b/gi, ''));
+  const savedCount = text => [...text.replace(/\bno password saved yet\b/gi, '').matchAll(/saved|password set|updated/gi)].length;
+  const errorCount = text => [...text.matchAll(/error|failed|invalid/gi)].length;
 
-  async function saveLogin(root, card) {
+  async function saveLogin(root, name, { card, userField, passwordField }, { username, password }) {
     const button = [...card.querySelectorAll(saveButtons)].find(canSave);
     if (!button) return { saved: false, reason: 'no-save-button' };
 
     await new Promise(resolve => requestAnimationFrame(resolve));
     if (!card.contains(button) || !canSave(button)) return { saved: false, reason: 'no-save-button' };
-    const wasSaved = savedText(card.textContent);
+    if (findCard(root, name) !== card || !card.contains(userField) || !card.contains(passwordField) ||
+        userField.value !== username || passwordField.value !== password || passwordField.disabled) {
+      return { saved: false, reason: 'unconfirmed' };
+    }
+    const savedBefore = savedCount(card.textContent);
+    const errorsBefore = errorCount(card.textContent);
     button.click();
     const deadline = performance.now() + 10_000;
     while (true) {
       const text = card.textContent;
-      if (/error|failed|invalid/i.test(text)) return { saved: false, reason: 'error' };
+      if (errorCount(text) > errorsBefore) return { saved: false, reason: 'error' };
       const field = [...card.querySelectorAll('input')].find(input => isPassword(root, input));
-      if (!field || !field.value || field.disabled || (!wasSaved && savedText(text))) return { saved: true };
+      if (!field || !field.value || field.disabled || savedCount(text) > savedBefore) return { saved: true };
       const remaining = deadline - performance.now();
       if (remaining <= 0) return { saved: false, reason: 'unconfirmed' };
       await new Promise(resolve => setTimeout(resolve, Math.min(250, remaining)));
@@ -97,20 +103,21 @@
     let saved = false;
     let reason;
     let name;
+    let requestId;
     try {
-      ({ name } = await chrome.runtime.sendMessage({ kind: 'login.target' }) ?? {});
+      ({ name, requestId } = await chrome.runtime.sendMessage({ kind: 'login.target' }) ?? {});
       if (!name) return;
       // The dashboard renders the Logins tab after it loads the agent.
       for (let tries = 0; tries < 50 && !findCard(document, name); tries++) await new Promise(r => setTimeout(r, 300));
       if (!findCard(document, name)) return;
       const credential = await chrome.runtime.sendMessage({ kind: 'login.prefill' });
-      const card = fillLogin(document, name, credential ?? {});
-      ok = Boolean(card);
-      if (card) ({ saved, reason } = await saveLogin(document, card));
+      const fields = fillLogin(document, name, credential ?? {});
+      ok = Boolean(fields);
+      if (fields) ({ saved, reason } = await saveLogin(document, name, fields, credential));
     } catch {
       if (ok) reason = 'unconfirmed';
     } finally {
-      if (name) chrome.runtime.sendMessage({ kind: 'login.prefilled', name, ok, saved, reason }).catch(() => {});
+      if (name) chrome.runtime.sendMessage({ kind: 'login.prefilled', name, ok, saved, reason, requestId }).catch(() => {});
     }
   })();
 })();

@@ -178,6 +178,20 @@ test('Chrome loads the unpacked extension and records a single tab across naviga
   await panel.waitForFunction(selector => !document.querySelector('#confirm').open &&
     document.activeElement.matches(selector), poll, passwordAction);
   assert.deepEqual(await loginState(), beforeCancel);
+  await panel.select('#run-agent', 'fixture-agent');
+  await panel.select('#run-location', 'local');
+  await panel.waitForSelector('#setup-run-agent:enabled', { ...poll, visible: true });
+  assert.equal(await panel.evaluate(selector => {
+    document.querySelector('#setup-run-agent').click();
+    document.querySelector(selector).click();
+    return document.querySelector('#confirm').open;
+  }, passwordAction), false, 'password confirmation cannot open while agent setup starts');
+  await panel.waitForSelector('#confirm[open]', poll);
+  assert.equal(await panel.$eval('#confirm-action', button => button.textContent), 'Set up agent');
+  await panel.keyboard.press('Escape');
+  await panel.waitForFunction(() => !document.querySelector('#confirm').open &&
+    document.activeElement.id === 'setup-run-agent', poll);
+  assert.deepEqual(await loginState(), beforeCancel);
   assert.deepEqual(writes.map(write => write.method), ['POST']);
   assert.equal(writes[0].payload.agent_name, 'New Fixture Agent');
   assert.deepEqual(writes[0].payload.agent.tools, ['screen']);

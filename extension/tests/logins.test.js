@@ -131,6 +131,9 @@ const send = (message, sender) => new Promise(resolve => {
 const fromPanel = { url: 'chrome-extension://test/panel.html' };
 const fromTab = { tab: { id: 7 }, frameId: 0, url: 'https://app.example.com/sign-in' };
 const fromDashboard = { tab: { id: 9 }, frameId: 0, url: 'https://app.meetstream.ai/agents?agent=new-agent&tab=logins' };
+const requestId = 'fixture-request';
+const openPasswordSave = (name = 'app-example-com') => send({ kind: 'login.open', name, agentId: 'new-agent',
+  recordingId: session.values.recording?.id, requestId }, fromPanel);
 
 // The content script posts sign-in values on a 'credential' port.
 async function postCredential(message, sender = fromTab) {
@@ -175,9 +178,9 @@ test('captured credentials stay in session storage and never reach recordings, s
 });
 
 test('the Logins tab gets the credential once, only in the opened tab, and session storage is then cleared', async () => {
-  assert.deepEqual(await send({ kind: 'login.open', name: 'app-example-com', agentId: 'new-agent' }, fromPanel), { ok: true });
+  assert.deepEqual(await openPasswordSave(), { ok: true });
   assert.deepEqual(await send({ kind: 'login.prefill' }, { ...fromDashboard, tab: { id: 10 } }), {});
-  assert.deepEqual(await send({ kind: 'login.target' }, fromDashboard), { name: 'app-example-com' });
+  assert.deepEqual(await send({ kind: 'login.target' }, fromDashboard), { name: 'app-example-com', requestId });
   assert.deepEqual(await send({ kind: 'login.prefill' }, fromDashboard), { name: 'app-example-com', username, password });
   assert.equal(session.values[credentialKey], undefined);
   assert(!alarms.has('credential-expiry'));
@@ -186,6 +189,21 @@ test('the Logins tab gets the credential once, only in the opened tab, and sessi
 
 const stored = () => session.values[credentialKey];
 const discard = () => send({ kind: 'recorder.discard' }, fromPanel);
+
+test('a stale Logins tab cannot consume or clear the next recording credential', async () => {
+  for (const kind of ['login.prefill', 'login.prefilled']) {
+    await recordSignIn();
+    await send({ kind: 'recorder.stop' }, fromPanel);
+    await openPasswordSave();
+    await recordSignIn('new.user@example.com');
+    await send({ kind: 'recorder.stop' }, fromPanel);
+
+    assert.deepEqual(await send({ kind, requestId }, fromDashboard), {});
+    assert.equal(stored()?.username, 'new.user@example.com');
+    assert.equal(session.values.prefillTarget, undefined);
+    await discard();
+  }
+});
 
 test('Stop clears a capture with no username+password pair and keeps a full pair', async () => {
   await recordSignIn('');
@@ -228,7 +246,7 @@ test('a kept pair is cleared by Discard recording, a new recording, save without
 
   await recordSignIn();
   await send({ kind: 'recorder.stop' }, fromPanel);
-  await send({ kind: 'login.open', name: 'app-example-com', agentId: 'new-agent' }, fromPanel);
+  await openPasswordSave();
   await send({ kind: 'login.target' }, fromDashboard);
   await send({ kind: 'login.prefilled', name: 'app-example-com', ok: false }, fromDashboard);
   assert.equal(stored(), undefined, 'prefill ran without finding the form');
@@ -250,7 +268,7 @@ test('a captured pair expires 10 minutes after capture, not after Stop (fake clo
   assert.equal(stored().expiresAt, Date.UTC(2026, 11, 11, 9, 10), 'Stop does not restart the clock');
 
   clock += 60_000;
-  await send({ kind: 'login.open', name: 'app-example-com', agentId: 'new-agent' }, fromPanel);
+  await openPasswordSave();
   assert.deepEqual(await send({ kind: 'login.prefill' }, fromDashboard), { name: 'app-example-com' }, 'expired pair is not handed out');
   assert.equal(stored(), undefined);
 
@@ -359,12 +377,14 @@ for (const [outcome, expected] of [
   ['different-card', { ok: true, saved: false, reason: 'no-save-button' }],
   ['missing-button', { ok: true, saved: false, reason: 'no-save-button' }],
   ['failed', { ok: true, saved: false, reason: 'error' }],
+  ['error-in-login-name', { ok: true, saved: true, reason: undefined }],
+  ['card-changed', { ok: true, saved: false, reason: 'unconfirmed' }],
   ['unconfirmed', { ok: true, saved: false, reason: 'unconfirmed' }],
   ['missing-field', { ok: false, saved: false, reason: undefined }]
 ]) {
   test(`the Logins tab reports ${outcome} and clears the credential`, async () => {
-    const name = 'app-example-com';
-    const page = parse(loginsPage);
+    const name = outcome === 'error-in-login-name' ? 'error-monitor' : 'app-example-com';
+    const page = parse(loginsPage.replaceAll('app-example-com', name));
     const byId = id => page.querySelectorAll('*').find(element => element.id === id);
     const field = page.querySelectorAll('input').find(input => input.attributes.name === 'field-b');
     const saveButton = byId('save-app');
@@ -373,8 +393,8 @@ for (const [outcome, expected] of [
       const children = element.parentElement.children;
       children.splice(children.indexOf(element), 1);
     };
-    const shouldClick = ['cleared', 'failed', 'unconfirmed'].includes(outcome);
-    if (shouldClick) delete saveButton.attributes.disabled;
+    const shouldClick = ['cleared', 'failed', 'unconfirmed', 'error-in-login-name'].includes(outcome);
+    if (shouldClick || outcome === 'card-changed') delete saveButton.attributes.disabled;
     if (outcome === 'different-card' || outcome === 'missing-field') delete otherSaveButton.attributes.disabled;
     if (outcome === 'missing-button' || outcome === 'different-card') remove(saveButton);
     if (outcome === 'missing-field') remove(field);
@@ -386,17 +406,22 @@ for (const [outcome, expected] of [
     saveButton.click = () => {
       saveButton.clicks++;
       clickState = { frames, filled: field.value === password, credentialPresent: Boolean(stored()) };
-      if (outcome === 'cleared') field.value = '';
+      if (outcome === 'cleared' || outcome === 'error-in-login-name') field.value = '';
       if (outcome === 'failed') byId('save-status').children = ['Failed'];
     };
 
-    await keepCredential(session, { username, password });
-    await send({ kind: 'login.open', name, agentId: 'new-agent' }, fromPanel);
+    await recordSignIn();
+    await send({ kind: 'recorder.stop' }, fromPanel);
+    await openPasswordSave(name);
     const report = await new Promise(resolve => {
       runInNewContext(prefillSource, {
         document: page, Event,
         performance: { now: () => clock },
-        requestAnimationFrame: callback => { frames++; queueMicrotask(callback); },
+        requestAnimationFrame: callback => {
+          frames++;
+          if (outcome === 'card-changed') remove(field);
+          queueMicrotask(callback);
+        },
         setTimeout: (callback, delay) => { delays.push(delay); clock += delay; queueMicrotask(callback); },
         chrome: { runtime: { id: 'test', sendMessage: async message => {
           const response = await send(message, fromDashboard);
@@ -405,7 +430,7 @@ for (const [outcome, expected] of [
         } } }
       });
     });
-    assert.deepEqual(report, { kind: 'login.prefilled', name, ...expected });
+    assert.deepEqual(report, { kind: 'login.prefilled', name, ...expected, requestId });
     assert.equal(saveButton.clicks, Number(shouldClick));
     assert.equal(otherSaveButton.clicks, 0);
     assert.equal(stored(), undefined);
