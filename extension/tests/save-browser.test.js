@@ -1,12 +1,69 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createAgentWithPlaybook, hasCurrentMyBrowserSetup, hasMyBrowserBlock, miaClient, restoreLastBackup, savePlaybook,
-  setAgentRunMode } from '../lib/save-browser.js';
+  setAgentRunMode, toolCredentialsWarning } from '../lib/save-browser.js';
 
 const existing = { name: 'existing', description: '', steps: [{ type: 'say', text: 'Earlier playbook' }] };
 const added = { name: 'new-playbook', description: '', steps: [{ type: 'say', text: 'New playbook' }] };
 const id = 'agent-001';
 const managedPrompt = 'Keep this prompt.\n\n[browser-playbook-recorder:my-browser]\nRun existing.\n[/browser-playbook-recorder:my-browser]';
+
+test('reports the first actionable MeetStream JSON error without reflecting validation inputs', async () => {
+  const cases = [
+    [{ detail: 'Invalid model', message: 'Fallback' }, 'Invalid model'],
+    [{ message: 'Invalid voice' }, 'Invalid voice'],
+    [{ error: 'Unsupported tool' }, 'Unsupported tool'],
+    [{ agent_name: ['This field is required.'] }, 'This field is required.'],
+    [{ input: 'synthetic-input', mode: 'Choose pipeline or realtime.' }, 'Choose pipeline or realtime.'],
+    [{ detail: [{ msg: 'Invalid value', input: 'synthetic-password' }] }, 'Invalid value']
+  ];
+  for (const [body, expected] of cases) {
+    const api = miaClient('test-key', async () => Response.json(body, { status: 400 }));
+    await assert.rejects(api.create({}), { message: `MeetStream POST failed (HTTP 400): ${expected}` });
+  }
+});
+
+test('reports plain-text errors with credentials redacted and the reason limited to 300 characters', async () => {
+  const reason = 'Rejected test-key\nAuthorization: Token test-key\nContent-Type: application/json\n' + 'x'.repeat(300);
+  const api = miaClient('test-key', async () => new Response(reason, { status: 400 }));
+  const expected = 'Rejected [redacted] [redacted] Content-Type: application/json ' + 'x'.repeat(300);
+  await assert.rejects(api.create({}), { message: `MeetStream POST failed (HTTP 400): ${expected.slice(0, 300)}` });
+});
+
+test('suppresses multiline header dumps and redacts reflected custom tool credentials in place', async () => {
+  const fixture = 'synthetic-service-credential';
+  const dump = `Invalid request\nheaders: {\n  "X-Service-Key": "${fixture}"\n}`;
+  const api = miaClient('test-key', async () => new Response(dump, { status: 400 }));
+  await assert.rejects(api.create({}), { message: 'MeetStream POST failed (HTTP 400): Invalid request [redacted]' });
+
+  const reflected = miaClient('test-key', async () => Response.json({
+    message: `Rejected ${fixture}; application/json expected for protocol version 1.`
+  }, { status: 400 }));
+  const agent = { mcp_servers: { fixture: { headers: { Authorization: fixture, Accept: 'application/json', 'X-Key-Version': '1' } } } };
+  await assert.rejects(reflected.create({ agent }), {
+    message: 'MeetStream POST failed (HTTP 400): Rejected [redacted]; application/json expected for protocol version 1.'
+  });
+});
+
+test('keeps the status when the diagnostic body exceeds the read limit', async () => {
+  const api = miaClient('test-key', async () => new Response('a-'.repeat(10000), { status: 400 }));
+  await assert.rejects(api.create({}), { message: 'MeetStream POST failed (HTTP 400).' });
+});
+
+test('suppresses error reasons with credentials on continuation lines', async () => {
+  for (const reason of ['Password:\r\nsynthetic-password', 'Authorization: Token\n synthetic-credential']) {
+    const api = miaClient('test-key', async () => new Response(reason, { status: 400 }));
+    await assert.rejects(api.create({}), { message: 'MeetStream POST failed (HTTP 400).' });
+  }
+});
+
+test('keeps the status-only message when the MeetStream error body is empty or unreadable', async () => {
+  for (const response of [new Response(null, { status: 400 }), Response.json({}, { status: 400 }),
+    new Response(new ReadableStream({ start(controller) { controller.error(new Error()); } }), { status: 400 })]) {
+    const api = miaClient('test-key', async () => response);
+    await assert.rejects(api.create({}), { message: 'MeetStream POST failed (HTTP 400).' });
+  }
+});
 
 function fakeStorage() {
   const values = {};
@@ -18,7 +75,7 @@ function fakeStorage() {
   };
 }
 
-function setup({ beforePut, afterPut } = {}) {
+function setup({ beforeGet, beforePut, afterPut, toolCredentials = false } = {}) {
   const config = { AgentConfigID: id, AgentName: 'Repeated name', UpdatedAt: 'initial',
     Model: { provider: 'fixture', system_prompt: 'Keep this system prompt.', options: { temperature: 0.1 } },
     Voice: { voice_id: 'fixture' }, Agent: {
@@ -26,6 +83,10 @@ function setup({ beforePut, afterPut } = {}) {
     logins: [{ name: 'saved-login', kind: 'password' }],
     playbooks: [existing]
   } };
+  if (toolCredentials) {
+    config.Agent.custom_functions = [{ name: 'lookup', url: 'https://example.com/lookup', headers: { Authorization: '****abcd' } }];
+    config.Agent.mcp_servers = { reports: { url: 'https://example.com/mcp', headers: { 'X-Private': '****wxyz' } } };
+  }
   const other = { ...structuredClone(config), AgentConfigID: 'agent-002' };
   const original = structuredClone(config);
   const storage = fakeStorage();
@@ -34,7 +95,10 @@ function setup({ beforePut, afterPut } = {}) {
   const fetch = async (url, options) => {
     assert.equal(url, 'https://api.meetstream.ai/api/v1/mia');
     assert.equal(options.headers.Authorization, 'Token test-key');
-    if (options.method === 'GET') return Response.json({ agent_configs: [other, config] });
+    if (options.method === 'GET') {
+      beforeGet?.(puts.length);
+      return Response.json({ agent_configs: [other, config] });
+    }
     assert.equal(options.method, 'PUT');
     const data = JSON.parse(options.body);
     assert.equal(data.agent_config_id, id);
@@ -101,13 +165,15 @@ test('rejects an invalid my-browser playbook list before writing or backing up',
 });
 
 test('rolls back both sections if the appended playbook is saved with a stale my-browser prompt', async () => {
-  const { config, payloads, args } = setup({
+  const { config, original, payloads, args } = setup({ toolCredentials: true,
     afterPut(current, count) { if (count === 1) current.Model.system_prompt = managedPrompt; }
   });
   config.Model.system_prompt = managedPrompt;
   const before = structuredClone(config);
   await assert.rejects(savePlaybook(added, args), /restored from backup/);
   assert.equal(payloads.length, 2);
+  assert.deepEqual(payloads[0].agent.custom_functions, original.Agent.custom_functions);
+  assert.deepEqual(payloads[0].agent.mcp_servers, original.Agent.mcp_servers);
   assert.deepEqual(payloads[1], { agent_config_id: id, agent: before.Agent, model: before.Model });
   assert.deepEqual(config.Agent, before.Agent);
   assert.deepEqual(config.Model, before.Model);
@@ -228,7 +294,7 @@ test('rejects duplicate names, full agents, missing logins, and cancellation bef
   assert.equal(puts.length, 0);
 });
 
-function setupCreate({ alterCreated, responseId = 'new-agent' } = {}) {
+function setupCreate({ alterCreated, rejectBody, responseId = 'new-agent' } = {}) {
   const template = { AgentConfigID: id, AgentName: 'Template', UserID: 'owner', UpdatedAt: 'initial',
     Mode: 'pipeline', Model: { provider: 'openai', model: 'fixture' }, Voice: { voice_id: 'fixture' },
     Transcriber: { provider: 'deepgram' }, WakeWord: { enabled: false }, Avatar: { enabled: true },
@@ -242,6 +308,7 @@ function setupCreate({ alterCreated, responseId = 'new-agent' } = {}) {
     if (request.method === 'GET') return Response.json({ agent_configs: [template, ...(created ? [created] : [])] });
     assert.equal(request.method, 'POST', 'Creating an agent must never write to another agent');
     const body = JSON.parse(request.body);
+    if (rejectBody?.(body)) return Response.json({ message: 'Create request contains a masked header.' }, { status: 400 });
     created = { AgentConfigID: 'new-agent', AgentName: body.agent_name,
       Agent: structuredClone(body.agent), Model: structuredClone(body.model) };
     alterCreated?.(created);
@@ -282,6 +349,52 @@ test('defaults the agent name to the playbook name and preserves a single screen
   assert.deepEqual(result.logins, []);
   assert.deepEqual(calls[2], { agent_name: added.name, mode: 'realtime', model: template.Model,
     agent: { instructions: 'Keep these settings', tools: ['screen', 'current_time'], playbooks: [added] } });
+});
+
+test('warns at confirmation and after saving when tool headers are masked', async () => {
+  const { template, calls, args } = setupCreate({
+    rejectBody: ({ agent }) => [...agent.custom_functions, ...Object.values(agent.mcp_servers)]
+      .some(tool => Object.values(tool.headers ?? {}).some(value => value.startsWith('****')))
+  });
+  const fn = { name: 'lookup', url: 'https://example.com/lookup', headers: { Authorization: '****abcd', Accept: 'application/json' } };
+  const server = { url: 'https://example.com/mcp', headers: { 'X-Private': '****', 'User-Agent': 'Fixture' }, allowed_tools: ['example'] };
+  template.Agent.custom_functions = [fn];
+  for (const servers of [[server], { fixture: server }]) {
+    template.Agent.mcp_servers = servers;
+    const original = structuredClone(template);
+    const missing = [{ tool: 'lookup', headers: ['Authorization'] },
+      { tool: Array.isArray(servers) ? 'MCP server 1' : 'fixture', headers: ['X-Private'] }];
+    const warning = `These tools will be created without their saved credentials; re-enter them in the dashboard: lookup (Authorization), ${missing[1].tool} (X-Private).`;
+    const result = await createAgentWithPlaybook(added, { ...args, confirm(info) {
+      assert.equal(calls.at(-1), 'GET');
+      assert.deepEqual(info.missingToolHeaders, missing);
+      assert.equal(toolCredentialsWarning(info.missingToolHeaders), warning);
+      return true;
+    } });
+    const sent = calls.findLast(call => typeof call === 'object');
+    const copiedServer = { ...server, headers: { 'User-Agent': 'Fixture' } };
+    assert.equal(result.id, 'new-agent');
+    assert.deepEqual(result.missingToolHeaders, missing);
+    assert.equal(toolCredentialsWarning(result.missingToolHeaders, { created: true }), warning.replace('will be', 'were'));
+    assert.deepEqual(sent.agent.custom_functions, [{ ...fn, headers: { Accept: 'application/json' } }]);
+    assert.deepEqual(sent.agent.mcp_servers, Array.isArray(servers) ? [copiedServer] : { fixture: copiedServer });
+    assert.deepEqual(sent.agent.tools, ['current_time', 'screen']);
+    assert.deepEqual(sent.model, template.Model);
+    assert.deepEqual(sent.voice, template.Voice);
+    assert.deepEqual(template, original);
+  }
+});
+
+test('preserves unmasked headers without a confirmation or success warning', async () => {
+  const { template, calls, args } = setupCreate();
+  const fn = { name: 'lookup', headers: { Accept: 'application/json' } };
+  template.Agent.custom_functions = [fn];
+  const result = await createAgentWithPlaybook(added, { ...args, confirm(info) {
+    assert.equal(toolCredentialsWarning(info.missingToolHeaders), '');
+    return true;
+  } });
+  assert.equal(toolCredentialsWarning(result.missingToolHeaders), '');
+  assert.deepEqual(calls[2].agent.custom_functions, [fn]);
 });
 
 test('does not POST after cancellation or modify any agent when a new agent fails verification', async () => {
@@ -332,14 +445,13 @@ test('sets up both browser modes using whole sections and replaces a stale playb
 });
 
 test('restores both stored sections when run-mode setup verification fails', async () => {
-  const { config, original, payloads, storage, args } = setup({ afterPut(config, count) {
-    if (count === 1) {
-      delete config.Model.options;
-      config.Agent.playbooks = [];
-    }
+  const { config, original, payloads, storage, args } = setup({ toolCredentials: true, afterPut(config, count) {
+    if (count === 1) config.Agent = structuredClone(original.Agent);
   } });
   await assert.rejects(setAgentRunMode({ ...args, local: true }), /Model and Agent sections were restored from backup/);
   assert.equal(payloads.length, 2);
+  assert.deepEqual(payloads[0].agent.custom_functions, original.Agent.custom_functions);
+  assert.deepEqual(payloads[0].agent.mcp_servers, original.Agent.mcp_servers);
   assert.deepEqual(payloads[1], { agent_config_id: id, model: original.Model, agent: original.Agent });
   assert.deepEqual(config.Model, original.Model);
   assert.deepEqual(config.Agent, original.Agent);
@@ -358,7 +470,7 @@ test('accepts a run-mode PUT that applied before the request failed', async () =
 test('restores and verifies both sections when a throwing PUT only partly applied', async () => {
   const { config, original, payloads, args } = setup({ afterPut(current, count) {
     if (count === 1) {
-      current.Agent.playbooks = [];
+      current.Agent = structuredClone(original.Agent);
       throw new Error('Connection closed during write');
     }
   } });
@@ -369,7 +481,7 @@ test('restores and verifies both sections when a throwing PUT only partly applie
 });
 
 test('restores both backed-up sections when the Model changed', async () => {
-  const { config, original, payloads, storage, args } = setup();
+  const { config, original, payloads, storage, args } = setup({ toolCredentials: true });
   await storage.set({ 'agent-backup:agent-001:fixture': original });
   config.Model.system_prompt = 'Changed prompt';
   config.Agent.playbooks = [added];
@@ -377,6 +489,58 @@ test('restores both backed-up sections when the Model changed', async () => {
   assert.deepEqual(payloads, [{ agent_config_id: id, model: original.Model, agent: original.Agent }]);
   assert.deepEqual(config.Model, original.Model);
   assert.deepEqual(config.Agent, original.Agent);
+});
+
+test('refuses to restore a stale mask or remove a currently saved tool credential', async () => {
+  const { config, original, payloads, storage, args } = setup({ toolCredentials: true });
+  await storage.set({ 'agent-backup:agent-001:fixture': original });
+  config.Agent.custom_functions[0].headers.Authorization = '****efgh';
+  config.Agent.mcp_servers.other = { url: 'https://example.com/other', headers: { 'X-Private': '****qrst' } };
+  await assert.rejects(restoreLastBackup(args), /saved tool credentials for lookup, other/);
+  assert.equal(payloads.length, 0);
+});
+
+test('does not send a rollback if a credential changed after setup', async () => {
+  const { payloads, args } = setup({ toolCredentials: true, afterPut(config, count) {
+    if (count === 1) config.Agent.custom_functions[0].headers.Authorization = '****efgh';
+  } });
+  await assert.rejects(setAgentRunMode({ ...args, local: true }), /saved tool credentials for lookup/);
+  assert.equal(payloads.length, 1);
+});
+
+test('retries a transient setup read failure before rolling back a partial write', async () => {
+  let failedRead = false;
+  const { config, original, payloads, args } = setup({ toolCredentials: true,
+    beforeGet(putCount) {
+      if (putCount === 1 && !failedRead) {
+        failedRead = true;
+        throw new Error('The first post-write read failed.');
+      }
+    },
+    afterPut(current, count) { if (count === 1) current.Agent = structuredClone(original.Agent); }
+  });
+  await assert.rejects(setAgentRunMode({ ...args, local: true }), /Model and Agent sections were restored from backup/);
+  assert.equal(failedRead, true);
+  assert.equal(payloads.length, 2);
+  assert.deepEqual(config.Agent, original.Agent);
+  assert.deepEqual(config.Model, original.Model);
+});
+
+test('preserves unrelated changes found after a transient setup read failure', async () => {
+  let failedRead = false;
+  const { config, payloads, args } = setup({ toolCredentials: true,
+    beforeGet(putCount) {
+      if (putCount === 1 && !failedRead) {
+        failedRead = true;
+        throw new Error('The first post-write read failed.');
+      }
+    },
+    afterPut(current, count) { if (count === 1) current.Agent.instructions = 'A new dashboard edit.'; }
+  });
+  await assert.rejects(setAgentRunMode({ ...args, local: true }), /changes outside this setup/);
+  assert.equal(failedRead, true);
+  assert.equal(payloads.length, 1);
+  assert.equal(config.Agent.instructions, 'A new dashboard edit.');
 });
 
 test('restores only Agent if Model matches and reports a failed read-back', async () => {

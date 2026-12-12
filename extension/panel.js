@@ -4,7 +4,7 @@ import { hasSignIn, loginNamePattern, newLoginFor, referencedLogins } from './li
 import { convertForReview, privateWarning } from './lib/review.js';
 import { normalizePacing, pacingSetting } from './lib/runner.js';
 import { createAgentWithPlaybook, hasMyBrowserBlock, keySetting, miaClient, restoreLastBackup, savePlaybook,
-  setAgentRunMode } from './lib/save-browser.js';
+  setAgentRunMode, toolCredentialsWarning } from './lib/save-browser.js';
 import { shouldWarnAboutVision } from './lib/vision.js';
 
 const byId = id => document.getElementById(id);
@@ -424,7 +424,7 @@ async function refreshAgents() {
 }
 
 function confirmChange(action, { config, before, after, template, name, addScreen, restoresModel, updatesMyBrowserPrompt,
-  loginName, agentName }) {
+  loginName, agentName, missingToolHeaders }) {
   const dialog = byId('confirm');
   if (dialog.open) return Promise.resolve(false);
   const title = { new: 'Create a new agent?', existing: 'Add playbook to this agent?', restore: 'Restore last backup?',
@@ -442,6 +442,8 @@ function confirmChange(action, { config, before, after, template, name, addScree
   byId('confirm-agent').textContent = action === 'new' ? `Create ${name} using ${agentLabel(template)} as the template.` :
     action === 'password' ? '' : agentLabel(config);
   byId('confirm-count').textContent = changes[action] ?? (action === 'new' ? 'Playbooks 0 → 1' : `Playbooks ${before} → ${after}`);
+  const toolWarning = toolCredentialsWarning(missingToolHeaders);
+  if (toolWarning) byId('confirm-count').textContent += ` ${toolWarning}`;
   if (updatesMyBrowserPrompt) {
     byId('confirm-count').textContent += ' Updates Mia’s system prompt for My browser using the saved playbook names and descriptions.';
   }
@@ -532,7 +534,9 @@ async function runMutation(action, trigger) {
       }
       if (action === 'new') {
         const result = await createAgentWithPlaybook(playbook, { ...args, newLogin, templateId: id, name: newAgentName.value.trim() || playbook.name });
-        setStatus('save-status', `Playbook saved and verified on ${result.name} (${shortId(result.id)}).`, 'success');
+        const toolWarning = toolCredentialsWarning(result.missingToolHeaders, { created: true });
+        const savedMessage = `Playbook saved and verified on ${result.name} (${shortId(result.id)}).`;
+        setStatus('save-status', toolWarning ? `${savedMessage} ${toolWarning}` : savedMessage, 'success');
         renderPasswordReminders(result.id, result.name, result.logins, recordingId, recordedLogin);
         if (!result.logins.length) forgetCredential();
         return;
