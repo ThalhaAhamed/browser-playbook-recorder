@@ -18,12 +18,12 @@ To install and use the extension, follow the [root README](../README.md). This p
 
 - It tracks one tab and its main frame. Hover and drag are not recorded.
 - It uses CSS selectors for ambiguous clicks, adds waits for click targets that appear late, and keeps click-driven History API navigation in the click step.
-- Secret fields are recorded as blank `aria/Password` (sign-in password) or `aria/Secret` (one-time code, PIN or card) steps. A field seen once as a password stays secret after a show-password toggle.
+- Fields the classifier recognises as secret (by type, name, id, placeholder, label or autocomplete) are recorded as blank `aria/Password` (sign-in password) or `aria/Secret` (one-time code, PIN or card) steps. A field seen once as a password stays secret after a show-password toggle. Unrecognised fields keep their typed values.
 
 ## How passwords work
 
 - The public API accepts only login metadata (name, kind, start URL, allowed domains), never usernames or passwords.
-- While recording, the sign-in username and password go to the background worker over a port and stay in `chrome.storage.session` for at most 10 minutes. They never enter the recording, local storage, logs or API requests.
+- While recording, the sign-in password and the username typed before it go to the background worker over a port and stay in `chrome.storage.session` for at most 10 minutes, for the Logins-tab fill. The password never enters the recording, local storage, logs or API requests. A normal username field is recorded as an ordinary typing step, like any other field.
 - They are cleared on Stop (unless a complete username and password pair was captured), after the Logins-tab fill, on **Discard recording**, when a new recording starts, when a playbook without a login step is saved, and on expiry.
 - `prefill.js` clicks **Save password** only when exactly one eligible button is bound to the filled fields. Otherwise it asks the user to click it.
 

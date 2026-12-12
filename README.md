@@ -96,10 +96,11 @@ If you signed in while recording, choose a **Login** before saving. After the sa
 2. If you set the agent up for your browser before, click **Set up agent for MIA's browser** and confirm.
 3. In the Google Meet call, ask Mia to show the playbook. [MeetStream screen tools](https://docs.meetstream.ai/guides/features/mia-screen-sharing-and-custom-agents)
 
-## What it records and what it never stores
+## What it records and what it saves blank
 
 - **Records:** clicks, typing, page navigation, scrolling and a few keys (Enter, Tab, Escape and shortcuts).
-- **Never stores:** passwords, one-time codes, PINs and card codes. Those steps are saved blank. A sign-in password is held in Chrome's memory for at most 10 minutes, only to fill the Logins tab.
+- **Saves blank:** passwords, one-time codes, PINs and card codes, when the recorder recognises the field from its type, name, label or autocomplete hint. Other fields keep typed values, so review a recording for secrets before saving.
+- **Sign-in password:** held in Chrome's memory for at most 10 minutes, only to fill the Logins tab. It never enters the recording.
 - **Works only inside web pages** (HTTP and HTTPS), not on the desktop or in other apps.
 
 ## How it works
