@@ -186,14 +186,13 @@ test('aborts on UpdatedAt changes after confirmation and retains the backup', as
   assert.deepEqual(Object.values(storage.values), [original]);
 });
 
-test('restores the full backup when the follow-up GET shows a lost playbook', async () => {
+test('retains the full backup without overriding an ambiguous playbook deletion', async () => {
   const { config, original, puts, storage, args } = setup({ afterPut(config, count) {
     if (count === 1) config.Agent.playbooks.shift();
   } });
-  await assert.rejects(savePlaybook(added, args), /restored from backup/);
-  assert.equal(puts.length, 2);
-  assert.deepEqual(puts[1], original.Agent);
-  assert.deepEqual(config.Agent, original.Agent);
+  await assert.rejects(savePlaybook(added, args), /changes outside this save/);
+  assert.equal(puts.length, 1);
+  assert.deepEqual(config.Agent, { ...original.Agent, playbooks: [added] });
   assert.deepEqual(Object.values(storage.values), [original]);
 });
 

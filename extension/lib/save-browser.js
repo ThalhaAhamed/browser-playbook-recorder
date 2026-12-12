@@ -185,20 +185,6 @@ function comparableConfig({ UpdatedAt, ...config }) {
   return comparableValue(config);
 }
 
-function matchesPartialPlaybooks(observed, attempted) {
-  const { playbooks, ...rest } = observed;
-  const { playbooks: expected, ...intended } = attempted;
-  if (!Array.isArray(playbooks) || comparableValue(rest) !== comparableValue(intended)) return false;
-  const candidates = expected.map(comparableValue);
-  let next = 0;
-  return playbooks.every(playbook => {
-    const index = candidates.indexOf(comparableValue(playbook), next);
-    if (index === -1) return false;
-    next = index + 1;
-    return true;
-  });
-}
-
 export async function setAgentRunMode({ id, local, api, storage, confirm, now = () => new Date() }) {
   validateId(id);
   const before = await api.get(id);
@@ -250,12 +236,10 @@ export async function savePlaybook(playbook, { id, api, storage, confirm, newLog
   }
   const backupKey = await keepBackup(storage, before, now);
   await assertUnchanged(api, before);
-  let putFailed = false;
   try {
     await api.put(id, agent, model);
   } catch {
     // A failed response can arrive after the service applied all or part of the write.
-    putFailed = true;
   }
 
   const saved = await api.get(id).catch(() => null);
@@ -264,8 +248,7 @@ export async function savePlaybook(playbook, { id, api, storage, confirm, newLog
   if (!saved) {
     throw new Error('Save verification failed. The current state could not be checked before rollback. The local backup is still available.');
   }
-  const knownAgent = [before.Agent, agent].some(section => comparableValue(section) === comparableValue(saved.Agent)) ||
-    (!putFailed && !model && matchesPartialPlaybooks(saved.Agent, agent));
+  const knownAgent = [before.Agent, agent].some(section => comparableValue(section) === comparableValue(saved.Agent));
   const knownModel = [before.Model, model ?? before.Model]
     .some(section => comparableValue(section) === comparableValue(saved.Model));
   const otherSections = comparableConfig({ ...saved, Agent: before.Agent, Model: before.Model });
