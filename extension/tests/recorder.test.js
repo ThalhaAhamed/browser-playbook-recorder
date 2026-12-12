@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { mapRecording } from '../../src/core/convert.js';
 import { validatePlaybook } from '../../src/core/playbook.js';
-import { makeStep } from '../lib/recorder.js';
+import { isSecret, isSignInPassword, makeStep } from '../lib/recorder.js';
 import { convertForReview } from '../lib/review.js';
 
 const user = { accessibleName: 'Email', css: '#username' };
@@ -33,6 +33,24 @@ test('creates blank secret changes without accessing the passed value', () => {
     assert.doesNotThrow(() => makeStep({ type: 'change', field, get value() { throw Error('value read'); } }));
     assert.equal(makeStep({ type: 'keyDown', key: 'x', ctrl: true, field }), undefined);
   }
+});
+
+test('classifies masked fields by secret tokens and phrases', () => {
+  for (const attributes of [
+    { placeholder: 'Passcode' }, { accessibleName: 'Security password' },
+    { name: 'discard_pw' }, { id: 'Reset code' }
+  ]) {
+    assert.equal(isSignInPassword({ ...attributes, type: 'password' }), true, JSON.stringify(attributes));
+  }
+  for (const attributes of [
+    { name: 'cvv' }, { name: 'otp' }, { autocomplete: 'one-time-code' }, { name: 'pin' },
+    { id: 'pin_code' }, { accessibleName: 'Card security code' }, { placeholder: 'Verification code' }
+  ]) {
+    const field = { ...attributes, type: 'password' };
+    assert.equal(isSignInPassword(field), false, JSON.stringify(attributes));
+    assert.equal(isSecret(field), true);
+  }
+  assert.equal(isSecret({ type: 'text', name: 'shipping_address', css: '#shipping_address' }), false);
 });
 
 test('uses the same target for an inferred wait and its click', () => {

@@ -1,24 +1,28 @@
 // Keep this pattern aligned with stripSecrets in src/core/convert.js.
-const secretPattern = /pass(word|code)?|pwd|pin|otp|secret|token|api.?key/i;
+const passwordPattern = /pass(word|code)?|pwd|secret|token|api.?key/i;
+const otherSecretPattern = /(?:^|[^a-z0-9])(?:otp|cvv|cvc|csc|pin|one[-_ ]?time(?:[-_ ]?code)?|card[-_ ]?(?:number|code|security)|(?:security|verification)[-_ ]?code)(?=$|[^a-z0-9])/i;
+const secretPattern = new RegExp(passwordPattern.source + '|' + otherSecretPattern.source, 'i');
 const navigationKeys = new Set(['Enter', 'Tab']);
 const modifierKeys = new Set(['Alt', 'Control', 'Meta', 'Shift']);
 const shortcutKeys = new Set(['Escape', ...Array.from({ length: 24 }, (_, i) => `F${i + 1}`)]);
 
 const clean = value => typeof value === 'string' ? value.replace(/\s+/g, ' ').trim() : '';
 
-// One-time codes, PINs and card fields are often plain password inputs without an autocomplete hint.
-const otherSecret = /otp|one.?time|code|pin|cvv|cvc|csc|card|security/i;
+// One-time codes, PINs and card fields can be masked without an autocomplete hint.
+export function isOtherSecret(field) {
+  return /(?:^|\s)cc-[\w-]+(?:\s|$)/i.test(field.autocomplete ?? '') ||
+    [field.name, field.id, field.autocomplete, field.placeholder, field.accessibleName]
+      .some(value => typeof value === 'string' && otherSecretPattern.test(value));
+}
 
 export function isSignInPassword(field = {}) {
-  return field.type?.toLowerCase() === 'password' && !/one-time-code|cc-/i.test(field.autocomplete ?? '') &&
-    ![field.name, field.id, field.placeholder, field.accessibleName]
-      .some(value => typeof value === 'string' && otherSecret.test(value));
+  return field.type?.toLowerCase() === 'password' && !isOtherSecret(field);
 }
 
 export function isSecret(field = {}) {
   return field.type === 'secret' || field.type?.toLowerCase() === 'password' ||
     /(?:current-password|new-password|one-time-code|cc-number|cc-csc)/i.test(field.autocomplete ?? '') ||
-    [field.name, field.id, field.placeholder, field.accessibleName, field.text, field.css]
+    [field.name, field.id, field.autocomplete, field.placeholder, field.accessibleName, field.text, field.css]
       .some(value => typeof value === 'string' && secretPattern.test(value));
 }
 

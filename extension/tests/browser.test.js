@@ -485,16 +485,8 @@ async function startLocalRecording(t, respond, path = '/') {
 
 const storedStep = { polling: 50, timeout: 5_000 };
 
-test('Stop replies after rapid link and direct navigation and retains both destinations', { timeout: 45_000 }, async t => {
-  const run = await startLocalRecording(t, (_request, response) => {
-    response.end('<button id="click">Record click</button><a id="next" href="/next">Open next</a>');
-  });
-  if (!run) return;
-  const { fixture, panel, url } = run;
-  await fixture.click('#click');
-  await Promise.all([fixture.waitForNavigation(), fixture.click('#next')]);
-  await fixture.goto(new URL('/direct', url).href);
-  const result = await panel.evaluate(async () => {
+async function stopWithinTwoSeconds(panel) {
+  return panel.evaluate(async () => {
     const started = performance.now();
     let timer;
     try {
@@ -512,10 +504,115 @@ test('Stop replies after rapid link and direct navigation and retains both desti
       clearTimeout(timer);
     }
   });
+}
+
+test('Stop replies after rapid link and direct navigation and retains both destinations', { timeout: 45_000 }, async t => {
+  const run = await startLocalRecording(t, (_request, response) => {
+    response.end('<button id="click">Record click</button><a id="next" href="/next">Open next</a>');
+  });
+  if (!run) return;
+  const { fixture, panel, url } = run;
+  await fixture.click('#click');
+  await Promise.all([fixture.waitForNavigation(), fixture.click('#next')]);
+  await fixture.goto(new URL('/direct', url).href);
+  const result = await stopWithinTwoSeconds(panel);
   assert.deepEqual(result.reply, { ok: true });
   assert(result.elapsed < 2_000, 'Stop response took ' + result.elapsed + ' ms');
   assert.equal(result.active, false);
   assert.deepEqual(result.routes, ['/', '/next', '/direct']);
+});
+
+test('recording reattaches after a busy page loads and Stop still replies promptly', { timeout: 45_000 }, async t => {
+  const run = await startLocalRecording(t, (request, response) => {
+    response.end(request.url === '/slow' ? `
+      <script>
+        const end = performance.now() + 2000;
+        while (performance.now() < end) {}
+      </script>
+      <button id="ready">Slow page ready</button>` : '<a id="next" href="/slow">Open slow page</a>');
+  });
+  if (!run) return;
+  const { fixture, panel } = run;
+  await Promise.all([fixture.waitForNavigation(), fixture.click('#next')]);
+  // Allow Chrome's cross-document activation to finish before clicking.
+  await fixture.click('#ready');
+  await panel.waitForFunction(async () => {
+    const { recording } = await chrome.storage.session.get('recording');
+    return recording.active && recording.steps.some(step => step.selectors?.flat().includes('aria/Slow page ready'));
+  }, storedStep);
+  const stopped = await stopWithinTwoSeconds(panel);
+  assert.deepEqual(stopped.reply, { ok: true });
+  assert.equal(stopped.active, false);
+  assert(stopped.elapsed < 2_000, 'Stop response took ' + stopped.elapsed + ' ms');
+});
+
+test('a text input masked on focus before typing becomes a sign-in password', { timeout: 45_000 }, async t => {
+  const run = await startLocalRecording(t, (_request, response) => response.end(`
+    <form>
+      <label>Email <input id="user" type="email"></label>
+      <label>Password <input id="entry" type="text" value="Password"
+        onfocus="this.type = 'password'; this.value = ''"></label>
+      <button type="button">Sign in</button>
+    </form>`));
+  if (!run) return;
+  const { fixture, panel } = run;
+  const password = 'fixture-masked-on-focus';
+  await fixture.type('#user', 'demo@example.test');
+  await fixture.type('#entry', password);
+  await fixture.click('button');
+  await panel.waitForFunction(async () => {
+    const { recording } = await chrome.storage.session.get('recording');
+    return recording.steps.some(step => step.type === 'change' && step.selectors?.[0]?.[0] === 'aria/Password');
+  }, storedStep);
+  assert.deepEqual(await panel.evaluate(() => chrome.runtime.sendMessage({ kind: 'recorder.stop' })), { ok: true });
+  const result = await panel.evaluate(async password => {
+    const { recording, pendingCredential } = await chrome.storage.session.get(['recording', 'pendingCredential']);
+    return {
+      kept: pendingCredential?.paired === true && pendingCredential.password === password &&
+        pendingCredential.username === 'demo@example.test',
+      leaked: JSON.stringify(recording.steps).includes(password),
+      changes: recording.steps.filter(step => step.type === 'change' && step.selectors?.[0]?.[0] === 'aria/Password')
+    };
+  }, password);
+  assert.deepEqual(result, { kept: true, leaked: false, changes: [
+    { type: 'change', selectors: [['aria/Password']], value: '' }
+  ] });
+});
+
+test('adding 500 rows during recording leaves ordinary inputs usable and passwords redacted', { timeout: 45_000 }, async t => {
+  const run = await startLocalRecording(t, (_request, response) =>
+    response.end('<div id="rows"></div><button id="done">Done</button>'));
+  if (!run) return;
+  const { fixture, panel } = run;
+  const elapsed = await fixture.$eval('#rows', async root => {
+    const rows = document.createDocumentFragment();
+    for (let index = 0; index < 500; index++) {
+      const row = document.createElement('div');
+      row.innerHTML = `<label>Shipping address <input name="shipping_address" id="shipping-${index}"></label>
+        <label>Entry <input id="entry-${index}"></label>`;
+      rows.append(row);
+    }
+    rows.lastElementChild.querySelector('#entry-499').type = 'password';
+    const started = performance.now();
+    root.append(rows);
+    await new Promise(resolve => setTimeout(resolve, 0));
+    return performance.now() - started;
+  });
+  assert(elapsed < 1_000, 'Recorder took ' + elapsed + ' ms to process inserted rows');
+  const password = 'fixture-large-page-secret';
+  await fixture.$eval('#entry-499', element => { element.type = 'text'; });
+  await fixture.type('#entry-499', password);
+  await fixture.type('#shipping-499', '42 Fixture Street');
+  await fixture.click('#done');
+  assert.deepEqual(await panel.evaluate(() => chrome.runtime.sendMessage({ kind: 'recorder.stop' })), { ok: true });
+  const result = await panel.evaluate(async password => {
+    const { recording } = await chrome.storage.session.get('recording');
+    return { leaked: JSON.stringify(recording).includes(password),
+      changes: recording.steps.filter(step => step.type === 'change').map(step => [step.selectors[0][0], step.value]) };
+  }, password);
+  assert.deepEqual(result, { leaked: false, changes: [
+    ['aria/Password', ''], ['aria/Shipping address', '42 Fixture Street']
+  ] });
 });
 
 test('only the real password is paired when a recording also contains a one-time code', { timeout: 45_000 }, async t => {
@@ -642,7 +739,7 @@ test('password inputs named cvv, otp or pin never pair with a cardholder name', 
   const code = '987654';
   for (const scenario of [
     { name: 'cvv' }, { name: 'otp' }, { name: 'pin' }, { name: 'otp', toggle: true },
-    { name: 'entry', autocomplete: 'current-password', type: 'text', toggle: true }
+    { name: 'otp', autocomplete: 'one-time-code', type: 'text', toggle: true }
   ]) {
     if (scenario.name !== 'cvv') {
       await fixture.$eval('form', (form, { name, type = 'password', autocomplete = '' }) => {

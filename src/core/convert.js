@@ -1,6 +1,6 @@
 import { validatePlaybook, webUrl } from './playbook.js';
 
-const secretField = /pass(word|code)?|pwd|pin|otp|secret|token|api.?key/i;
+const secretField = /pass(word|code)?|pwd|secret|token|api.?key|(?:^|[^a-z0-9])(?:otp|cvv|cvc|csc|pin|one[-_ ]?time(?:[-_ ]?code)?|card[-_ ]?(?:number|code|security)|(?:security|verification)[-_ ]?code)(?=$|[^a-z0-9])/i;
 const userField = /user(?:name|.?id)?|e.?mail|login|account/i;
 const submitField = /submit|sign[\s_-]*in|log[\s_-]*in|continue|next/i;
 const supported = new Set([
@@ -44,29 +44,26 @@ function navigations(step) {
 
 function onlyFocuses(click, change) {
   const selector = css(click);
-  return click?.type === 'click' && click.textEntry === true && selector && !navigations(click).length &&
+  return click?.type === 'click' && click.redacted !== true && click.textEntry === true && selector && !navigations(click).length &&
     canType(change) && typeof change.value === 'string' && css(change) === selector;
 }
 
 export function stripSecrets(steps, loginName) {
-  if (steps.some(step => step?.redacted === true)) {
-    throw new Error('A one-time code or card field was recorded; remove that step or handle it manually.');
-  }
-  const secrets = new Set(steps.filter(step => step?.type === 'change' &&
-    selectors(step).some(selector => secretField.test(selector)))
+  const secrets = new Set(steps.filter(step => step?.redacted === true ||
+    (step?.type === 'change' && selectors(step).some(selector => secretField.test(selector))))
     .map(step => step.value).filter(value => typeof value === 'string' && value.length));
   const replacements = new Map();
 
   steps.forEach((step, index) => {
     const fields = selectors(step);
-    if (step?.type !== 'change' || !fields.some(selector => secretField.test(selector))) return;
+    if (step?.type !== 'change' || step.redacted === true || !fields.some(selector => secretField.test(selector))) return;
 
     const username = steps[index - 1];
     const submit = steps[index + 1];
-    const submitClick = submit?.type === 'click' &&
+    const submitClick = submit?.type === 'click' && submit.redacted !== true &&
       (selectors(submit).some(selector => submitField.test(selector)) || navigations(submit).length > 0);
     const submitKey = submit?.type === 'keyDown' && submit.key === 'Enter';
-    if (!loginName?.trim() || !canType(step) || !canType(username) ||
+    if (!loginName?.trim() || !canType(step) || !canType(username) || username.redacted === true ||
         !selectors(username).some(selector => userField.test(selector)) ||
         selectors(username).some(selector => secretField.test(selector)) ||
         !(submitClick || submitKey) || !topFrame(submit)) {
@@ -147,6 +144,10 @@ export function mapRecording(recording, { name, description, login } = {}) {
     const prior = previous;
     previous = step;
     if (!step || typeof step !== 'object') return drop(index, 'Invalid Recorder step.');
+    if (step.redacted === true && step.type === 'change') {
+      previous = undefined;
+      return drop(index, 'Skipped a one-time code or card field; enter it live');
+    }
     if (!topFrame(step)) return drop(index, 'Secondary tabs and frames are unsupported.');
     switch (step.type) {
       case 'setViewport':
@@ -178,14 +179,17 @@ export function mapRecording(recording, { name, description, login } = {}) {
           if (prior?.waitForTarget === true && onlyFocuses(prior, step)) steps.push({ type: 'wait_for', selector });
           return add(index, { type: 'type', text: step.value, ...(text ? { target: text } : { selector }) });
         }
-        if (onlyFocuses(step, recording.steps[index + 1])) return record(index, 'dropped', 'Focus-only click.');
-        if (step.textEntry === true && !selector) return drop(index, 'Text field click requires a CSS selector.');
+        const textEntry = step.textEntry === true && step.redacted !== true;
+        if (step.redacted !== true && onlyFocuses(step, recording.steps[index + 1])) {
+          return record(index, 'dropped', 'Focus-only click.');
+        }
+        if (textEntry && !selector) return drop(index, 'Text field click requires a CSS selector.');
         if (navigations(step).length) positions.clear();
         const warning = navigations(step).some(event => {
           const url = webUrl(event.url);
           return url && privateHost(url);
         }) ? privateWarning : '';
-        const target = text && !step.textEntry && !(step.preferCss === true && selector) ? { text } : { selector };
+        const target = text && !textEntry && !(step.preferCss === true && selector) ? { text } : { selector };
         if (step.waitForTarget === true) steps.push({ type: 'wait_for', ...target });
         return add(index, { type: 'click', ...target }, warning);
       }

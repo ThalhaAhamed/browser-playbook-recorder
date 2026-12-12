@@ -6,6 +6,7 @@
   let listeners;
   let finish;
   let recordingId;
+  let activeRecordingId;
   const editable = '[contenteditable]:not([contenteditable=false])';
   const textInputTypes = new Set(['text', 'search', 'email', 'tel', 'url', 'number']);
 
@@ -34,22 +35,28 @@
     return parts.join(' > ');
   }
 
-  function fieldAttributes(element) {
-    const control = element.matches('input, textarea, select, [contenteditable]');
-    const referenced = (element.getAttribute('aria-labelledby') ?? '').split(/\s+/)
-      .map(id => element.getRootNode().getElementById(id)?.textContent).filter(Boolean).join(' ');
-    const labels = Array.from(element.labels ?? []).map(label => label.innerText).join(' ');
-    const placeholder = element.getAttribute('placeholder');
-    const text = control ? '' : (element.innerText ?? '').trim().slice(0, 160);
-    const buttonText = element.matches('input[type=submit], input[type=button], input[type=reset]')
-      ? element.getAttribute('value') : '';
+  function inputAttributes(element) {
     return {
-      control,
       type: element.getAttribute('type'),
       autocomplete: element.getAttribute('autocomplete'),
       name: element.getAttribute('name'),
       id: element.id,
-      placeholder,
+      placeholder: element.getAttribute('placeholder')
+    };
+  }
+
+  function fieldAttributes(element, attributes = inputAttributes(element)) {
+    const control = element.matches('input, textarea, select, [contenteditable]');
+    const referenced = (element.getAttribute('aria-labelledby') ?? '').split(/\s+/)
+      .map(id => element.getRootNode().getElementById(id)?.textContent).filter(Boolean).join(' ');
+    const labels = Array.from(element.labels ?? []).map(label => label.innerText).join(' ');
+    const { placeholder } = attributes;
+    const text = control ? '' : (element.innerText ?? '').trim().slice(0, 160);
+    const buttonText = element.matches('input[type=submit], input[type=button], input[type=reset]')
+      ? element.getAttribute('value') : '';
+    return {
+      ...attributes,
+      control,
       accessibleName: referenced || element.getAttribute('aria-label') || labels ||
         element.getAttribute('alt') || buttonText || placeholder || element.getAttribute('title') || text,
       text
@@ -83,7 +90,7 @@
     return false;
   }
 
-  function start(id, { isSecret, isSignInPassword, makeStep }) {
+  function start(id, { isOtherSecret, isSecret, makeStep }) {
     listeners?.abort();
     listeners = new AbortController();
     const pressed = new Set();
@@ -94,18 +101,17 @@
     // A field once seen as a password stays secret after a show-password toggle unmasks it.
     const passwords = new WeakSet();
     const secretFields = new WeakSet();
-    const seenFields = new WeakSet();
-    const signInField = element => isSignInPassword({ ...fieldAttributes(element), type: 'password' });
-    const remember = element => {
-      if (secretFields.has(element)) return;
-      secretFields.add(element);
-      if (!seenFields.has(element) && signInField(element)) passwords.add(element);
-    };
-    const knownPassword = element => {
-      if (!passwords.has(element)) return false;
-      if (signInField(element)) return true;
+    // A known OTP/card field or one already used as text cannot later become a credential.
+    const credentialExcluded = new WeakSet();
+    const exclude = element => {
+      credentialExcluded.add(element);
       passwords.delete(element);
-      return false;
+    };
+    const rememberPassword = (element, field) => {
+      secretFields.add(element);
+      if (credentialExcluded.has(element)) return;
+      if (isOtherSecret(field ?? fieldAttributes(element))) exclude(element);
+      else passwords.add(element);
     };
     const observed = { childList: true, subtree: true, attributes: true, attributeFilter: ['hidden', 'type'],
       attributeOldValue: true };
@@ -118,37 +124,47 @@
       scan(root);
     };
     const scan = root => {
-      for (const element of [root, ...root.querySelectorAll('*')]) {
-        if (element.matches?.('input')) {
-          if (element.type === 'password') remember(element);
-          else if (!secretFields.has(element) && isSecret(fieldAttributes(element))) secretFields.add(element);
-          seenFields.add(element);
+      const inspectInput = element => {
+        const attributes = inputAttributes(element);
+        if (element.type === 'password') {
+          rememberPassword(element, isOtherSecret(attributes) ? attributes : undefined);
+        } else {
+          if (isOtherSecret(attributes)) exclude(element);
+          if (isSecret(attributes)) secretFields.add(element);
         }
-        if (element.shadowRoot) watchRoot(element.shadowRoot);
-      }
+      };
+      if (root.matches?.('input')) inspectInput(root);
+      for (const input of root.querySelectorAll('input')) inspectInput(input);
+
+      // Shadow hosts have no CSS selector. Walk for roots without reading field labels or layout.
+      if (root.shadowRoot) watchRoot(root.shadowRoot);
+      const hosts = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT, {
+        acceptNode: element => element.shadowRoot ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP
+      });
+      while (hosts.nextNode()) watchRoot(hosts.currentNode.shadowRoot);
     };
     const observer = new MutationObserver(records => {
       // Process type history before scanning added nodes, whose current type may already be text.
       for (const record of records) {
         if (record.attributeName !== 'type' || !record.target.matches('input')) continue;
         const element = record.target;
-        const wasMasked = record.oldValue?.toLowerCase() === 'password';
-        if (!wasMasked) seenFields.add(element);
-        if (wasMasked || element.type === 'password') {
-          remember(element);
-          knownPassword(element);
-        }
-        seenFields.add(element);
+        if (record.oldValue?.toLowerCase() === 'password' || element.type === 'password') rememberPassword(element);
       }
       const now = performance.now();
+      const added = new Set();
       for (const record of records) {
         for (const node of record.addedNodes) {
           if (node instanceof Element) {
             appeared.set(node, now);
-            scan(node);
+            added.add(node);
           }
         }
         if (record.attributeName === 'hidden' && !record.target.hidden) appeared.set(record.target, now);
+      }
+      for (const node of added) {
+        let ancestor = node.parentElement;
+        while (ancestor && !added.has(ancestor)) ancestor = ancestor.parentElement;
+        if (!ancestor) scan(node);
       }
     });
     watchRoot(document);
@@ -168,11 +184,12 @@
     const describeField = element => {
       const root = element.getRootNode();
       if (root instanceof ShadowRoot && root.mode === 'open') watchRoot(root);
-      if (element.matches('input[type=password]')) remember(element);
-      seenFields.add(element);
-      if (knownPassword(element)) return { type: 'password' };
+      const attributes = fieldAttributes(element);
+      if (element.matches('input[type=password]')) rememberPassword(element, attributes);
+      else if (attributes.control && isOtherSecret(attributes)) exclude(element);
+      if (passwords.has(element)) return { type: 'password' };
       if (secretFields.has(element)) return { type: 'secret' };
-      const field = { ...fieldAttributes(element), css: shortSelector(element) };
+      const field = { ...attributes, css: shortSelector(element) };
       if (field.control && isSecret(field)) {
         secretFields.add(element);
         return { type: 'secret' };
@@ -189,6 +206,7 @@
     const change = element => {
       dirty.delete(element);
       const field = describeField(element);
+      if (field.type !== 'password') credentialExcluded.add(element);
       if (isSecret(field)) {
         // Only the background worker receives sign-in values, for the dashboard prefill.
         // A port reaches only the background worker; sendMessage would also reach the side panel.
@@ -239,6 +257,7 @@
         if (!dirty.has(field) && isSecret(describeField(field))) {
           chrome.runtime.sendMessage({ kind: 'recorder.secret', id }).catch(() => {});
         }
+        if (!passwords.has(field)) credentialExcluded.add(field);
         dirty.add(field);
       }
     });
@@ -285,16 +304,19 @@
     if (sender.id !== chrome.runtime.id) return;
     if (message.kind === 'recorder.activate') {
       if (Date.now() >= message.expiresAt) return reply(false);
+      if (activeRecordingId === message.id) return reply(true);
       recordingId = message.id;
       builders.then(module => {
         if (recordingId !== message.id || Date.now() >= message.expiresAt) return reply(false);
         start(message.id, module);
+        activeRecordingId = message.id;
         reply(true);
       }, () => reply(false));
       return true;
     }
     if (message.kind === 'recorder.deactivate' && message.id === recordingId) {
       recordingId = undefined;
+      activeRecordingId = undefined;
       const pending = finish?.() ?? [];
       finish = undefined;
       reply(pending);
