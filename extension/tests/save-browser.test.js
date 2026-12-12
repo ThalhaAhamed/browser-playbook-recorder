@@ -46,6 +46,13 @@ test('keeps the status when the diagnostic body exceeds the read limit', async (
   await assert.rejects(api.create({}), { message: 'MeetStream POST failed (HTTP 400).' });
 });
 
+test('suppresses error reasons with credentials on continuation lines', async () => {
+  for (const reason of ['Password:\r\nsynthetic-password', 'Authorization: Token\n synthetic-credential']) {
+    const api = miaClient('test-key', async () => new Response(reason, { status: 400 }));
+    await assert.rejects(api.create({}), { message: 'MeetStream POST failed (HTTP 400).' });
+  }
+});
+
 test('keeps the status-only message when the MeetStream error body is empty or unreadable', async () => {
   for (const response of [new Response(null, { status: 400 }), Response.json({}, { status: 400 }),
     new Response(new ReadableStream({ start(controller) { controller.error(new Error()); } }), { status: 400 })]) {

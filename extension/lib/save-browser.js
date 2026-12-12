@@ -79,8 +79,14 @@ async function responseErrorReason(response, apiKey, requestBody) {
   for (const value of requestToolHeaderValues(requestBody?.agent)) {
     if (reason.includes(value)) return '';
   }
-  return reason.replaceAll(apiKey.trim(), '[redacted]')
-    .replace(/\b(?:authorization|proxy-authorization|content-type|cookies?|[\w-]{0,64}(?:password|api[_-]?key|secret|token))["']?[ \t]*[:=][^\r\n]*/gi, '[redacted]')
+  const credentialLine = /\b(?:authorization|proxy-authorization|content-type|cookies?|[\w-]{0,64}(?:password|api[_-]?key|secret|token))["']?[ \t]*[:=]([^\r\n]*)/gi;
+  for (const match of reason.matchAll(credentialLine)) {
+    const end = match.index + match[0].length;
+    const following = reason.slice(end, end + 3);
+    if (!match[1].trim() || /^(?:\r\n|\r|\n)[ \t]/.test(following)) return '';
+  }
+  return reason.replace(credentialLine, '[redacted]')
+    .replaceAll(apiKey.trim(), '[redacted]')
     .replace(/\b(?:Bearer|Token)[ \t]+[^\s'",;}]+/g, '[redacted]')
     .replace(/\s+/g, ' ').trim().slice(0, 300);
 }
