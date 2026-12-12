@@ -75,7 +75,7 @@ function fakeStorage() {
   };
 }
 
-function setup({ beforePut, afterPut, toolCredentials = false } = {}) {
+function setup({ beforeGet, beforePut, afterPut, toolCredentials = false } = {}) {
   const config = { AgentConfigID: id, AgentName: 'Repeated name', UpdatedAt: 'initial',
     Model: { provider: 'fixture', system_prompt: 'Keep this system prompt.', options: { temperature: 0.1 } },
     Voice: { voice_id: 'fixture' }, Agent: {
@@ -95,7 +95,10 @@ function setup({ beforePut, afterPut, toolCredentials = false } = {}) {
   const fetch = async (url, options) => {
     assert.equal(url, 'https://api.meetstream.ai/api/v1/mia');
     assert.equal(options.headers.Authorization, 'Token test-key');
-    if (options.method === 'GET') return Response.json({ agent_configs: [other, config] });
+    if (options.method === 'GET') {
+      beforeGet?.(puts.length);
+      return Response.json({ agent_configs: [other, config] });
+    }
     assert.equal(options.method, 'PUT');
     const data = JSON.parse(options.body);
     assert.equal(data.agent_config_id, id);
@@ -506,6 +509,24 @@ test('does not send a rollback if a credential changed after setup', async () =>
   } });
   await assert.rejects(setAgentRunMode({ ...args, local: true }), /saved tool credentials for lookup/);
   assert.equal(payloads.length, 1);
+});
+
+test('retries a transient setup read failure before rolling back a partial write', async () => {
+  let failedRead = false;
+  const { config, original, payloads, args } = setup({ toolCredentials: true,
+    beforeGet(putCount) {
+      if (putCount === 1 && !failedRead) {
+        failedRead = true;
+        throw new Error('The first post-write read failed.');
+      }
+    },
+    afterPut(current, count) { if (count === 1) current.Agent.playbooks = []; }
+  });
+  await assert.rejects(setAgentRunMode({ ...args, local: true }), /Model and Agent sections were restored from backup/);
+  assert.equal(failedRead, true);
+  assert.equal(payloads.length, 2);
+  assert.deepEqual(config.Agent, original.Agent);
+  assert.deepEqual(config.Model, original.Model);
 });
 
 test('restores only Agent if Model matches and reports a failed read-back', async () => {

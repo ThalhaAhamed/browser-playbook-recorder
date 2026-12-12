@@ -366,7 +366,7 @@ export async function setAgentRunMode({ id, local, api, storage, confirm, now = 
     // A failed response can arrive after the service applied all or part of the write.
   }
 
-  const saved = await api.get(id).catch(() => null);
+  const saved = await api.get(id).catch(() => api.get(id)).catch(() => null);
   if (saved && comparableConfig(saved) === comparableConfig({ ...before, Agent: agent, Model: model })) return saved;
   if (!saved) {
     throw new Error('Agent setup verification failed. The current state could not be checked before rollback. The local backup is still available.');
