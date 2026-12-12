@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
@@ -148,4 +148,29 @@ test('CLI output and report files exclude recorded credentials', t => {
   assert.equal(converted.stdout.replace(/\r\n/g, '\n'), report);
   assert.match(report, /replaced-by-login/);
   assert.equal((playbook + report + converted.stderr).includes(secret), false);
+});
+
+const secretNames = ['userpin', 'newpin', 'cardpin', 'mfaotp', 'smsotp', 'mfa_code', 'auth_code', '2fa_code', 'code', 'cvv2', 'totpCode'];
+const plainNames = ['shipping_address', 'spinner', 'opinion', 'zipcode', 'postal_code', 'promo_code', 'coupon_code'];
+
+test('rejects lowercase PIN/OTP compounds and generic code fields but converts look-alikes', () => {
+  for (const name of [...secretNames.map(name => '#' + name), 'aria/Enter the 6-digit code', 'aria/Code', 'input#code', '[name="code"]']) {
+    assert.throws(() => mapRecording({ steps: [{ type: 'change', selectors: [[name]], value: '4821' }] }, flags), /Logins tab/, name);
+  }
+  for (const name of plainNames) {
+    assert.deepEqual(mapRecording({ steps: [{ type: 'change', selectors: [['#' + name]], value: '4821' }] }, flags).playbook.steps,
+      [{ type: 'type', selector: '#' + name, text: '4821' }]);
+  }
+});
+
+test('CLI import of an unmarked newpin change throws the secret error', t => {
+  const cwd = mkdtempSync(tmpdir() + '/mia-convert-');
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const input = cwd + '/newpin.json';
+  writeFileSync(input, JSON.stringify({ steps: [{ type: 'change', selectors: [['#newpin']], value: '4821' }] }));
+  const cli = fileURLToPath(new URL('../src/cli.js', import.meta.url));
+  const result = spawnSync(process.execPath, [cli, 'convert', input, '--name', 'demo', '--description', 'Example'], { cwd, encoding: 'utf8' });
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /Logins tab/);
+  assert.equal((result.stdout + result.stderr).includes('4821'), false);
 });
