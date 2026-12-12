@@ -27,7 +27,7 @@ async function launchExtension(t) {
   // Branded Chrome 137+ uses Puppeteer's unpacked-install API in place of the flag.
   const worker = branded ? null : await browser.waitForTarget(target =>
     target.type() === 'service_worker' && target.url().startsWith('chrome-extension://'), { timeout: 8_000 });
-  const extensionId = worker ? new URL(worker.url()).host : await browser.installExtension(extension);
+  const extensionId = worker ? new URL(worker.url()).host : (await browser.installExtension(extension)).id;
   return { browser, extensionId };
 }
 

@@ -19,13 +19,14 @@ export async function findTestChrome(t) {
   if (await exists(override)) return { puppeteer, executablePath: override, branded: true };
 
   // Puppeteer also reads the override into its configuration. Bypass a stale path for the cache lookup.
-  const cacheBrowser = puppeteer.configuration.executablePath || puppeteer.defaultBrowser !== 'chrome'
+  const configuration = await puppeteer.configuration();
+  const cacheBrowser = configuration.executablePath || (configuration.defaultBrowser ?? 'chrome') !== 'chrome'
     ? new PuppeteerNode({
       isPuppeteerCore: false,
-      configuration: { ...puppeteer.configuration, executablePath: undefined, defaultBrowser: 'chrome' }
+      configuration: async () => ({ ...configuration, executablePath: undefined, defaultBrowser: 'chrome' })
     })
     : puppeteer;
-  const downloaded = cacheBrowser.executablePath();
+  const downloaded = await cacheBrowser.executablePath();
   if (await exists(downloaded)) return { puppeteer, executablePath: downloaded, branded: false };
 
   const windowsRoots = [process.env.ProgramFiles, process.env['ProgramFiles(x86)'],
