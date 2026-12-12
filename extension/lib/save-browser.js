@@ -113,7 +113,9 @@ export function miaClient(apiKey, fetchImpl = fetch) {
     }
     if (!response.ok) {
       const reason = await responseErrorReason(response, apiKey, body);
-      throw new Error(`MeetStream ${method} failed (HTTP ${response.status})${reason ? `: ${reason}` : '.'}`);
+      const error = new Error(`MeetStream ${method} failed (HTTP ${response.status})${reason ? `: ${reason}` : '.'}`);
+      error.status = response.status;
+      throw error;
     }
     return response;
   }
@@ -149,10 +151,49 @@ export function miaClient(apiKey, fetchImpl = fetch) {
   };
 }
 
+// MeetStream rejects playbook descriptions over 500 characters. Count code points, as the server does.
+export const descriptionLimit = 500;
+export const descriptionTooLong = 'Description is too long: MeetStream accepts up to 500 characters.';
+export const descriptionLength = value => [...String(value ?? '')].length;
+
+function assertDescriptionFits(description) {
+  if (descriptionLength(description) > descriptionLimit) throw new Error(descriptionTooLong);
+}
+
+// Fit a drafted description into the limit, cutting at a word boundary and ending with an ellipsis.
+export function fitDescription(value) {
+  const characters = [...String(value ?? '')];
+  if (characters.length <= descriptionLimit) return characters.join('');
+  const cut = characters.slice(0, descriptionLimit - 1).join('');
+  const space = cut.lastIndexOf(' ');
+  return `${(space > 0 ? cut.slice(0, space) : cut).trimEnd()}…`;
+}
+
+const trimName = value => value.replace(/^[-_]+|[-_]+$/g, '');
+
+// Mia types `run <name>` in chat, so names are 1–40 lowercase letters, digits, - or _.
+export function formatPlaybookName(value) {
+  const name = trimName(String(value ?? '').normalize('NFKD').replace(/[̀-ͯ]/g, '').toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, '-').replace(/-{2,}/g, '-'));
+  return trimName(name.slice(0, 40)) || 'playbook';
+}
+
+// The first free name: the name itself, then name-2, name-3, and so on.
+export function availablePlaybookName(name, taken) {
+  for (let number = 1; ; number++) {
+    const suffix = number === 1 ? '' : `-${number}`;
+    const candidate = (number === 1 ? name : trimName(name.slice(0, 40 - suffix.length))) + suffix;
+    if (!taken.includes(candidate)) return candidate;
+  }
+}
+
 const hasLogins = (agent, names) => names.every(name => agent?.logins?.some?.(login => login?.name === name));
 
 // MeetStream masks stored credentials on GET and rejects those placeholders on POST.
+// An empty headers object or list is omitted rather than sent.
 function copyToolForCreate(tool, fallbackName, missingToolHeaders) {
+  const { headers: _, ...withoutHeaders } = isRecord(tool) ? tool : {};
+  if (Array.isArray(tool?.headers) && !tool.headers.length) return withoutHeaders;
   if (!isRecord(tool?.headers)) return tool;
   const omitted = [];
   const headers = Object.fromEntries(Object.entries(tool.headers).filter(([name, value]) => {
@@ -164,7 +205,41 @@ function copyToolForCreate(tool, fallbackName, missingToolHeaders) {
     const toolName = typeof tool.name === 'string' && tool.name.trim();
     missingToolHeaders.push({ tool: toolName || fallbackName, headers: omitted });
   }
-  return { ...tool, headers };
+  return Object.keys(headers).length ? { ...tool, headers } : withoutHeaders;
+}
+
+const serverError = error => error?.status >= 500 && error.status <= 599;
+
+const checkDashboard = (status, name) => new Error(
+  `MeetStream had a server error (HTTP ${status}). Check the dashboard for an agent named ${name} before trying again.`);
+
+// Retry a 5xx once with the same body, but only when no agent with this name has appeared since just
+// before the POST. A new one may be this request's or another save's, so the user checks the dashboard.
+async function createOnce(api, body) {
+  let before;
+  try {
+    before = new Set((await api.list()).map(agent => agent?.AgentConfigID));
+  } catch {
+    // Without a snapshot a created agent cannot be told apart from an older one, so a 5xx is not retried.
+  }
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await api.create(body);
+    } catch (error) {
+      if (!serverError(error)) throw error;
+      if (!before) throw checkDashboard(error.status, body.agent_name);
+      let appeared;
+      try {
+        appeared = (await api.list()).some(agent => !before.has(agent?.AgentConfigID) && agent?.AgentName === body.agent_name);
+      } catch {
+        throw checkDashboard(error.status, body.agent_name);
+      }
+      if (appeared) throw checkDashboard(error.status, body.agent_name);
+      if (attempt === 2) {
+        throw new Error(`MeetStream had a server error (HTTP ${error.status}). Nothing was created. Try again, or use Add to existing agent.`);
+      }
+    }
+  }
 }
 
 export function toolCredentialsWarning(missingToolHeaders = [], { created = false } = {}) {
@@ -182,6 +257,7 @@ function withLogin(agent, newLogin) {
 
 export async function createAgentWithPlaybook(playbook, { templateId, name = playbook?.name, api, confirm, newLogin }) {
   validatePlaybook(playbook);
+  assertDescriptionFits(playbook.description);
   validateId(templateId);
   const agentName = typeof name === 'string' && name.trim();
   if (!agentName) throw new Error('Enter a name for the new agent.');
@@ -218,11 +294,13 @@ export async function createAgentWithPlaybook(playbook, { templateId, name = pla
   const credentialNotice = missingToolHeaders.length ? { missingToolHeaders } : {};
   if (!await confirm({ template, name: agentName, ...credentialNotice })) throw new Error('Save cancelled.');
 
-  const id = await api.create({
+  // Voice, transcriber and wake word are documented as pipeline-only sections.
+  const pipeline = Mode === 'pipeline';
+  const id = await createOnce(api, {
     agent_name: agentName, mode: Mode, model,
-    ...(Voice == null ? {} : { voice: Voice }),
-    ...(Transcriber == null ? {} : { transcriber: Transcriber }),
-    ...(WakeWord == null ? {} : { wake_word: WakeWord }),
+    ...(Voice == null || !pipeline ? {} : { voice: Voice }),
+    ...(Transcriber == null || !pipeline ? {} : { transcriber: Transcriber }),
+    ...(WakeWord == null || !pipeline ? {} : { wake_word: WakeWord }),
     agent
   });
   let created;
@@ -395,6 +473,7 @@ export async function setAgentRunMode({ id, local, api, storage, confirm, now = 
 
 export async function savePlaybook(playbook, { id, api, storage, confirm, newLogin, now = () => new Date() }) {
   validatePlaybook(playbook);
+  assertDescriptionFits(playbook.description);
   validateId(id);
   const before = await api.get(id);
   const agent = mergePlaybook(withLogin(before.Agent, newLogin), playbook);

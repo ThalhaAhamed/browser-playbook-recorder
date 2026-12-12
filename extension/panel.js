@@ -3,7 +3,8 @@ import { draftDescription, nextDescription } from './lib/describe.js';
 import { hasSignIn, loginNamePattern, newLoginFor, referencedLogins, singleSignIn } from './lib/logins.js';
 import { convertForReview, privateWarning } from './lib/review.js';
 import { normalizePacing, pacingSetting } from './lib/runner.js';
-import { createAgentWithPlaybook, hasMyBrowserBlock, keySetting, miaClient, restoreLastBackup, savePlaybook,
+import { availablePlaybookName, createAgentWithPlaybook, descriptionLength, descriptionLimit, descriptionTooLong,
+  fitDescription, formatPlaybookName, hasMyBrowserBlock, keySetting, miaClient, restoreLastBackup, savePlaybook,
   setAgentRunMode, toolCredentialsWarning } from './lib/save-browser.js';
 import { shouldWarnAboutVision } from './lib/vision.js';
 
@@ -54,6 +55,13 @@ const option = (label, value) => new Option(label, value);
 const shortId = id => id.length > 8 ? `${id.slice(0, 8)}…` : id;
 const agentLabel = config => `${config.AgentName || 'Unnamed agent'} (${shortId(config.AgentConfigID)})`;
 const createsAgent = () => Boolean(recording) && destination.value === 'new';
+// The typed name is converted to the saved format; an empty field has no name yet.
+const savedName = () => playbookName.value.trim() ? formatPlaybookName(playbookName.value) : '';
+// An invalid stored list counts as empty here; mergePlaybook rejects it when saving.
+const takenNames = () => {
+  const playbooks = createsAgent() ? [] : agents.find(config => config.AgentConfigID === selectAgent.value)?.Agent?.playbooks;
+  return Array.isArray(playbooks) ? playbooks.map(item => item?.name) : [];
+};
 const selectedRunAgent = () => agents.find(config => config.AgentConfigID === runAgent.value);
 
 function setStatus(id, message, state = 'neutral') {
@@ -92,9 +100,22 @@ function updateControls() {
   byId('stop').disabled = recordingAction || !recording?.active;
   byId('discard').disabled = savingPassword || acting || recordingAction || !recording;
   const stopRecordingHint = recording?.active ? 'Stop the recording first.' : '';
+  const name = savedName();
+  byId('name-preview-value').textContent = name;
+  byId('name-preview').hidden = !name;
+  // Live description counter: warning colour near the limit, error colour and a blocked Save above it.
+  const length = descriptionLength(description.value);
+  const tooLong = length > descriptionLimit;
+  const counter = byId('description-count');
+  counter.textContent = tooLong ? `${length} / ${descriptionLimit}. ${descriptionTooLong}` : `${length} / ${descriptionLimit}`;
+  counter.classList.toggle('warning', !tooLong && length > descriptionLimit - 50);
+  counter.dataset.state = tooLong ? 'error' : 'neutral';
+  if (tooLong) description.setAttribute('aria-invalid', 'true');
+  else description.removeAttribute('aria-invalid');
   const saveHint = stopRecordingHint ||
-    (!playbookName.value ? 'Add a playbook name.'
-      : !playbookName.validity.valid ? 'Enter a valid playbook name.'
+    (!name ? 'Add a playbook name.'
+      : tooLong ? descriptionTooLong
+      : takenNames().includes(name) ? `${name} is already on this agent. Try ${availablePlaybookName(name, takenNames())}.`
       : !selectAgent.value ? (createsAgent() ? 'Choose a template agent.' : 'Choose an existing agent.')
       : conversionError ? 'Resolve the recording error.'
       : !steps.length ? 'Add a playbook step.' : '');
@@ -312,7 +333,7 @@ function renderReview() {
     return;
   }
   if (reviewedId !== recording.id) {
-    description.value = nextDescription(description.value, descriptionWritten, draftDescription(recording, { name: playbookName.value }));
+    description.value = nextDescription(description.value, descriptionWritten, fitDescription(draftDescription(recording, { name: savedName() })));
   }
   reviewedId = recording.id;
   reviewedLogin = login;
@@ -527,7 +548,7 @@ async function runMutation(action, trigger) {
         setStatus('save-status', 'Agent restored from the last backup.', 'success');
         return;
       }
-      const playbook = validatePlaybook({ name: playbookName.value, description: description.value, steps: structuredClone(steps) });
+      const playbook = validatePlaybook({ name: savedName(), description: description.value, steps: structuredClone(steps) });
       let newLogin;
       if (selectLogin.value === newLoginValue) {
         if (!loginNamePattern.test(newLoginName.value.trim())) throw new Error('Enter a valid new login name.');
@@ -658,14 +679,15 @@ byId('meet-listen').addEventListener('click', toggleListening);
 byId('setup-run-agent').addEventListener('click', setupRunAgent);
 destination.addEventListener('change', renderDestination);
 playbookName.addEventListener('input', () => {
-  newAgentName.placeholder = playbookName.value;
+  newAgentName.placeholder = savedName();
   updateControls();
 });
 selectAgent.addEventListener('change', renderLogins);
-description.addEventListener('input', () => { descriptionWritten = true; });
+description.addEventListener('input', () => { descriptionWritten = true; updateControls(); });
 byId('redraft').addEventListener('click', () => {
   if (!recording || recording.active) return;
-  description.value = draftDescription(recording, { name: playbookName.value });
+  description.value = fitDescription(draftDescription(recording, { name: savedName() }));
+  updateControls();
   descriptionWritten = false;
 });
 selectLogin.addEventListener('change', () => { renderNewLogin(); renderReview(); updateControls(); });

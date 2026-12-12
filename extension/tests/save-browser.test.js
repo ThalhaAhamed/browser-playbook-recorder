@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createAgentWithPlaybook, hasCurrentMyBrowserSetup, hasMyBrowserBlock, miaClient, restoreLastBackup, savePlaybook,
+import { availablePlaybookName, createAgentWithPlaybook, descriptionLimit, descriptionTooLong, fitDescription, formatPlaybookName, hasCurrentMyBrowserSetup, hasMyBrowserBlock, miaClient, restoreLastBackup, savePlaybook,
   setAgentRunMode, toolCredentialsWarning } from '../lib/save-browser.js';
 
 const existing = { name: 'existing', description: '', steps: [{ type: 'say', text: 'Earlier playbook' }] };
@@ -329,7 +329,7 @@ test('creates a new agent from selected settings and verifies the new ID', async
     assert.equal(info.template.AgentConfigID, id);
     return true;
   } });
-  assert.deepEqual(calls, ['GET', 'POST', {
+  assert.deepEqual(calls, ['GET', 'GET', 'POST', {
     agent_name: 'Renamed agent', mode: 'pipeline', model: template.Model, voice: template.Voice,
     transcriber: template.Transcriber, wake_word: template.WakeWord,
     agent: { instructions: 'Keep these settings', tools: ['current_time', 'screen'], playbooks: [playbook],
@@ -347,7 +347,7 @@ test('defaults the agent name to the playbook name and preserves a single screen
   const result = await createAgentWithPlaybook(added, args);
   assert.equal(result.name, added.name);
   assert.deepEqual(result.logins, []);
-  assert.deepEqual(calls[2], { agent_name: added.name, mode: 'realtime', model: template.Model,
+  assert.deepEqual(calls[3], { agent_name: added.name, mode: 'realtime', model: template.Model,
     agent: { instructions: 'Keep these settings', tools: ['screen', 'current_time'], playbooks: [added] } });
 });
 
@@ -394,7 +394,7 @@ test('preserves unmasked headers without a confirmation or success warning', asy
     return true;
   } });
   assert.equal(toolCredentialsWarning(result.missingToolHeaders), '');
-  assert.deepEqual(calls[2].agent.custom_functions, [fn]);
+  assert.deepEqual(calls[3].agent.custom_functions, [fn]);
 });
 
 test('does not POST after cancellation or modify any agent when a new agent fails verification', async () => {
@@ -402,7 +402,100 @@ test('does not POST after cancellation or modify any agent when a new agent fail
   await assert.rejects(createAgentWithPlaybook(added, { ...args, confirm: () => false }), /cancelled/);
   assert.deepEqual(calls, ['GET']);
   await assert.rejects(createAgentWithPlaybook(added, args), /could not be verified.*new-agent/);
-  assert.deepEqual(calls.filter(item => typeof item === 'string'), ['GET', 'GET', 'POST', 'GET']);
+  assert.deepEqual(calls.filter(item => typeof item === 'string'), ['GET', 'GET', 'GET', 'POST', 'GET']);
+});
+
+test('omits empty tool headers and pipeline-only sections from a realtime create', async () => {
+  const { template, calls, args } = setupCreate();
+  template.Mode = 'realtime';
+  template.Voice = { provider: 'fixture' };
+  template.Transcriber = { provider: 'fixture' };
+  template.WakeWord = {};
+  template.Agent.custom_functions = [{ name: 'only-secret', headers: { Authorization: '****' } },
+    { name: 'empty', headers: {} }, { name: 'list', headers: [] }, { name: 'none' }];
+  const result = await createAgentWithPlaybook(added, args);
+  const sent = calls.findLast(call => typeof call === 'object');
+  assert.deepEqual(sent.agent.custom_functions, [{ name: 'only-secret' }, { name: 'empty' }, { name: 'list' }, { name: 'none' }]);
+  assert.deepEqual(Object.keys(sent), ['agent_name', 'mode', 'model', 'agent']);
+  assert.deepEqual(result.missingToolHeaders, [{ tool: 'only-secret', headers: ['Authorization'] }]);
+});
+
+function setupServerError(statuses, { createdAnyway = false, alterCreated, failGet } = {}) {
+  const template = { AgentConfigID: id, AgentName: 'Template', Mode: 'pipeline', Model: { provider: 'openai', model: 'fixture' },
+    Agent: { tools: [] } };
+  // An identical agent that existed before this save must never be mistaken for the one it created.
+  const older = { AgentConfigID: 'older', AgentName: added.name, Mode: 'pipeline', Model: structuredClone(template.Model),
+    Agent: { playbooks: [added], tools: ['screen'] } };
+  const posts = [];
+  let gets = 0;
+  let created;
+  const api = miaClient('test-key', async (url, request) => {
+    if (request.method === 'GET') {
+      gets++;
+      if (gets === failGet) return Response.json({ detail: 'Unavailable' }, { status: 503 });
+      return Response.json({ agent_configs: [template, older, ...(created ? [created] : [])] });
+    }
+    assert.equal(request.method, 'POST');
+    const body = JSON.parse(request.body);
+    posts.push(body);
+    const status = statuses.shift();
+    if (status === 200 || createdAnyway) {
+      created = { AgentConfigID: `new-${posts.length}`, AgentName: body.agent_name, Mode: body.mode,
+        Agent: structuredClone(body.agent), Model: structuredClone(body.model) };
+      alterCreated?.(created);
+    }
+    return status === 200 ? Response.json({ agent_config_id: created.AgentConfigID }) :
+      Response.json({ detail: 'Internal server error' }, { status });
+  });
+  return { posts, args: { templateId: id, api, confirm: () => true } };
+}
+
+test('stops without retrying when a same-name agent with other settings appears after a server error', async () => {
+  const { posts, args } = setupServerError([500, 200], { createdAnyway: true,
+    alterCreated(config) { config.Model.model = 'other'; } });
+  await assert.rejects(createAgentWithPlaybook(added, args), {
+    message: `MeetStream had a server error (HTTP 500). Check the dashboard for an agent named ${added.name} before trying again.`
+  });
+  assert.equal(posts.length, 1);
+});
+
+test('does not retry a server error when the agent list could not be read first', async () => {
+  // The first GET loads the template; the second is the snapshot taken just before the POST.
+  const { posts, args } = setupServerError([500, 200], { failGet: 2 });
+  await assert.rejects(createAgentWithPlaybook(added, args), {
+    message: `MeetStream had a server error (HTTP 500). Check the dashboard for an agent named ${added.name} before trying again.`
+  });
+  assert.equal(posts.length, 1);
+});
+
+test('retries a server error once with the same body', async () => {
+  const { posts, args } = setupServerError([500, 200]);
+  const result = await createAgentWithPlaybook(added, args);
+  assert.equal(result.id, 'new-2');
+  assert.equal(posts.length, 2);
+  assert.deepEqual(posts[0], posts[1]);
+});
+
+test('stops after a second server error and says nothing was created', async () => {
+  const { posts, args } = setupServerError([500, 503]);
+  await assert.rejects(createAgentWithPlaybook(added, args), {
+    message: 'MeetStream had a server error (HTTP 503). Nothing was created. Try again, or use Add to existing agent.'
+  });
+  assert.equal(posts.length, 2);
+});
+
+test('does not create a duplicate or claim an agent that appeared despite a server error', async () => {
+  const { posts, args } = setupServerError([500, 200], { createdAnyway: true });
+  await assert.rejects(createAgentWithPlaybook(added, args), {
+    message: `MeetStream had a server error (HTTP 500). Check the dashboard for an agent named ${added.name} before trying again.`
+  });
+  assert.equal(posts.length, 1);
+});
+
+test('does not retry a client error', async () => {
+  const { posts, args } = setupServerError([400]);
+  await assert.rejects(createAgentWithPlaybook(added, args), /HTTP 400/);
+  assert.equal(posts.length, 1);
 });
 
 test('sets up both browser modes using whole sections and replaces a stale playbook list', async () => {
@@ -604,7 +697,7 @@ test('creates a new agent without inheriting the template’s my-browser prompt'
   const { template, calls, args } = setupCreate();
   template.Model.system_prompt = managedPrompt;
   await createAgentWithPlaybook(added, args);
-  assert.deepEqual(calls[2].model, { ...template.Model, system_prompt: 'Keep this prompt.' });
+  assert.deepEqual(calls[3].model, { ...template.Model, system_prompt: 'Keep this prompt.' });
   assert.equal(template.Model.system_prompt, managedPrompt);
 });
 
@@ -612,4 +705,51 @@ test('rejects a new agent when its verified prompt still has the my-browser bloc
   const { template, args } = setupCreate({ alterCreated(config) { config.Model.system_prompt = managedPrompt; } });
   template.Model.system_prompt = managedPrompt;
   await assert.rejects(createAgentWithPlaybook(added, args), /could not be verified/);
+});
+
+test('converts typed playbook names to the saved format', () => {
+  assert.equal(formatPlaybookName('Alert Tour'), 'alert-tour');
+  assert.equal(formatPlaybookName('  Sales Demo #1 '), 'sales-demo-1');
+  assert.equal(formatPlaybookName('ÄPI—Flow'), 'api-flow');
+  assert.equal(formatPlaybookName('a'.repeat(60)), 'a'.repeat(40));
+  assert.equal(formatPlaybookName(`${'b'.repeat(39)} tail`), 'b'.repeat(39));
+  assert.equal(formatPlaybookName('!!!'), 'playbook');
+  assert.equal(formatPlaybookName('__keep_inner-dash--'), 'keep_inner-dash');
+  for (const name of ['Alert Tour', '  Sales Demo #1 ', 'ÄPI—Flow', 'a'.repeat(60), '!!!']) {
+    assert.match(formatPlaybookName(name), /^[a-z0-9][a-z0-9_-]{0,39}$/);
+  }
+});
+
+test('suggests the next free playbook name when the converted name is taken', () => {
+  assert.equal(availablePlaybookName('alert-tour', []), 'alert-tour');
+  assert.equal(availablePlaybookName('alert-tour', ['alert-tour']), 'alert-tour-2');
+  assert.equal(availablePlaybookName('alert-tour', ['alert-tour', 'alert-tour-2']), 'alert-tour-3');
+  const long = 'c'.repeat(40);
+  assert.equal(availablePlaybookName(long, [long]), `${'c'.repeat(38)}-2`);
+});
+
+test('saves a 500-character description and blocks 501 before any write', async () => {
+  const fits = { ...added, description: 'd'.repeat(descriptionLimit) };
+  const tooLong = { ...added, description: 'd'.repeat(descriptionLimit + 1) };
+  const created = setupCreate();
+  await assert.rejects(createAgentWithPlaybook(tooLong, created.args), { message: descriptionTooLong });
+  assert.equal(created.calls.includes('POST'), false);
+  assert.equal((await createAgentWithPlaybook(fits, created.args)).id, 'new-agent');
+  const saved = setup();
+  await assert.rejects(savePlaybook(tooLong, saved.args), { message: descriptionTooLong });
+  assert.equal(saved.puts.length, 0);
+  await savePlaybook(fits, saved.args);
+  assert.equal(saved.puts.length, 1);
+});
+
+test('keeps drafted descriptions within 500 characters at a word boundary', async () => {
+  const { draftDescription } = await import('../lib/describe.js');
+  const short = 'Run when someone asks.';
+  assert.equal(fitDescription(short), short);
+  assert.equal(fitDescription('x'.repeat(descriptionLimit)), 'x'.repeat(descriptionLimit));
+  const long = fitDescription('word '.repeat(150));
+  assert.ok([...long].length <= descriptionLimit);
+  assert.match(long, /word…$/);
+  const draft = fitDescription(draftDescription({ titles: ['T'.repeat(800)], steps: [] }, { name: 'n'.repeat(800) }));
+  assert.ok([...draft].length <= descriptionLimit);
 });
