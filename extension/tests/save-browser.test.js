@@ -61,6 +61,7 @@ test('backs up only after confirmation and preserves existing playbooks and full
   assert.deepEqual(storage.values, { [earlierKey]: earlier });
   const key = await savePlaybook(added, { ...args, confirm: async info => {
     assert.equal(info.config.AgentConfigID, id);
+    assert.equal(info.updatesMyBrowserPrompt, false);
     assert.deepEqual([info.before, info.after], [1, 2]);
     assert.deepEqual(storage.values, { [earlierKey]: earlier });
     assert.equal(puts.length, 0);
@@ -77,7 +78,10 @@ test('backs up only after confirmation and preserves existing playbooks and full
 test('appends the new playbook to a my-browser agent and refreshes its prompt', async () => {
   const { config, original, payloads, args } = setup();
   config.Model.system_prompt = managedPrompt;
-  await savePlaybook(added, args);
+  await savePlaybook(added, { ...args, confirm(info) {
+    assert.equal(info.updatesMyBrowserPrompt, true);
+    return true;
+  } });
   assert.equal(hasCurrentMyBrowserSetup(config), true);
   assert.match(config.Model.system_prompt, /^new-playbook: /m);
   assert.match(config.Model.system_prompt, /^Keep this prompt\./);
@@ -127,6 +131,33 @@ test('rolls back a save PUT that failed before applying', async () => {
   assert.equal(payloads.length, 2);
   assert.deepEqual(payloads[1], { agent_config_id: id, agent: original.Agent });
   assert.deepEqual(config.Agent, original.Agent);
+});
+
+test('leaves a concurrent dashboard edit intact after a failed save PUT', async () => {
+  const { config, original, payloads, args, storage } = setup({
+    beforePut() {
+      config.Agent.instructions = 'Concurrent dashboard edit';
+      config.UpdatedAt = 'another-editor';
+      throw new Error('Connection closed before write');
+    }
+  });
+  await assert.rejects(savePlaybook(added, args), /changes outside this save/);
+  assert.equal(payloads.length, 1);
+  assert.deepEqual(config.Agent, { ...original.Agent, instructions: 'Concurrent dashboard edit' });
+  assert.deepEqual(Object.values(storage.values), [original]);
+});
+
+test('reports an unverified rollback when the acknowledged PUT does not restore the Model', async () => {
+  const { config, payloads, args, storage } = setup({
+    afterPut(current, count) {
+      current.Model.system_prompt = count === 1 ? managedPrompt : 'Prompt differs after rollback.';
+    }
+  });
+  config.Model.system_prompt = managedPrompt;
+  const before = structuredClone(config);
+  await assert.rejects(savePlaybook(added, args), /restore could not be verified/);
+  assert.deepEqual(payloads[1], { agent_config_id: id, agent: before.Agent, model: before.Model });
+  assert.deepEqual(Object.values(storage.values), [before]);
 });
 
 test('aborts on UpdatedAt changes after confirmation and retains the backup', async () => {
