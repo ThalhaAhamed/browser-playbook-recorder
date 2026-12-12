@@ -72,10 +72,8 @@ test('Chrome loads the unpacked extension and records a single tab across naviga
   });
   await panel.goto(`chrome-extension://${extensionId}/panel.html`);
   await panel.waitForSelector('#record');
-  assert.deepEqual(await panel.$eval('#playbook', card => [...card.children]
-    .filter(child => child.getClientRects().length).map(child => child.innerText)), [
-    'Save a playbook', 'Record a walkthrough above, then name it and save it here.'
-  ]);
+  assert.equal(await panel.$eval('#save-fields', fields => fields.hidden), true);
+  await waitPanelText(panel, '#save-empty', 'Record a walkthrough above, then name it and save it here.');
   const fixture = await browser.newPage();
   await fixture.goto(url);
   await fixture.bringToFront();
@@ -825,6 +823,31 @@ test('shows walkthrough progress while running, paused for sign-in, and finished
   assert.equal(await panel.$eval('#run-status', status => status.dataset.state), 'success');
 });
 
+test('can restore an agent backup without a recording', { timeout: 45_000 }, async t => {
+  const run = await setupRunner(t, [{ type: 'say', text: 'Fixture' }], () => '<p>Fixture</p>', { allowSetup: true });
+  if (!run) return;
+  const { panel } = run;
+  await panel.evaluate(() => chrome.storage.local.set({
+    'agent-backup:fixture-agent:2026-12-12T00:00:00.000Z:fixture': {
+      AgentConfigID: 'fixture-agent', Agent: { playbooks: [] },
+      Model: { provider: 'fixture', system_prompt: 'Backed-up prompt.' }
+    }
+  }));
+  assert.equal(await panel.$eval('#save-fields', fields => fields.hidden), true);
+  assert.equal(await panel.$eval('#agent', select => select.getClientRects().length > 0), true);
+  await panel.select('#agent', 'fixture-agent');
+  assert.deepEqual(await panel.$eval('#restore', button => ({
+    visible: button.getClientRects().length > 0, enabled: !button.disabled
+  })), { visible: true, enabled: true });
+  await run.press('restore');
+  await panel.waitForSelector('#confirm[open]', storedStep);
+  await waitPanelText(panel, '#confirm-title', 'Restore last backup?');
+  await panel.bringToFront();
+  await panel.click('#confirm-action');
+  await waitPanelText(panel, '#save-status', 'Agent restored from the last backup.');
+  assert.equal(await panel.$eval('#save-status', status => status.getClientRects().length > 0), true);
+});
+
 async function interceptMeetingFixture(tab, body = '<h1>Meeting fixture</h1>') {
   await tab.setRequestInterception(true);
   tab.on('request', request => {
@@ -1191,6 +1214,22 @@ test('presentation pacing defaults on, outlines targets, and types one character
   assert.deepEqual(events.slice(-5).map(([type, , value]) => [type, value]),
     [['input', 'a'], ['input', 'ab'], ['input', 'abc'], ['change', 'abc'], ['enter', 'abc']]);
   assert.equal(await tab.$eval('#field', field => field.value), 'abc');
+});
+
+test('paced typing submits its own field after the page moves focus', { timeout: 45_000 }, async t => {
+  const run = await setupRunner(t, [{ type: 'type', selector: '#field', text: 'abc', submit: true }], () => `
+    <form onsubmit="event.preventDefault(); document.body.dataset.submitted = this.elements.field.value">
+      <input id="field" name="field" oninput="setTimeout(() => document.getElementById('other').focus(), 0)">
+      <button type="submit">Submit</button>
+    </form>
+    <button id="other" onclick="document.body.dataset.other = 'clicked'">Unrelated action</button>
+  `, { useDefaultPacing: true });
+  if (!run) return;
+  await run.press('run-start');
+  await run.status('Finished');
+  assert.deepEqual(await run.tab.evaluate(() => [
+    document.activeElement.id, document.body.dataset.submitted, document.body.dataset.other
+  ]), ['other', 'abc', null]);
 });
 
 test('Stop cancels a presentation pause and removes an active highlight', { timeout: 45_000 }, async t => {

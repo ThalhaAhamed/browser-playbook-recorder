@@ -52,7 +52,7 @@ const node = (tag, text) => {
 const option = (label, value) => new Option(label, value);
 const shortId = id => id.length > 8 ? `${id.slice(0, 8)}…` : id;
 const agentLabel = config => `${config.AgentName || 'Unnamed agent'} (${shortId(config.AgentConfigID)})`;
-const createsAgent = () => destination.value === 'new';
+const createsAgent = () => Boolean(recording) && destination.value === 'new';
 const selectedRunAgent = () => agents.find(config => config.AgentConfigID === runAgent.value);
 
 function setStatus(id, message, state = 'neutral') {
@@ -338,6 +338,7 @@ function renderReview() {
 function renderRecording(value) {
   recording = value;
   byId('save-fields').hidden = !recording;
+  byId('save-review').hidden = !recording;
   byId('save-empty').hidden = Boolean(recording);
   byId('recording-status').textContent = recording?.active
     ? `Recording one tab · ${recording.steps.length} captured steps`
@@ -345,10 +346,11 @@ function renderRecording(value) {
   if (!recording) {
     steps = [];
     reviewedId = undefined;
+    loginReminders.hidden = true;
     renderSteps();
   }
   renderLogins();
-  updateControls();
+  renderDestination();
 }
 
 function renderNewLogin() {
@@ -361,7 +363,7 @@ function renderNewLogin() {
 function renderLogins() {
   const agent = agents.find(config => config.AgentConfigID === selectAgent.value);
   const visionWarning = byId('vision-warning');
-  const warn = shouldWarnAboutVision(agent);
+  const warn = Boolean(recording) && shouldWarnAboutVision(agent);
   visionWarning.textContent = warn
     ? "This agent's model may not be able to see images. MIA needs that to share its screen. You can still save."
     : '';

@@ -280,7 +280,10 @@ function actOnPage(step, next, presentation) {
   }
   function finishTyping(field) {
     field.dispatchEvent(new Event('change', { bubbles: true }));
-    if (step.submit) pressKeys('Enter');
+    if (step.submit) {
+      if (!visible(field) || field.matches(':disabled')) throw new Error('The field changed while typing.');
+      pressKeys('Enter', field);
+    }
     return 'done';
   }
   function focusField(field) {

@@ -100,11 +100,14 @@
           <label id="agent-name-label">New agent name <input class="input" id="agent-name" aria-describedby="agent-name-help"></label>
           <small id="agent-name-help">Defaults to the playbook name.</small>
         </div>
-        <div class="field-group">
-          <label><span id="agent-label">Template agent</span> <select class="select" id="agent" required><option value="">Choose a template agent</option></select></label>
-          <button class="btn btn-link" id="refresh" type="button">Refresh agents</button>
-          <p id="vision-warning" class="warning" role="status" hidden></p>
-        </div>
+      </div>
+      <div class="field-group">
+        <label><span id="agent-label">Existing agent</span> <select class="select" id="agent" required><option value="">Choose an agent</option></select></label>
+        <button class="btn btn-link" id="refresh" type="button">Refresh agents</button>
+        <p id="vision-warning" class="warning" role="status" hidden></p>
+        <button class="btn" id="restore" type="button" disabled>Restore last backup</button>
+      </div>
+      <div id="save-review" hidden>
         <label>Login <select class="select" id="login"><option value="">No login</option></select></label>
         <div class="field-group">
           <label id="new-login-label" hidden>New login name
@@ -125,13 +128,14 @@
           <p id="private-warning" class="warning" hidden>MIA's cloud browser may not reach this site</p>
           <ul id="report-lines"></ul>
         </details>
-        <button class="btn" id="restore" type="button" disabled hidden>Restore last backup</button>
         <div class="field-group">
           <button class="btn btn-primary" id="save" type="submit" aria-describedby="save-hint" disabled>Save as NEW agent</button>
           <p class="helper" id="save-hint" hidden></p>
-          <p id="save-status" role="status" data-state="neutral"></p>
-          <ul id="login-reminders" aria-live="polite" hidden></ul>
         </div>
+      </div>
+      <div class="field-group">
+        <p id="save-status" role="status" data-state="neutral"></p>
+        <ul id="login-reminders" aria-live="polite" hidden></ul>
       </div>
     </form>
   </main>
