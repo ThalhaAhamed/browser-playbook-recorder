@@ -475,7 +475,7 @@ function renderPasswordReminders(agentId, agentName, names, recordingId, recorde
       updateControls();
       const confirmedRecording = names.length === 1 && name === recordedLogin ? recordingId : undefined;
       const result = await chrome.runtime.sendMessage({ kind: 'login.open', name, agentId,
-        recordingId: confirmedRecording, requestId }).catch(() => null);
+        recordingId: confirmedRecording, ownerRecordingId: recordingId, requestId }).catch(() => null);
       if (item.dataset.loginRequest !== requestId) return;
       if (result?.ok) {
         // The tab can close or navigate before the script reports whether Save worked.
@@ -671,8 +671,9 @@ chrome.runtime.onMessage.addListener(message => {
   const item = [...loginReminders.children].find(entry => entry.dataset.loginRequest === message.requestId);
   if (!item) return;
   const status = item.querySelector('[role=status]');
-  const text = message.saved ? ' Password saved to the agent.' :
-    message.ok ? ' Filled in, but the save could not be confirmed. Check the Logins tab.' : ' Type the password on the Logins tab.';
+  const text = message.saved ? ' Password saved to the agent.' : message.reason === 'ambiguous-save' ?
+    ' Filled in. Click Save password on the Logins tab.' : message.ok ?
+      ' Filled in, but the save could not be confirmed. Check the Logins tab.' : ' Type the password on the Logins tab.';
   finishPasswordSave(item, status, text);
 });
 byId('add-say').addEventListener('click', () => {

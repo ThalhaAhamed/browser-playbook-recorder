@@ -21,10 +21,12 @@
     <label>KIND <select><option>Form</option></select></label>
     <label>START URL <input type="text" id="start-2" value="https://app.example.com" placeholder="https://app.example.com/login"></label>
     <label>ALLOWED DOMAINS <input type="text" id="domains-2" value="app.example.com"></label>
-    <label>  UsErNaMe * <input type="text" name="field-a"></label>
-    <label>PASSWORD <input type="password" name="field-b"></label>
-    <label>AUTHENTICATOR SECRET (OPTIONAL) <input type="text" name="field-c"></label>
-    <button type="button" id="save-app" disabled>Save password</button>
+    <form id="app-credentials">
+      <label>  UsErNaMe * <input type="text" name="field-a"></label>
+      <label>PASSWORD <input type="password" name="field-b"></label>
+      <label>AUTHENTICATOR SECRET (OPTIONAL) <input type="text" name="field-c"></label>
+      <button type="button" id="save-app" disabled>Save password</button>
+    </form>
     <button type="button">Remove login app-example-com</button>
   </section>
 </main>

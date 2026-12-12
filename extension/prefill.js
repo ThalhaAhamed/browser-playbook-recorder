@@ -53,9 +53,9 @@
     input.dispatchEvent(new Event('change', { bubbles: true }));
   }
 
-  function fillLogin(root, name, { username, password } = {}) {
+  function fillLogin(root, name, { username, password, paired } = {}) {
     try {
-      if (!name || !username || !password) return false;
+      if (!name || !username || !password || paired !== true) return false;
       const card = findCard(root, name);
       if (!card) return false;
       const inputs = [...card.querySelectorAll('input')];
@@ -76,24 +76,44 @@
   }
 
   const saveButtons = 'button, [role="button"]';
-  const canSave = button => /^save( password)?$/i.test(button.textContent.trim()) &&
-    !button.matches(':disabled') && button.getAttribute('aria-disabled') !== 'true';
-  const savedCount = text => [...text.replace(/\bno password saved yet\b/gi, '').matchAll(/saved|password set|updated/gi)].length;
+  const enabled = button => !button.matches(':disabled') && button.getAttribute('aria-disabled') !== 'true';
+
+  function boundSaveButton(card, userField, passwordField) {
+    const buttons = [...card.querySelectorAll(saveButtons)].filter(enabled);
+    const eligible = buttons.filter(button => /^save( password)?$/i.test(button.textContent.trim()));
+    if (eligible.length !== 1) return;
+    const [button] = eligible;
+    if (button.form) {
+      if (button.form === userField.form && button.form === passwordField.form) return button;
+    } else if (!userField.form && !passwordField.form && !button.closest('form') && buttons.length === 1) {
+      return button;
+    }
+  }
+
+  const acknowledgment = /saved|password set|updated/i;
+  function saveMessages(card) {
+    return [card, ...card.querySelectorAll('*')]
+      .filter(element => acknowledgment.test(element.textContent) &&
+        ![...element.children].some(child => acknowledgment.test(child.textContent)))
+      .map(element => element.textContent.trim().toLowerCase())
+      .filter(text => !/\bno password saved yet\b/i.test(text));
+  }
+
   const errorCount = text => [...text.matchAll(/error|failed|invalid/gi)].length;
 
   async function saveLogin(root, name, requestId, { card, userField, passwordField }, { username, password }) {
-    const button = [...card.querySelectorAll(saveButtons)].find(canSave);
-    if (!button) return { saved: false, reason: 'no-save-button' };
+    const button = boundSaveButton(card, userField, passwordField);
+    if (!button) return { saved: false, reason: 'ambiguous-save' };
 
     await new Promise(resolve => requestAnimationFrame(resolve));
     const approved = await chrome.runtime.sendMessage({ kind: 'login.submit', requestId });
     if (!approved?.ok) return { saved: false, reason: 'unconfirmed' };
-    if (!card.contains(button) || !canSave(button)) return { saved: false, reason: 'no-save-button' };
+    if (boundSaveButton(card, userField, passwordField) !== button) return { saved: false, reason: 'ambiguous-save' };
     if (findCard(root, name) !== card || !card.contains(userField) || !card.contains(passwordField) ||
         userField.value !== username || passwordField.value !== password || passwordField.disabled) {
       return { saved: false, reason: 'unconfirmed' };
     }
-    const savedBefore = savedCount(card.textContent);
+    const savedBefore = new Set(saveMessages(card));
     const errorsBefore = errorCount(card.textContent);
     if (!Number.isFinite(approved.expiresAt) || Date.now() >= approved.expiresAt) {
       return { saved: false, reason: 'unconfirmed' };
@@ -103,8 +123,7 @@
     while (true) {
       const text = card.textContent;
       if (errorCount(text) > errorsBefore) return { saved: false, reason: 'error' };
-      const field = [...card.querySelectorAll('input')].find(input => isPassword(root, input));
-      if (!field || !field.value || field.disabled || savedCount(text) > savedBefore) return { saved: true };
+      if (saveMessages(card).some(message => !savedBefore.has(message))) return { saved: true };
       const remaining = deadline - performance.now();
       if (remaining <= 0) return { saved: false, reason: 'unconfirmed' };
       await new Promise(resolve => setTimeout(resolve, Math.min(250, remaining)));

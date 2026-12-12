@@ -248,10 +248,48 @@ test('Chrome loads the unpacked extension and records a single tab across naviga
   }));
   assert.equal(stored.session.pendingCredential?.password, 'DUMMY_PASSWORD_DO_NOT_CAPTURE');
   assert.equal(stored.session.pendingCredential?.username, 'demo@example.test');
+  assert.equal(stored.session.pendingCredential?.paired, true);
   assert(!JSON.stringify({ ...stored.session, pendingCredential: undefined }).includes('DUMMY_PASSWORD'));
   assert(!JSON.stringify(stored.local).includes('DUMMY_PASSWORD'));
   assert.deepEqual(errors, []);
 });
+
+test('an intervening text edit outside the sign-in form leaves the captured credential unpaired',
+  { timeout: 45_000 }, async t => {
+    const loaded = await launchExtension(t);
+    if (!loaded) return;
+    const { browser, extensionId } = loaded;
+    const server = createServer((_request, response) => {
+      response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }).end(`
+        <form><label>Username <input id="user"></label>
+          <label>Password <input id="password" type="password"></label>
+          <button type="button" id="sign-in">Sign in</button>
+        </form>
+        <label>Notes <input id="notes"></label>`);
+    });
+    server.listen(0, '127.0.0.1');
+    t.after(() => {
+      server.close();
+      server.closeAllConnections();
+    });
+    await once(server, 'listening');
+
+    const panel = await browser.newPage();
+    await panel.goto(`chrome-extension://${extensionId}/panel.html`);
+    const fixture = await browser.newPage();
+    await fixture.goto(`http://127.0.0.1:${server.address().port}/`);
+    await fixture.bringToFront();
+    assert.deepEqual(await panel.evaluate(() => chrome.runtime.sendMessage({ kind: 'recorder.start' })), { ok: true });
+    await fixture.type('#user', 'demo@example.test');
+    await fixture.type('#notes', 'unrelated input');
+    await fixture.type('#password', 'fixture-only');
+    await fixture.click('#sign-in');
+
+    await panel.waitForFunction(async () => {
+      const { pendingCredential } = await chrome.storage.session.get('pendingCredential');
+      return pendingCredential?.username === 'unrelated input' && pendingCredential.paired === false;
+    }, { polling: 50, timeout: 5_000 });
+  });
 
 test('records and replays a dashboard with client-side routing, late controls and repeated Edit buttons',
   { timeout: 45_000 }, async t => {

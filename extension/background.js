@@ -259,10 +259,10 @@ async function discard() {
 }
 
 // Open the agent's Logins tab and inject the prefill script, which asks for the credential once.
-async function openLogins({ name, agentId, recordingId, requestId }) {
+async function openLogins({ name, agentId, recordingId, ownerRecordingId, requestId }) {
   if (!loginNamePattern.test(name ?? '') || !/^[a-z0-9_-]+$/i.test(agentId ?? '')) throw new Error('Invalid login.');
   const tab = await chrome.tabs.create({ url: logInsUrl(agentId) });
-  await enqueue(() => storage.set({ [prefillTarget]: { tabId: tab.id, name, recordingId, requestId } }));
+  await enqueue(() => storage.set({ [prefillTarget]: { tabId: tab.id, name, recordingId, ownerRecordingId, requestId } }));
   await new Promise((resolve, reject) => {
     const finish = error => {
       clearTimeout(timer);
@@ -338,11 +338,13 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
       if (message.kind === 'login.prefilled') await storage.remove(prefillTarget);
       // A pending dashboard tab must only consume or clear the stopped capture the panel confirmed.
       const recording = await getRecording();
-      if (!recording || recording.active || recording.id !== target.recordingId) return {};
+      if (!recording || recording.active || recording.id !== target.ownerRecordingId) return {};
       if (message.kind === 'login.prefilled') {
-        if (!target.handedOff) await forgetCredential();
+        const credential = (await storage.get(credentialKey))[credentialKey];
+        if (!target.handedOff && credential?.recordingId === recording.id) await forgetCredential();
         return {};
       }
+      if (recording.id !== target.recordingId) return {};
       if (message.kind === 'login.submit') {
         if (!target.expiresAt || target.expiresAt <= Date.now() || target.submitted) return {};
         await storage.set({ [prefillTarget]: { ...target, submitted: true } });
@@ -351,11 +353,14 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
       if (target.handedOff) return {};
       const passwordChanges = recording.steps.filter(step => step.type === 'change' && step.selectors?.[0]?.[0] === 'aria/Password');
       if (passwordChanges.length !== 1) return {};
-      const { expiresAt } = (await storage.get(credentialKey))[credentialKey] ?? {};
+      const pending = (await storage.get(credentialKey))[credentialKey];
+      if (pending && pending.recordingId !== recording.id) return {};
+      const expiresAt = pending?.expiresAt;
       const credential = await takeCredential(storage);
       await forgetCredential();
-      await storage.set({ [prefillTarget]: { ...target, handedOff: true, expiresAt } });
-      return { name: target.name, ...credential };
+      await storage.set({ [prefillTarget]: { ...target, handedOff: true, expiresAt: credential?.paired ? expiresAt : undefined } });
+      if (credential?.paired) return { name: target.name, ...credential };
+      return credential ? { name: target.name, paired: false } : { name: target.name };
     }).then(reply, () => reply({}));
     return true;
   }
