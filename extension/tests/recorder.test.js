@@ -44,11 +44,16 @@ test('classifies masked fields by secret tokens and phrases', () => {
   }
   for (const attributes of [
     { name: 'cvv' }, { name: 'otp' }, { autocomplete: 'one-time-code' }, { name: 'pin' },
+    { name: 'otpCode' }, { id: 'pinCode' }, { name: 'loginOTPCode' },
     { id: 'pin_code' }, { accessibleName: 'Card security code' }, { placeholder: 'Verification code' }
   ]) {
     const field = { ...attributes, type: 'password' };
     assert.equal(isSignInPassword(field), false, JSON.stringify(attributes));
     assert.equal(isSecret(field), true);
+  }
+  for (const name of ['otpCode', 'pinCode', 'oneTimeCode', 'loginOTPCode', 'pincode']) {
+    assert.deepEqual(makeStep({ type: 'change', field: { type: 'text', name }, value: 'fixture-code' }),
+      { type: 'change', selectors: [['aria/Secret']], value: '', redacted: true });
   }
   assert.equal(isSecret({ type: 'text', name: 'shipping_address', css: '#shipping_address' }), false);
 });
@@ -70,6 +75,8 @@ test('marks a click on a redacted field separately from an ordinary Secret butto
   assert.deepEqual(makeStep({ type: 'click', field: { autocomplete: 'one-time-code', control: true } }), {
     type: 'click', selectors: [['aria/Secret']], redacted: true
   });
+  const target = makeStep({ type: 'click', field: { type: 'secret', css: 'form input' } });
+  assert.deepEqual(target, { type: 'click', selectors: [['aria/Secret'], ['form input']], redacted: true });
   const button = makeStep({ type: 'click', field: { accessibleName: 'Secret', css: '#secret', control: false } });
   assert.deepEqual(button, { type: 'click', selectors: [['aria/Secret'], ['#secret']] });
 });
@@ -95,6 +102,9 @@ test('records page and element scrolls, rejecting invalid coordinates', () => {
 test('records HTTP navigation and drops credentials and secret URL parameters', () => {
   assert.deepEqual(makeStep({ type: 'navigate', url: 'http://alice:fixture-secret@example.test/next?q=hi&token=fixture-secret' }),
     { type: 'navigate', url: 'http://example.test/next?q=hi' });
+  assert.deepEqual(makeStep({ type: 'navigate',
+    url: 'https://example.test/?otpCode=fixture-code&pinCode=fixture-pin&oneTimeCode=fixture-other&shipping=express' }),
+  { type: 'navigate', url: 'https://example.test/?shipping=express' });
   assert.deepEqual(makeStep({ type: 'navigate', afterSecret: true, url: 'http://example.test/next?q=fixture-secret#fixture-secret' }),
     { type: 'navigate', url: 'http://example.test/next' });
   assert.equal(makeStep({ type: 'navigate', url: 'chrome://extensions' }), undefined);

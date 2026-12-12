@@ -81,7 +81,7 @@ test('replaces a sign-in Enter pair and fails closed for secrets outside sign-in
 });
 
 test('matches secret fields in any selector, even unsupported frames and selectors', () => {
-  for (const field of ['pass', 'passcode', 'pwd', 'PIN', 'OTP', 'secret', 'token', 'api-key']) {
+  for (const field of ['pass', 'passcode', 'pwd', 'PIN', 'OTP', 'pinCode', 'otpCode', 'oneTimeCode', 'loginOTPCode', 'secret', 'token', 'api-key']) {
     const steps = [{ type: 'change', frame: [0], selectors: [['#input'], ['xpath//' + field]], value: 'password-value' }];
     assert.throws(() => mapRecording({ steps }, { ...flags, login: 'work-login' }), /Logins tab/);
   }
@@ -90,17 +90,19 @@ test('matches secret fields in any selector, even unsupported frames and selecto
 test('keeps redacted clicks and skips redacted changes without including their values', () => {
   const signIn = fixture('recorder-login');
   const value = 'synthetic-otp-value';
-  const click = { type: 'click', selectors: [['aria/Secret']], redacted: true, textEntry: true, value };
+  const placeholder = { type: 'click', selectors: [['aria/Secret']], redacted: true, textEntry: true, value };
+  const click = { ...placeholder, selectors: [...placeholder.selectors, ['form input']] };
   const change = { type: 'change', selectors: [['aria/Password']], value, redacted: true };
   const shipping = { type: 'change', selectors: [['#shipping_address']], value: '42 Fixture Street' };
-  const steps = [...signIn.steps, click, change, shipping];
+  const steps = [...signIn.steps, placeholder, click, change, shipping];
   const options = { ...flags, login: 'work-login' };
   const result = mapRecording({ steps }, options);
   assert.deepEqual(result.playbook.steps, [
     { type: 'open', url: 'https://example.com/login' }, { type: 'login', name: 'work-login' },
-    { type: 'click', text: 'Secret' }, { type: 'type', selector: '#shipping_address', text: '42 Fixture Street' }
+    { type: 'click', selector: 'form input' }, { type: 'type', selector: '#shipping_address', text: '42 Fixture Street' }
   ]);
-  assert.match(result.report[signIn.steps.length + 1], /Skipped a one-time code or card field; enter it live/);
+  assert.match(result.report[signIn.steps.length], /Skipped a redacted field click without a replayable selector/);
+  assert.match(result.report[signIn.steps.length + 2], /Skipped a one-time code or card field; enter it live/);
   assert.equal(JSON.stringify(result).includes(value), false);
   assert.throws(() => mapRecording({ steps: [...steps, { ...shipping, value }] }, options),
     error => /A recorded secret appears outside the login sequence/.test(error.message) && !error.message.includes(value));

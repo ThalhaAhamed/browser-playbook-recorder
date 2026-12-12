@@ -10,20 +10,22 @@
   const editable = '[contenteditable]:not([contenteditable=false])';
   const textInputTypes = new Set(['text', 'search', 'email', 'tel', 'url', 'number']);
 
-  function shortSelector(element) {
+  function shortSelector(element, structuralOnly = false) {
     const tag = element.localName;
     const root = element.getRootNode();
     const unique = selector => root.querySelectorAll(selector).length === 1;
-    if (element.id) {
-      // The converter needs the tag to recognize unsupported select changes.
-      const id = `${tag === 'select' ? tag : ''}#${CSS.escape(element.id)}`;
-      if (unique(id)) return id;
-    }
-    for (const attribute of ['data-testid', 'name', 'type']) {
-      const value = element.getAttribute(attribute);
-      if (!value) continue;
-      const selector = `${tag}[${attribute}=${CSS.escape(value)}]`;
-      if (unique(selector)) return selector;
+    if (!structuralOnly) {
+      if (element.id) {
+        // The converter needs the tag to recognize unsupported select changes.
+        const id = `${tag === 'select' ? tag : ''}#${CSS.escape(element.id)}`;
+        if (unique(id)) return id;
+      }
+      for (const attribute of ['data-testid', 'name', 'type']) {
+        const value = element.getAttribute(attribute);
+        if (!value) continue;
+        const selector = `${tag}[${attribute}=${CSS.escape(value)}]`;
+        if (unique(selector)) return selector;
+      }
     }
     if (unique(tag)) return tag;
     const parts = [];
@@ -236,6 +238,10 @@
       // A label triggers a second click on its associated form control.
       if (target.control) return;
       const field = describeField(target);
+      if (field.type === 'secret' && target.getRootNode() === document) {
+        // Keep focus replayable without copying identifiers or labels from a secret input.
+        field.css = shortSelector(target, true);
+      }
       const textEntry = field.css && (target.matches(`textarea, ${editable}`) ||
         (target.matches('input') && textInputTypes.has(target.type)));
       let waitForTarget = false;

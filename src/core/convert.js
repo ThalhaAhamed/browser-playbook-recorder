@@ -1,6 +1,8 @@
 import { validatePlaybook, webUrl } from './playbook.js';
 
-const secretField = /pass(word|code)?|pwd|secret|token|api.?key|(?:^|[^a-z0-9])(?:otp|cvv|cvc|csc|pin|one[-_ ]?time(?:[-_ ]?code)?|card[-_ ]?(?:number|code|security)|(?:security|verification)[-_ ]?code)(?=$|[^a-z0-9])/i;
+const secretField = /pass(word|code)?|pwd|secret|token|api.?key|(?:^|[^a-z0-9])(?:(?:otp|pin)(?:code|number)?|cvv|cvc|csc|one[-_ ]?time(?:[-_ ]?code)?|card[-_ ]?(?:number|code|security)|(?:security|verification)[-_ ]?code)(?=$|[^a-z0-9])/i;
+const splitIdentifier = value => value.replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2').replace(/([a-z0-9])([A-Z])/g, '$1 $2');
+const hasSecretSelector = step => selectors(step).some(selector => secretField.test(splitIdentifier(selector)));
 const userField = /user(?:name|.?id)?|e.?mail|login|account/i;
 const submitField = /submit|sign[\s_-]*in|log[\s_-]*in|continue|next/i;
 const supported = new Set([
@@ -50,13 +52,12 @@ function onlyFocuses(click, change) {
 
 export function stripSecrets(steps, loginName) {
   const secrets = new Set(steps.filter(step => step?.redacted === true ||
-    (step?.type === 'change' && selectors(step).some(selector => secretField.test(selector))))
+    (step?.type === 'change' && hasSecretSelector(step)))
     .map(step => step.value).filter(value => typeof value === 'string' && value.length));
   const replacements = new Map();
 
   steps.forEach((step, index) => {
-    const fields = selectors(step);
-    if (step?.type !== 'change' || step.redacted === true || !fields.some(selector => secretField.test(selector))) return;
+    if (step?.type !== 'change' || step.redacted === true || !hasSecretSelector(step)) return;
 
     const username = steps[index - 1];
     const submit = steps[index + 1];
@@ -65,7 +66,7 @@ export function stripSecrets(steps, loginName) {
     const submitKey = submit?.type === 'keyDown' && submit.key === 'Enter';
     if (!loginName?.trim() || !canType(step) || !canType(username) || username.redacted === true ||
         !selectors(username).some(selector => userField.test(selector)) ||
-        selectors(username).some(selector => secretField.test(selector)) ||
+        hasSecretSelector(username) ||
         !(submitClick || submitKey) || !topFrame(submit)) {
       const field = label(step) ?? css(step) ?? 'secret field';
       const safeField = [...secrets].some(value => field.includes(value))
@@ -170,8 +171,13 @@ export function mapRecording(recording, { name, description, login } = {}) {
       }
       case 'click':
       case 'change': {
-        const text = label(step);
+        const redactedClick = step.type === 'click' && step.redacted === true;
+        const text = redactedClick ? undefined : label(step);
         const selector = css(step);
+        if (redactedClick && !selector) {
+          previous = undefined;
+          return drop(index, 'Skipped a redacted field click without a replayable selector.');
+        }
         if (step.type === 'change' && !canType(step)) return drop(index, 'Select changes are unsupported.');
         if (!text && !selector) return drop(index, 'No supported text, aria or CSS selector.');
         if (step.type === 'change') {
@@ -179,8 +185,8 @@ export function mapRecording(recording, { name, description, login } = {}) {
           if (prior?.waitForTarget === true && onlyFocuses(prior, step)) steps.push({ type: 'wait_for', selector });
           return add(index, { type: 'type', text: step.value, ...(text ? { target: text } : { selector }) });
         }
-        const textEntry = step.textEntry === true && step.redacted !== true;
-        if (step.redacted !== true && onlyFocuses(step, recording.steps[index + 1])) {
+        const textEntry = step.textEntry === true && !redactedClick;
+        if (!redactedClick && onlyFocuses(step, recording.steps[index + 1])) {
           return record(index, 'dropped', 'Focus-only click.');
         }
         if (textEntry && !selector) return drop(index, 'Text field click requires a CSS selector.');

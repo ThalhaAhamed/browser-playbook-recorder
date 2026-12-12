@@ -738,7 +738,7 @@ test('password inputs named cvv, otp or pin never pair with a cardholder name', 
   const { fixture, panel } = run;
   const code = '987654';
   for (const scenario of [
-    { name: 'cvv' }, { name: 'otp' }, { name: 'pin' }, { name: 'otp', toggle: true },
+    { name: 'cvv' }, { name: 'otp' }, { name: 'pin' }, { name: 'otpCode' }, { name: 'otp', toggle: true },
     { name: 'otp', autocomplete: 'one-time-code', type: 'text', toggle: true }
   ]) {
     if (scenario.name !== 'cvv') {
@@ -753,6 +753,7 @@ test('password inputs named cvv, otp or pin never pair with a cardholder name', 
     }
     await fixture.type('#holder', 'Fixture Name');
     if (scenario.toggle) await fixture.click('#toggle-entry');
+    await fixture.click('#entry');
     await fixture.type('#entry', code);
     await fixture.click('#continue');
     assert.deepEqual(await panel.evaluate(() => chrome.runtime.sendMessage({ kind: 'recorder.stop' })), { ok: true });
@@ -763,9 +764,11 @@ test('password inputs named cvv, otp or pin never pair with a cardholder name', 
       const values = await chrome.storage.session.get(null);
       return { hasCredential: Boolean(values[credentialKey]), hasPlaintext: JSON.stringify(values).includes(code),
         signIn: hasSignIn(values.recording), loginSuggested: Boolean(document.querySelector('#login option[value="__new__"]')),
+        focus: values.recording.steps.find(step => step.type === 'click' && step.redacted === true)?.selectors,
         changes: values.recording.steps.filter(step => step.type === 'change' && step.redacted === true) };
     }, code);
     assert.deepEqual(result, { hasCredential: false, hasPlaintext: false, signIn: false, loginSuggested: false,
+      focus: [['aria/Secret'], ['form > input']],
       changes: [{ type: 'change', selectors: [['aria/Secret']], value: '', redacted: true }] }, JSON.stringify(scenario));
   }
 });
