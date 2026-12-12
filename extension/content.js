@@ -109,7 +109,13 @@
       credentialExcluded.add(element);
       passwords.delete(element);
     };
+    // Every field that was ever type=password gets an id, even one classed as a code, so the
+    // worker can refuse a credential handoff when a recording holds more than one such change.
+    const passwordTyped = new WeakMap();
     const rememberPassword = (element, field) => {
+      if (!passwordTyped.has(element)) {
+        passwordTyped.set(element, Array.from(crypto.getRandomValues(new Uint32Array(4)), n => n.toString(16)).join('-'));
+      }
       secretFields.add(element);
       if (credentialExcluded.has(element)) return;
       if (isOtherSecret(field ?? fieldAttributes(element))) exclude(element);
@@ -198,8 +204,8 @@
       }
       return field;
     };
-    const emit = step => {
-      if (step) chrome.runtime.sendMessage({ kind: 'recorder.step', id, step }).catch(() => {});
+    const emit = (step, passwordField) => {
+      if (step) chrome.runtime.sendMessage({ kind: 'recorder.step', id, step, passwordField }).catch(() => {});
     };
     const add = (type, handle) => document.addEventListener(type, event => {
       if (event.isTrusted) handle(event, event.composedPath()[0]);
@@ -214,7 +220,7 @@
         // A port reaches only the background worker; sendMessage would also reach the side panel.
         if (field.type === 'password' && username && element.value) {
           chrome.runtime.connect({ name: 'credential' }).postMessage({ id, username, password: element.value,
-            paired: pairedWith(element) });
+            paired: pairedWith(element), field: passwordTyped.get(element) });
         }
         return makeStep({ type: 'change', field });
       }
@@ -227,7 +233,7 @@
       return makeStep({ type: 'change', field, value });
     };
     const flush = field => {
-      emit(change(field));
+      emit(change(field), passwordTyped.get(field));
       flushed.add(field);
     };
 
@@ -270,7 +276,9 @@
     });
     add('change', (_, node) => {
       const field = fieldFor(node);
-      if (field && !flushed.delete(field) && !field.matches('input[type=checkbox], input[type=radio]')) emit(change(field));
+      if (field && !flushed.delete(field) && !field.matches('input[type=checkbox], input[type=radio]')) {
+        emit(change(field), passwordTyped.get(field));
+      }
     });
     add('focusout', (_, node) => {
       const field = fieldFor(node);
@@ -303,7 +311,8 @@
     });
     finish = () => {
       listeners.abort();
-      return [...dirty].filter(element => element.isConnected).map(change).filter(Boolean);
+      return [...dirty].filter(element => element.isConnected)
+        .map(element => ({ step: change(element), passwordField: passwordTyped.get(element) })).filter(entry => entry.step);
     };
   }
 

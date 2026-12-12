@@ -2035,3 +2035,41 @@ test('adds a saved playbook to the Run picker without a manual refresh', { timeo
   assert.equal(await panel.$eval('#run-playbook', picker => picker.selectedOptions[0].textContent), 'existing');
   await waitPanelText(panel, '#save-status', 'Playbook saved and verified.');
 });
+
+test('password-typed fields are tagged so a second sign-in on a field named code blocks the handoff', { timeout: 45_000 }, async t => {
+  const run = await startLocalRecording(t, (_request, response) => response.end(`
+    <form>
+      <input id="user" type="email" aria-label="Email">
+      <input id="password" type="password">
+      <input id="otp" type="text" name="otp">
+      <input id="code" type="password" name="code">
+      <button type="button">Sign in</button>
+    </form>`));
+  if (!run) return;
+  const { panel, fixture } = run;
+  const password = 'local-fixture-password';
+  async function stopAndInspect() {
+    assert.deepEqual(await panel.evaluate(() => chrome.runtime.sendMessage({ kind: 'recorder.stop' })), { ok: true });
+    return panel.evaluate(async () => {
+      const { credentialKey, singleSignIn } = await import(chrome.runtime.getURL('lib/logins.js'));
+      const values = await chrome.storage.session.get(['recording', credentialKey]);
+      const fields = values.recording.passwordFields ?? [];
+      return { single: singleSignIn(values.recording), fields: fields.length, distinct: new Set(fields).size,
+        matches: values[credentialKey]?.field === fields[0] };
+    });
+  }
+
+  await fixture.type('#user', 'fixture@example.test');
+  await fixture.type('#password', password);
+  await fixture.type('#otp', '123456');
+  await fixture.click('button');
+  assert.deepEqual(await stopAndInspect(), { single: true, fields: 1, distinct: 1, matches: true });
+
+  assert.deepEqual(await panel.evaluate(() => chrome.runtime.sendMessage({ kind: 'recorder.start' })), { ok: true });
+  await fixture.$eval('form', form => form.reset());
+  await fixture.type('#user', 'fixture@example.test');
+  await fixture.type('#password', password);
+  await fixture.type('#code', 'second-account-password');
+  await fixture.click('button');
+  assert.deepEqual(await stopAndInspect(), { single: false, fields: 2, distinct: 2, matches: true });
+});

@@ -1,6 +1,6 @@
 import { validatePlaybook } from './core/playbook.js';
 import { draftDescription, nextDescription } from './lib/describe.js';
-import { hasSignIn, loginNamePattern, newLoginFor, referencedLogins } from './lib/logins.js';
+import { hasSignIn, loginNamePattern, newLoginFor, referencedLogins, singleSignIn } from './lib/logins.js';
 import { convertForReview, privateWarning } from './lib/review.js';
 import { normalizePacing, pacingSetting } from './lib/runner.js';
 import { createAgentWithPlaybook, hasMyBrowserBlock, keySetting, miaClient, restoreLastBackup, savePlaybook,
@@ -513,7 +513,8 @@ async function runMutation(action, trigger) {
   loginReminders.hidden = true;
   const id = selectAgent.value;
   const recordingId = recording?.id;
-  const recordedLogin = reviewedLogin;
+  // Without a single sign-in the worker refuses the handoff and the Logins tab asks for the password.
+  const recordedLogin = singleSignIn(recording) ? reviewedLogin : undefined;
   let showedDialog = false;
   try {
     await navigator.locks.request(`mia-agent:${id}`, async () => {
