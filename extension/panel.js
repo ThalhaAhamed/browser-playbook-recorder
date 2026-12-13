@@ -1,6 +1,7 @@
 import { validatePlaybook } from './core/playbook.js';
 import { draftDescription, nextDescription } from './lib/describe.js';
 import { hasSignIn, loginNamePattern, newLoginFor, referencedLogins, singleSignIn } from './lib/logins.js';
+import { launchIsTerminal, launchKey, launchStatus, meetingTabsQuery, resolveMeeting } from './lib/meet-launch.js';
 import { convertForReview, privateWarning } from './lib/review.js';
 import { normalizePacing, pacingSetting } from './lib/runner.js';
 import { availablePlaybookName, createAgentWithPlaybook, descriptionLength, descriptionLimit, descriptionTooLong,
@@ -15,6 +16,9 @@ const selectLogin = byId('login');
 const runAgent = byId('run-agent');
 const runPlaybook = byId('run-playbook');
 const runLocation = byId('run-location');
+const meetFlow = byId('meet-flow');
+const meetSource = byId('meet-source');
+const meetLinkInput = byId('meet-link');
 const pacingEnabled = byId('pacing-enabled');
 const pacingSeconds = byId('pacing-seconds');
 const stepList = byId('steps');
@@ -44,6 +48,10 @@ let savedPlaybooks = [];
 let listening;
 let listenAction = false;
 let listenError = '';
+let openMeetTabs = [];
+let meetLink = '';
+let meetEntry = null;
+let launchAction = '';
 let pacingWrite = Promise.resolve();
 
 const node = (tag, text) => {
@@ -66,7 +74,7 @@ const selectedRunAgent = () => agents.find(config => config.AgentConfigID === ru
 
 function setStatus(id, message, state = 'neutral') {
   const status = byId(id);
-  status.textContent = message;
+  if (status.textContent !== message) status.textContent = message;
   status.dataset.state = state;
 }
 
@@ -124,22 +132,22 @@ function updateControls() {
   byId('restore').disabled = savingPassword || acting || createsAgent() || !selectAgent.value;
   destination.disabled = acting;
   byId('add-say').disabled = acting || recordingAction || Boolean(recording?.active) || conversionError;
-  runAgent.disabled = running || runnerAction || listening?.active || listenAction || acting;
+  runAgent.disabled = running || runnerAction || listening?.active || listenAction || acting || Boolean(launchAction);
   runPlaybook.disabled = running || runnerAction || !savedPlaybooks.length;
   runLocation.disabled = running || runnerAction || listening?.active || listenAction || acting;
   const runHint = stopRecordingHint ||
     (!agent ? 'Choose an agent.' : !runPlaybook.value ? 'Choose a saved playbook.' : '');
   byId('run-start').disabled = running || runnerAction || recordingAction || Boolean(runHint);
-  showHint('run-hint', local ? runHint : '');
+  showHint('run-hint', runHint);
   byId('run-stop').disabled = !running || runnerAction;
   byId('run-continue').hidden = runner?.status !== 'paused';
   byId('run-continue').disabled = runnerAction;
-  byId('run-actions').hidden = !local;
-  byId('pacing-controls').hidden = !local;
+  byId('run-actions').hidden = !local && !running;
   byId('run-meeting').hidden = local;
-  byId('run-status').hidden = !local;
-  byId('run-progress').hidden = !local || !['running', 'paused', 'finished'].includes(runner?.status);
-  byId('run-say').hidden = !local || !runner?.say?.length;
+  byId('run-status').hidden = !runner && !runnerError;
+  byId('run-progress').hidden = !['running', 'paused', 'finished'].includes(runner?.status);
+  byId('run-say').hidden = !runner?.say?.length;
+  byId('meet-share').hidden = !local;
   byId('meet-listen').hidden = !local;
   byId('meet-listen').disabled = listenAction || acting;
   byId('meet-status').hidden = !local;
@@ -149,6 +157,67 @@ function updateControls() {
   setup.textContent = local ? 'Set up agent for my browser' : "Set up agent for MIA's browser";
   setup.hidden = !local && !hasMyBrowserBlock(agent);
   setup.disabled = !agent || acting || running || runnerAction || listening?.active || listenAction;
+  renderMeetLaunch();
+}
+
+const meetingSource = () => ({ kind: meetSource.value, value: meetLinkInput.value });
+
+function renderMeetLaunch() {
+  const terminal = meetEntry && launchIsTerminal(meetEntry.status);
+  const retry = meetEntry?.status === 'unknown';
+  const sameAgent = meetEntry?.agentId === runAgent.value;
+  const send = byId('meet-send');
+  send.disabled = !meetLink || meetEntry === undefined || !selectedRunAgent() || Boolean(launchAction || acting || passwordSavePending()) ||
+    Boolean(meetEntry && !terminal && !(retry && sameAgent));
+  send.textContent = retry && sameAgent ? 'Retry sending Mia' : 'Send Mia to Google Meet';
+  const refresh = byId('meet-refresh');
+  refresh.hidden = !meetEntry?.botId || terminal;
+  refresh.disabled = Boolean(launchAction);
+  meetSource.disabled = meetLinkInput.disabled = Boolean(launchAction || listening?.active || listenAction);
+  const agent = agents.find(config => config.AgentConfigID === meetEntry?.agentId);
+  byId('meet-launch-agent').textContent = meetEntry ? `Send request for ${agent ? agentLabel(agent) : shortId(meetEntry.agentId)}` : '';
+  const busy = { send: 'Sending request…', refresh: 'Refreshing status…' }[launchAction];
+  const message = retry && !sameAgent ? 'Send could not be confirmed. Select the original agent to retry.' : launchStatus[meetEntry?.status];
+  const state = busy ? 'waiting' : meetEntry?.status === 'admitted' ? 'success'
+    : ['rejected', 'failed', 'unknown'].includes(meetEntry?.status) ? 'error' : terminal ? 'neutral' : 'waiting';
+  setStatus('meet-launch-status', busy || message || '', state);
+}
+
+async function updateMeetingTarget() {
+  let link = '';
+  let hint;
+  try {
+    link = resolveMeeting(meetingSource(), openMeetTabs);
+    hint = link;
+  } catch (error) {
+    hint = error.message;
+  }
+  const target = byId('meet-target');
+  if (target.textContent !== hint) target.textContent = hint;
+  if (link === meetLink) return;
+  meetLink = link;
+  meetEntry = link ? undefined : null;
+  setStatus('meet-launch-error', '', 'error');
+  renderMeetLaunch();
+  if (!link) return;
+  const key = launchKey(link);
+  const values = await storage.get(key);
+  if (link === meetLink && meetEntry === undefined) {
+    meetEntry = values[key] ?? null;
+    renderMeetLaunch();
+  }
+}
+
+async function refreshMeetingTabs() {
+  if (meetFlow.hidden) return;
+  openMeetTabs = await chrome.tabs.query(meetingTabsQuery);
+  await updateMeetingTarget();
+}
+
+function setMeetFlowVisible(visible) {
+  meetFlow.hidden = !visible;
+  byId('run-from-meet').setAttribute('aria-expanded', String(visible));
+  if (visible) void refreshMeetingTabs();
 }
 
 function renderRunner(value) {
@@ -179,6 +248,15 @@ function renderSavedPlaybooks() {
 
 function renderListening(value) {
   listening = value;
+  if (value?.active) {
+    const room = `https://meet.google.com/${value.code}`;
+    if (meetLink !== room) {
+      meetSource.value = 'link';
+      meetLinkInput.value = room;
+      byId('meet-link-label').hidden = false;
+    }
+    setMeetFlowVisible(true);
+  }
   byId('meet-listen').textContent = value?.active ? 'Stop listening' : 'Listen for Mia in Google Meet';
   byId('meet-status').textContent = value?.active ? 'Listening. Share this tab in the meeting, then ask Mia.' : '';
   byId('meet-demo-title').textContent = value?.active ? 'Demo tab: ' + value.demoTitle : '';
@@ -428,7 +506,7 @@ async function refreshAgents() {
       typeof config?.AgentConfigID === 'string' && config.AgentConfigID) : [];
     selectAgent.replaceChildren(option('Choose an agent', ''), ...agents.map(config => option(agentLabel(config), config.AgentConfigID)));
     if (agents.some(config => config.AgentConfigID === selected)) selectAgent.value = selected;
-    const replayAgent = runAgent.value;
+    const replayAgent = listening?.agentId ?? runAgent.value;
     runAgent.replaceChildren(option('Choose an agent', ''), ...agents.map(config => option(agentLabel(config), config.AgentConfigID)));
     if (agents.some(config => config.AgentConfigID === replayAgent)) runAgent.value = replayAgent;
     renderSavedPlaybooks();
@@ -445,23 +523,24 @@ async function refreshAgents() {
 }
 
 function confirmChange(action, { config, before, after, template, name, addScreen, restoresModel, updatesMyBrowserPrompt,
-  loginName, agentName, missingToolHeaders }) {
+  loginName, agentName, meetingLink, missingToolHeaders }) {
   const dialog = byId('confirm');
   if (dialog.open) return Promise.resolve(false);
   const title = { new: 'Create a new agent?', existing: 'Add playbook to this agent?', restore: 'Restore last backup?',
     'setup-local': 'Set up agent for my browser?', 'setup-meeting': "Set up agent for MIA's browser?",
+    launch: 'Send Mia to Google Meet?', retry: 'Retry sending Mia to Google Meet?',
     password: `Save the password for "${loginName}" to ${agentName}'s Logins on the MeetStream dashboard?` };
   const label = { new: 'Create agent', existing: 'Add playbook', restore: 'Restore',
-    'setup-local': 'Set up agent', 'setup-meeting': 'Set up agent', password: 'Save' };
+    'setup-local': 'Set up agent', 'setup-meeting': 'Set up agent', launch: 'Send Mia', retry: 'Retry send', password: 'Save' };
   const changes = {
     'setup-local': 'Update the system prompt to send walkthrough commands in chat and enable chat input.' +
       (addScreen ? ' Add the screen tools for sending chat messages.' : ''),
     'setup-meeting': 'Remove the local walkthrough instructions from the system prompt and keep chat input enabled.',
-    password: ''
+    launch: meetingLink, retry: meetingLink, password: ''
   };
   byId('confirm-title').textContent = title[action];
   byId('confirm-agent').textContent = action === 'new' ? `Create ${name} using ${agentLabel(template)} as the template.` :
-    action === 'password' ? '' : agentLabel(config);
+    action === 'password' ? '' : meetingLink ? agentName : agentLabel(config);
   byId('confirm-count').textContent = changes[action] ?? (action === 'new' ? 'Playbooks 0 → 1' : `Playbooks ${before} → ${after}`);
   const toolWarning = toolCredentialsWarning(missingToolHeaders);
   if (toolWarning) byId('confirm-count').textContent += ` ${toolWarning}`;
@@ -620,13 +699,43 @@ async function toggleListening() {
   renderListening(listening);
   try {
     const result = await chrome.runtime.sendMessage(listening?.active ? { kind: 'meet.stop' } :
-      { kind: 'meet.start', agent: selectedRunAgent() });
+      { kind: 'meet.start', agent: selectedRunAgent(), source: meetingSource() });
     if (!result?.ok) throw new Error(result?.error || 'Could not change the listening state.');
   } catch (error) {
     listenError = error.message;
   } finally {
     listenAction = false;
     renderListening(listening);
+  }
+}
+
+async function controlMeetLaunch(refresh = false) {
+  const link = meetLink;
+  const agent = selectedRunAgent();
+  if (launchAction || !link || (!refresh && !agent)) return;
+  const trigger = byId(refresh ? 'meet-refresh' : 'meet-send');
+  const source = meetingSource();
+  const retry = meetEntry?.status === 'unknown';
+  const confirmedIntent = meetEntry?.intent;
+  launchAction = refresh ? 'refresh' : 'confirm';
+  setStatus('meet-launch-error', '', 'error');
+  updateControls();
+  try {
+    if (!refresh) {
+      const confirmed = await confirmChange(retry ? 'retry' : 'launch', { agentName: agentLabel(agent), meetingLink: link });
+      if (!confirmed) return;
+      launchAction = 'send';
+      renderMeetLaunch();
+    }
+    const result = await chrome.runtime.sendMessage(refresh ? { kind: 'meet.launchStatus', link } :
+      { kind: 'meet.launch', source, link, agentId: agent.AgentConfigID, confirmedIntent, retry });
+    if (!result?.ok) setStatus('meet-launch-error', result?.error || 'Could not contact the extension.', 'error');
+  } catch {
+    setStatus('meet-launch-error', 'Could not contact the extension. Check the current status before sending again.', 'error');
+  } finally {
+    launchAction = '';
+    updateControls();
+    (trigger.disabled || trigger.hidden ? byId('run-from-meet') : trigger).focus();
   }
 }
 
@@ -660,6 +769,7 @@ async function setupRunAgent() {
 byId('options').addEventListener('click', openOptions);
 byId('refresh').addEventListener('click', refreshAgents);
 byId('record').addEventListener('click', () => toggleRecording('start'));
+byId('show-run').addEventListener('click', () => byId('run-title').focus());
 byId('stop').addEventListener('click', () => toggleRecording('stop'));
 byId('discard').addEventListener('click', () => toggleRecording('discard'));
 runAgent.addEventListener('change', () => {
@@ -675,6 +785,18 @@ pacingSeconds.addEventListener('change', savePacing);
 byId('run-start').addEventListener('click', () => controlRunner('start'));
 byId('run-stop').addEventListener('click', () => controlRunner('stop'));
 byId('run-continue').addEventListener('click', () => controlRunner('continue'));
+byId('run-from-meet').addEventListener('click', () => setMeetFlowVisible(meetFlow.hidden));
+meetSource.addEventListener('change', () => {
+  byId('meet-link-label').hidden = meetSource.value !== 'link';
+  if (meetSource.value === 'link') meetLinkInput.focus();
+  void updateMeetingTarget();
+});
+meetLinkInput.addEventListener('input', () => void updateMeetingTarget());
+byId('meet-send').addEventListener('click', () => void controlMeetLaunch());
+byId('meet-refresh').addEventListener('click', () => void controlMeetLaunch(true));
+chrome.tabs.onUpdated.addListener((_id, changes) => { if (changes.url || changes.status) void refreshMeetingTabs(); });
+chrome.tabs.onCreated.addListener(refreshMeetingTabs);
+chrome.tabs.onRemoved.addListener(refreshMeetingTabs);
 byId('meet-listen').addEventListener('click', toggleListening);
 byId('setup-run-agent').addEventListener('click', setupRunAgent);
 destination.addEventListener('change', renderDestination);
@@ -728,6 +850,13 @@ chrome.storage.onChanged.addListener((changes, area) => {
   }
   if (area === 'local' && changes[keySetting]) void refreshAgents();
   if (area === 'local' && changes[pacingSetting]) renderPacing(changes[pacingSetting].newValue);
+  if (area === 'local' && meetLink) {
+    const key = launchKey(meetLink);
+    if (changes[key]) {
+      meetEntry = changes[key].newValue ?? null;
+      renderMeetLaunch();
+    }
+  }
 });
 
 const [initial, preferences] = await Promise.all([

@@ -9,20 +9,23 @@
 </head>
 <body>
   <main>
-    <section class="card card-accent" aria-label="Recording">
+    <section class="card card-accent" aria-label="Record or run a playbook">
       <header class="recording-header">
         <h1>Browser Playbook Recorder</h1>
         <button class="btn btn-link" id="options" type="button">Options</button>
       </header>
       <div class="actions">
-        <button class="btn btn-primary" id="record" type="button">Record</button>
+        <button class="btn btn-primary" id="record" type="button">Record a playbook</button>
+        <button class="btn" id="show-run" type="button" aria-controls="run-controls">Run a playbook</button>
+      </div>
+      <div class="actions">
         <button class="btn" id="stop" type="button" disabled>Stop</button>
         <button class="btn" id="discard" type="button" disabled>Discard recording</button>
       </div>
       <p id="recording-status" role="status">Ready to record the active tab.</p>
     </section>
-    <section class="card" aria-labelledby="run-title">
-      <h2 id="run-title">Run a playbook</h2>
+    <section class="card" id="run-controls" aria-labelledby="run-title">
+      <h2 id="run-title" tabindex="-1">Run a playbook</h2>
       <div class="field-group">
         <label>Agent
           <select class="select" id="run-agent" aria-describedby="agents-status"><option value="">Choose an agent</option></select>
@@ -35,12 +38,11 @@
         </label>
         <p class="helper" id="playbooks-empty" hidden></p>
       </div>
-      <label>Where to run
-        <select class="select" id="run-location">
-          <option value="local" selected>My browser</option>
-          <option value="meeting">MIA's browser (in a meeting)</option>
-        </select>
-      </label>
+      <div class="actions">
+        <button class="btn btn-primary" id="run-start" type="button" aria-describedby="run-hint" disabled>Run in this browser</button>
+        <button class="btn" id="run-from-meet" type="button" aria-controls="meet-flow" aria-expanded="false">Run from Google Meet</button>
+      </div>
+      <p class="helper" id="run-hint" hidden></p>
       <div id="pacing-controls">
         <label><input id="pacing-enabled" type="checkbox" checked> Slow down for presenting</label>
         <label>Pause between steps (seconds)
@@ -49,31 +51,54 @@
       </div>
       <div class="field-group">
         <div class="actions" id="run-actions">
-          <button class="btn btn-primary" id="run-start" type="button" aria-describedby="run-hint" disabled>Run</button>
           <button class="btn" id="run-stop" type="button" disabled>Stop</button>
           <button class="btn" id="run-continue" type="button" hidden>Continue</button>
         </div>
-        <p class="helper" id="run-hint" hidden></p>
       </div>
-      <p id="run-meeting" hidden>In the meeting, ask Mia to show it.</p>
       <div class="field-group">
         <p id="run-status" role="status" data-state="neutral"></p>
         <progress id="run-progress" aria-label="Walkthrough progress" hidden></progress>
       </div>
       <ul id="run-say" aria-live="polite" hidden></ul>
-      <div class="meet-controls">
-        <h3>Let Mia start it from Google Meet</h3>
+      <section class="meet-controls" id="meet-flow" aria-label="Run from Google Meet" hidden>
+        <label>Where to run from Meet
+          <select class="select" id="run-location">
+            <option value="local" selected>My browser (share a tab)</option>
+            <option value="meeting">MIA's browser (in a meeting)</option>
+          </select>
+        </label>
+        <label>Meeting source
+          <select class="select" id="meet-source" aria-describedby="meet-target">
+            <option value="open">Use an open Meet tab</option>
+            <option value="link">Paste a Google Meet link</option>
+          </select>
+        </label>
+        <label id="meet-link-label" hidden>Google Meet link
+          <input class="input" id="meet-link" type="url" autocomplete="off" spellcheck="false" aria-describedby="meet-target">
+        </label>
+        <p id="meet-target" class="helper" role="status"></p>
+        <div class="field-group">
+          <div class="actions">
+            <button class="btn btn-primary" id="meet-send" type="button" disabled>Send Mia to Google Meet</button>
+            <button class="btn" id="meet-refresh" type="button" hidden>Refresh status</button>
+          </div>
+          <p id="meet-launch-agent" class="helper"></p>
+          <p id="meet-launch-status" role="status" data-state="neutral"></p>
+          <p id="meet-launch-error" role="status" data-state="error"></p>
+        </div>
+        <p class="helper" id="meet-share">Choose the demo tab you want to share, start listening, then share that tab in Meet.</p>
+        <p class="helper" id="run-meeting" hidden>In the meeting, ask Mia to show it.</p>
         <div class="actions">
           <button class="btn" id="setup-run-agent" type="button" disabled>Set up agent for my browser</button>
           <button class="btn" id="meet-listen" type="button">Listen for Mia in Google Meet</button>
         </div>
-      </div>
-      <div class="field-group">
-        <p id="setup-run-status" role="status" data-state="neutral"></p>
-        <p id="meet-status" role="status"></p>
-        <p id="meet-demo-title"></p>
-        <p id="meet-notice" role="status" data-state="neutral"></p>
-      </div>
+        <div class="field-group">
+          <p id="setup-run-status" role="status" data-state="neutral"></p>
+          <p id="meet-status" role="status"></p>
+          <p id="meet-demo-title"></p>
+          <p id="meet-notice" role="status" data-state="neutral"></p>
+        </div>
+      </section>
     </section>
     <form class="card" id="playbook" aria-labelledby="save-title">
       <h2 id="save-title">Save a playbook</h2>

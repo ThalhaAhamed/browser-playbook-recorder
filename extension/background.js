@@ -1,5 +1,6 @@
 import { makeStep } from './lib/recorder.js';
 import { clearCredential, credentialKey, keepCredential, loginNamePattern, logInsUrl, singleSignIn, takeCredential } from './lib/logins.js';
+import { launchKey, meetingCode, meetingTabCode, meetingTabsQuery, refreshMeetingStatus, resolveMeeting, sendToMeeting } from './lib/meet-launch.js';
 import { validatePlaybook, webUrl } from './core/playbook.js';
 import { assertOutsideMeeting, cancelledOrFailed, isMeetingPage, navigationStop, normalizePacing, pacingSetting,
   replay } from './lib/runner.js';
@@ -27,11 +28,6 @@ let pendingMeetLookup;
 const getListening = async () => (await storage.get('meetListening')).meetListening;
 const publishListening = meetListening => storage.set({ meetListening });
 
-function meetingCode(value) {
-  if (!isMeetingPage(value)) return;
-  return /^\/([a-z]{3}-[a-z]{4}-[a-z]{3})\/?$/i.exec(new URL(value).pathname)?.[1].toLowerCase();
-}
-
 async function attachToMeeting(listener) {
   const { meetTabId: tabId, documentId } = listener;
   const [injection] = await chrome.scripting.executeScript({
@@ -44,7 +40,7 @@ async function attachToMeeting(listener) {
   if (!attached) throw new Error('Could not listen in the Google Meet tab.');
 }
 
-async function startListening(agent) {
+async function startListening(agent, source) {
   if ((await getRecording())?.active) throw new Error('Stop the current recording first.');
   if ((await getListening())?.active) throw new Error('Stop listening before choosing another meeting or demo tab.');
   if (!agent?.AgentConfigID) throw new Error('Choose an agent with saved playbooks.');
@@ -55,21 +51,44 @@ async function startListening(agent) {
   const [demo] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
   assertOutsideMeeting(demo?.url, demo?.pendingUrl);
   if (!webUrl(demo?.url)) throw new Error('Open the HTTP or HTTPS tab you want to share.');
-  const meetings = (await chrome.tabs.query({ url: 'https://meet.google.com/*' })).filter(tab => meetingCode(tab.url));
-  if (!meetings.length) throw new Error('Open one Google Meet meeting tab.');
+  const tabs = await chrome.tabs.query(meetingTabsQuery);
+  const link = resolveMeeting(source, tabs);
+  const code = meetingCode(link);
+  const meetings = tabs.filter(tab => meetingTabCode(tab) === code);
+  if (!meetings.length) throw new Error('Open the selected Google Meet room in a tab before listening.');
   if (meetings.length !== 1) throw new Error('Leave exactly one Google Meet meeting tab open.');
   const [meeting] = meetings;
   const frame = await chrome.webNavigation.getFrame({ tabId: meeting.id, frameId: 0 });
-  if (!frame?.documentId || meetingCode(frame.url) !== meetingCode(meeting.url)) {
+  if (!frame?.documentId || meetingCode(frame.url) !== code) {
     throw new Error('Wait for the Google Meet tab to finish opening.');
   }
   const listener = {
     active: true, id: crypto.randomUUID(), demoTabId: demo.id, demoTitle: demo.title || 'Untitled tab', meetTabId: meeting.id,
-    code: meetingCode(frame.url), documentId: frame.documentId, agentId: agent.AgentConfigID,
+    code, documentId: frame.documentId, agentId: agent.AgentConfigID,
     playbookNames: agent.Agent.playbooks.map(playbook => playbook.name), recent: {}
   };
   await attachToMeeting(listener);
   await publishListening(listener);
+}
+
+async function controlMeetLaunch(message) {
+  const link = resolveMeeting({ kind: 'link', value: message.link }, []);
+  const key = launchKey(link);
+  const local = chrome.storage.local;
+  const options = {
+    link,
+    read: async () => (await local.get(key))[key],
+    write: entry => local.set({ [key]: entry })
+  };
+  await navigator.locks.request(key, { ifAvailable: true }, async lock => {
+    if (!lock) throw new Error('A request for this meeting is already in progress.');
+    options.apiKey = (await local.get(keySetting))[keySetting];
+    if (message.kind === 'meet.launchStatus') return refreshMeetingStatus(options);
+    if (link !== resolveMeeting(message.source, await chrome.tabs.query(meetingTabsQuery))) {
+      throw new Error('The meeting changed. Review the new link before sending.');
+    }
+    return sendToMeeting({ ...options, agentId: message.agentId, confirmedIntent: message.confirmedIntent, retry: message.retry });
+  });
 }
 
 async function stopListening(listener, notice = 'Stopped listening.') {
@@ -396,9 +415,13 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
   const fromTab = sender.tab && sender.frameId === 0;
   if (fromPanel && ['meet.start', 'meet.stop'].includes(message.kind)) {
     enqueue(async () => {
-      if (message.kind === 'meet.start') return startListening(message.agent);
+      if (message.kind === 'meet.start') return startListening(message.agent, message.source ?? { kind: 'open' });
       return stopListening(await getListening());
     }).then(() => reply({ ok: true }), error => reply({ error: error.message }));
+    return true;
+  }
+  if (fromPanel && ['meet.launch', 'meet.launchStatus'].includes(message.kind)) {
+    controlMeetLaunch(message).then(() => reply({ ok: true }), error => reply({ error: error.message }));
     return true;
   }
   if (fromTab && message.kind === 'meet.run') {

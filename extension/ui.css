@@ -85,7 +85,7 @@ small, .helper { font-size: 12px; }
 h1, p, li, label, small { overflow-wrap: anywhere; }
 p:empty { display: none; }
 .meet-controls { padding-top: 12px; border-top: 1px solid var(--color-base-300); }
-.meet-controls:not(:has(button:not([hidden]))) { display: none; }
+#meet-flow, #meet-target { overflow-wrap: anywhere; }
 
 .btn, .input, .textarea, .select {
   min-height: 40px;

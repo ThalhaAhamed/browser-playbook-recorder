@@ -44,7 +44,7 @@ Don't have a key? Sign up at [meetstream.ai](https://meetstream.ai) and copy the
 ### Record a walkthrough
 
 1. Open the web page where the walkthrough starts.
-2. In the side panel, click **Record**.
+2. In the side panel, click **Record a playbook**.
 3. Do the walkthrough in that tab: click, type, scroll and move between pages.
 4. Click **Stop**. To throw the recording away instead, click **Discard recording**.
 5. Review **Playbook steps**. You can edit, delete or reorder steps, and **Add Say step** adds a line for Mia to say.
@@ -74,25 +74,25 @@ If you signed in while recording, choose a **Login** before saving. After the sa
 ### Run it in your browser
 
 1. Open the tab where the walkthrough should run.
-2. Under **Run a playbook**, choose an **Agent** and a **Saved playbook**.
-3. Leave **Where to run** set to **My browser** and click **Run**.
+2. Click **Run a playbook**, then choose an **Agent** and a **Saved playbook**.
+3. Click **Run in this browser**.
 4. **Slow down for presenting** is on by default. It highlights each target and waits **Pause between steps (seconds)** between steps (0–5, default 1.5). Turn it off for full-speed replay.
 5. If the run pauses at a sign-in page, sign in yourself and click **Continue**. Click **Stop** to end the run.
 
 ### Let Mia start it from Google Meet
 
-1. Keep exactly one Google Meet meeting tab open, in the same Chrome profile as the extension.
-2. Under **Run a playbook**, choose the agent, leave **Where to run** on **My browser**, and click **Set up agent for my browser**. Confirm the changes.
-3. Switch to the tab you want to show and click **Listen for Mia in Google Meet**.
-4. Share that tab in Meet yourself.
-5. Ask Mia for the walkthrough. Mia posts `run <name>` in the chat and the extension runs it in the shared tab.
-6. Click **Stop listening** when you are done.
+1. Click **Run a playbook**, choose an agent, and open **Run from Google Meet**.
+2. Use the open meeting tab or paste the meeting link. If several rooms are open, paste the link for your room.
+3. If Mia needs to join, click **Send Mia to Google Meet** and confirm the agent and meeting link. Use **Refresh status** to check for admission. The request disables saved meeting audio and video. If Mia is already present, go straight to setup and listening.
+4. For playback in your browser, choose **My browser (share a tab)** and confirm **Set up agent for my browser**. Keep one tab open for the selected room.
+5. Switch to the demo tab, click **Listen for Mia in Google Meet**, and share that tab in Meet yourself.
+6. Ask Mia for the walkthrough. Mia posts `run <name>` in the chat and the extension runs it in the shared tab. Click **Stop listening** when you are done.
 
 > **Warning:** while listening is on, anyone in the meeting who types `run <name>` in the chat can start that saved playbook. Turn listening off when you don't need it.
 
 ### Let Mia run it in her own browser
 
-1. Set **Where to run** to **MIA's browser (in a meeting)**.
+1. Under **Run from Google Meet**, set **Where to run from Meet** to **MIA's browser (in a meeting)**.
 2. If you set the agent up for your browser before, click **Set up agent for MIA's browser** and confirm.
 3. In the Google Meet call, ask Mia to show the playbook. [MeetStream screen tools](https://docs.meetstream.ai/guides/features/mia-screen-sharing-and-custom-agents)
 

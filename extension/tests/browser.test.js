@@ -20,7 +20,8 @@ async function launchExtension(t) {
     pipe: true,
     timeout: 15_000,
     enableExtensions: true,
-    args: ['--host-resolver-rules=MAP api.meetstream.ai ~NOTFOUND',
+    args: ['--host-resolver-rules=MAP meetstream.ai ~NOTFOUND,MAP *.meetstream.ai ~NOTFOUND,MAP meet.google.com ~NOTFOUND',
+      '--no-proxy-server',
       ...(branded ? [] : [`--load-extension=${extension}`])]
   });
   t.after(() => browser.close());
@@ -201,6 +202,7 @@ test('Chrome loads the unpacked extension and records a single tab across naviga
     document.activeElement.matches(selector), poll, passwordAction);
   assert.deepEqual(await loginState(), beforeCancel);
   await panel.select('#run-agent', 'fixture-agent');
+  await panel.click('#run-from-meet');
   await panel.select('#run-location', 'local');
   await panel.waitForSelector('#setup-run-agent:enabled', { ...poll, visible: true });
   assert.equal(await panel.evaluate(selector => {
@@ -1317,6 +1319,7 @@ async function setupMeetListener(t, { prepare, checkSetup = false, waitForTarget
   await openMeetingFixture(meet);
   await prepare?.(meet);
   await run.tab.bringToFront();
+  await run.press('run-from-meet');
   if (checkSetup) {
     await run.press('meet-listen');
     await waitPanelText(run.panel, '#meet-notice', 'Set up this agent for my browser first.');
@@ -1400,6 +1403,224 @@ const chatRow = (meet, text) => meet.evaluate(text => {
 const clickCount = (run, selector = '#ready') => run.tab.$eval(selector, button => Number(button.dataset.clicks ?? 0));
 const settleMeet = (ms = 200) => new Promise(resolve => setTimeout(resolve, ms));
 
+async function launchWorker(run, callback, ...args) {
+  const url = new URL('background.js', run.panel.url()).href;
+  const target = await run.browser.waitForTarget(candidate => candidate.type() === 'service_worker' && candidate.url() === url);
+  const session = await target.createCDPSession();
+  try {
+    const expression = `(${callback})(${args.map(value => JSON.stringify(value)).join(',')})`;
+    const result = await session.send('Runtime.evaluate', { expression, returnByValue: true });
+    assert.equal(result.exceptionDetails, undefined);
+    return result.result.value;
+  } finally {
+    await session.detach();
+  }
+}
+
+async function mockBotRequests(run, creates, statuses = []) {
+  await launchWorker(run, (creates, statuses) => {
+    globalThis.botCalls = [];
+    globalThis.fetch = async (url, options) => {
+      botCalls.push({ url, method: options.method, redirect: options.redirect, credentials: options.credentials,
+        auth: options.headers.Authorization === 'Token fixture-key', idempotency: options.headers['Idempotency-Key'],
+        body: options.body && JSON.parse(options.body) });
+      const create = url === 'https://api.meetstream.ai/api/v1/bots/create_bot' && options.method === 'POST';
+      const status = url === 'https://api.meetstream.ai/api/v1/bots/fixture-bot/status' && options.method === 'GET';
+      if (!create && !status) throw new Error('Unexpected mock request.');
+      const next = (create ? creates : statuses).shift();
+      if (next === 'hold') {
+        await new Promise(resolve => { globalThis.releaseBotRequest = resolve; });
+        throw new Error('Hidden transport error');
+      }
+      return Response.json(next.body, { status: next.code });
+    };
+  }, creates, statuses);
+}
+
+const botCalls = run => launchWorker(run, () => globalThis.botCalls);
+const mockCreated = { code: 201, body: { bot_id: 'fixture-bot', status: 'Active' } };
+const sentMessage = 'Request sent. Refresh status to check whether Mia has joined.';
+const submitMeet = async panel => {
+  await panel.bringToFront();
+  await panel.click('#confirm-action');
+};
+const changeMeetLink = (panel, value) => panel.$eval('#meet-link', (input, value) => {
+  input.value = value;
+  input.dispatchEvent(new Event('input', { bubbles: true }));
+}, value);
+
+test('Record or Run preserves the draft and the open Meet path confirms, sends, and refreshes status',
+  { timeout: 45_000 }, async t => {
+    const run = await setupRunner(t, [{ type: 'click', selector: '#ready' }], () =>
+      '<button id="ready" onclick="this.dataset.clicks = Number(this.dataset.clicks || 0) + 1">Ready</button>');
+    if (!run) return;
+    const { panel, tab } = run;
+    const statuses = ['Joining', 'In Waiting Room', 'InMeeting', 'MediaProcessing'];
+    await mockBotRequests(run, [mockCreated, { code: 400, body: { error: 'fixture-key private provider error' } }],
+      [{ code: 503, body: { error: 'private status error' } },
+        ...statuses.map(status => ({ code: 200, body: { bot_id: 'fixture-bot', status } }))]);
+    await waitPanelText(panel, '#record', 'Record a playbook');
+    await waitPanelText(panel, '#show-run', 'Run a playbook');
+    await run.press('record');
+    await panel.waitForFunction(() => document.querySelector('#recording-status').textContent.startsWith('Recording one tab'), storedStep);
+    await tab.click('#ready');
+    await run.press('stop');
+    await panel.waitForSelector('#steps li:nth-child(2)', storedStep);
+    await panel.type('#name', 'keep-draft');
+    await panel.type('#description', ' Keep this draft.');
+    const draft = await panel.evaluate(() => ['#name', '#description', '#steps li:nth-child(2) input'].map(sel => document.querySelector(sel).value));
+    await run.press('show-run');
+    assert.equal(await panel.evaluate(() => document.activeElement.id), 'run-title');
+    await tab.bringToFront();
+    await run.press('run-start');
+    await run.status('Finished');
+    assert.equal(await clickCount(run), 2);
+
+    const meeting = await run.browser.newPage();
+    await openMeetingFixture(meeting);
+    await run.press('run-from-meet');
+    await waitPanelText(panel, '#meet-target', meetingUrl);
+    await panel.select('#run-location', 'meeting');
+    assert.equal(await panel.$eval('#run-meeting', node => node.hidden), false);
+    assert.equal(await panel.$eval('#meet-listen', node => node.hidden), true);
+    await panel.select('#run-location', 'local');
+    assert.equal(await panel.$eval('#meet-share', node => node.hidden), false);
+    await panel.waitForSelector('#meet-send:enabled', storedStep);
+    await run.press('meet-send');
+    await panel.waitForSelector('#confirm[open]', storedStep);
+    await waitPanelText(panel, '#confirm-count', meetingUrl);
+    assert.match(await panel.$eval('#confirm-agent', node => node.textContent), /Fixture/);
+    await panel.bringToFront();
+    await panel.keyboard.press('Escape');
+    await panel.waitForSelector('#meet-send:enabled', storedStep);
+    assert.deepEqual(await botCalls(run), []);
+
+    await run.press('meet-send');
+    await panel.waitForSelector('#confirm[open]', storedStep);
+    await meeting.goto('https://meet.google.com/xyz-abcd-efg');
+    await waitPanelText(panel, '#meet-target', 'https://meet.google.com/xyz-abcd-efg');
+    await submitMeet(panel);
+    await waitPanelText(panel, '#meet-launch-error', 'The meeting changed. Review the new link before sending.');
+    assert.deepEqual(await botCalls(run), []);
+    await meeting.goto(meetingUrl);
+    await waitPanelText(panel, '#meet-target', meetingUrl);
+
+    await run.press('meet-send');
+    await panel.waitForSelector('#confirm[open]', storedStep);
+    await submitMeet(panel);
+    await waitPanelText(panel, '#meet-launch-status', sentMessage);
+    const [created] = await botCalls(run);
+    assert.deepEqual({ ...created, idempotency: undefined }, {
+      url: 'https://api.meetstream.ai/api/v1/bots/create_bot', method: 'POST', redirect: 'error', credentials: 'omit', auth: true,
+      idempotency: undefined,
+      body: { meeting_link: meetingUrl, agent_config_id: 'fixture-agent', audio_required: false, video_required: false }
+    });
+    assert.match(created.idempotency, /^[0-9a-f-]{36}$/);
+    assert.equal((await botCalls(run)).length, 1);
+    assert.equal(await panel.$eval('#meet-send', button => button.disabled), true);
+    assert.equal(await panel.evaluate(async () => (await chrome.storage.session.get('meetListening')).meetListening), undefined);
+    await run.press('meet-refresh');
+    await waitPanelText(panel, '#meet-launch-error', 'Could not confirm Mia’s current status. Try again.');
+    await waitPanelText(panel, '#meet-launch-status', sentMessage);
+    for (const text of ['Joining', 'Waiting for admission', 'In meeting', 'Mia has left the meeting.']) {
+      await panel.waitForSelector('#meet-refresh:enabled', storedStep);
+      await run.press('meet-refresh');
+      await waitPanelText(panel, '#meet-launch-status', text);
+    }
+    assert.deepEqual((await botCalls(run)).slice(1).map(call => [call.method, call.url, call.redirect, call.auth]),
+      Array(5).fill(['GET', 'https://api.meetstream.ai/api/v1/bots/fixture-bot/status', 'error', true]));
+    await panel.waitForSelector('#meet-send:enabled', storedStep);
+    await run.press('meet-send');
+    await panel.waitForSelector('#confirm[open]', storedStep);
+    await submitMeet(panel);
+    await waitPanelText(panel, '#meet-launch-status', 'MeetStream rejected the send request.');
+    const calls = await botCalls(run);
+    assert.equal(calls.length, 7);
+    assert.notEqual(calls[6].idempotency, created.idempotency);
+    assert.doesNotMatch(await panel.$eval('body', body => body.innerText), /fixture-key|private provider error|private status error/);
+    assert.deepEqual(await panel.evaluate(() => ['#name', '#description', '#steps li:nth-child(2) input'].map(sel =>
+      document.querySelector(sel).value)), draft);
+    assert.equal(tab.url(), run.base + '/');
+  });
+
+test('pasted Meet source is explicit, prevents concurrent create, and retries an uncertain send with the same key',
+  { timeout: 45_000 }, async t => {
+    const run = await setupRunner(t, [{ type: 'say', text: 'Fixture' }], () => '<title>Demo fixture</title>');
+    if (!run) return;
+    const { browser, panel } = run;
+    const room = 'https://meet.google.com/qwe-rtyu-iop';
+    await mockBotRequests(run, ['hold', { ...mockCreated, code: 507 }],
+      [{ code: 200, body: { status: 'NotAllowed', error: 'private provider error' } }]);
+    const first = await browser.newPage();
+    await openMeetingFixture(first);
+    const second = await browser.newPage();
+    await interceptMeetingFixture(second);
+    await second.goto('https://meet.google.com/xyz-abcd-efg');
+    await run.press('run-from-meet');
+    await waitPanelText(panel, '#meet-target', 'Multiple Google Meet rooms are open. Paste the link for the room you want.');
+    assert.equal(await panel.$eval('#meet-send', button => button.disabled), true);
+    await panel.select('#meet-source', 'link');
+    await changeMeetLink(panel, 'https://meet.google.com/landing');
+    await waitPanelText(panel, '#meet-target', 'Enter a Google Meet link with a meeting code.');
+    assert.equal(await panel.$eval('#meet-send', button => button.disabled), true);
+    const pasted = room.toUpperCase() + '/?authuser=2#fragment';
+    await changeMeetLink(panel, pasted);
+    await waitPanelText(panel, '#meet-target', room);
+
+    const otherPanel = await browser.newPage();
+    await otherPanel.evaluateOnNewDocument(() => {
+      globalThis.fetch = async url => {
+        if (url !== 'https://api.meetstream.ai/api/v1/mia') throw new Error('Unexpected panel request.');
+        return Response.json({ agent_configs: [{ AgentConfigID: 'fixture-agent', AgentName: 'Fixture', Agent: {} }] });
+      };
+    });
+    await otherPanel.goto(panel.url());
+    await otherPanel.waitForSelector('#run-agent option[value="fixture-agent"]', storedStep);
+    await otherPanel.select('#run-agent', 'fixture-agent');
+    await otherPanel.click('#run-from-meet');
+    await otherPanel.select('#meet-source', 'link');
+    await changeMeetLink(otherPanel, pasted);
+    await otherPanel.click('#meet-send:enabled');
+    await otherPanel.waitForSelector('#confirm[open]', storedStep);
+    await run.press('meet-send');
+    await panel.waitForSelector('#confirm[open]', storedStep);
+    await waitPanelText(panel, '#confirm-count', room);
+    await submitMeet(panel);
+    await waitPanelText(panel, '#meet-launch-status', 'Sending request…');
+    await otherPanel.waitForFunction(async () => Boolean((await chrome.storage.local.get('miaMeetLaunch:qwe-rtyu-iop'))['miaMeetLaunch:qwe-rtyu-iop']), storedStep);
+    await submitMeet(otherPanel);
+    await waitPanelText(otherPanel, '#meet-launch-error', 'A request for this meeting is already in progress.');
+    await launchWorker(run, () => { globalThis.releaseBotRequest(); });
+    await waitPanelText(panel, '#meet-launch-status', 'Send could not be confirmed. You can retry the same request.');
+    assert.equal((await botCalls(run)).length, 1);
+
+    await panel.evaluate(() => chrome.storage.local.set({ apiKey: 'other-fake-key' }));
+    const retry = async () => {
+      await panel.waitForSelector('#meet-send:enabled', storedStep);
+      await waitPanelText(panel, '#meet-send', 'Retry sending Mia');
+      await run.press('meet-send');
+      await panel.waitForSelector('#confirm[open]', storedStep);
+      await submitMeet(panel);
+    };
+    await retry();
+    await waitPanelText(panel, '#meet-launch-error', 'Restore the original MeetStream key in Options before retrying.');
+    assert.equal((await botCalls(run)).length, 1);
+    const entry = await panel.evaluate(async () => (await chrome.storage.local.get('miaMeetLaunch:qwe-rtyu-iop'))['miaMeetLaunch:qwe-rtyu-iop']);
+    assert.doesNotMatch(JSON.stringify(entry), /fixture-key|other-fake-key/);
+    await panel.evaluate(() => chrome.storage.local.set({ apiKey: 'fixture-key' }));
+    await retry();
+    await waitPanelText(panel, '#meet-launch-status', sentMessage);
+    const [initial, replay] = await botCalls(run);
+    assert.deepEqual(replay, initial);
+    assert.equal(initial.body.meeting_link, room);
+    assert.equal(first.url(), meetingUrl);
+    assert.equal(second.url(), 'https://meet.google.com/xyz-abcd-efg');
+    assert.equal(run.tab.url(), run.base + '/');
+    await run.press('meet-refresh');
+    await waitPanelText(panel, '#meet-launch-status', 'MeetStream reported that Mia could not join or stay in the meeting.');
+    assert.doesNotMatch(await panel.$eval('body', body => body.innerText), /private provider error|Hidden transport error/);
+  });
+
 test('a Meet popup starts the demo once, even if the chat history and a duplicate row appear', { timeout: 45_000 }, async t => {
   const run = await setupMeetListener(t, { checkSetup: true });
   if (!run) return;
@@ -1422,6 +1643,22 @@ test('clears the listening setup warning after selecting another agent', { timeo
   await waitPanelText(run.panel, '#meet-notice', 'Set up this agent for my browser first.');
   await run.panel.select('#run-agent', 'other-agent');
   assert.equal(await run.panel.$eval('#meet-notice', node => node.textContent), '');
+});
+
+test('listening for a pasted room requires that room to be open', { timeout: 45_000 }, async t => {
+  const run = await setupMeetListener(t);
+  if (!run) return;
+  await run.press('meet-listen');
+  await waitPanelText(run.panel, '#meet-notice', 'Stopped listening.');
+  await run.panel.select('#meet-source', 'link');
+  await changeMeetLink(run.panel, 'https://meet.google.com/qwe-rtyu-iop');
+  await run.tab.bringToFront();
+  await run.press('meet-listen');
+  await waitPanelText(run.panel, '#meet-notice', 'Open the selected Google Meet room in a tab before listening.');
+  await popup(run.meet, 'run local-runner');
+  await settleMeet();
+  assert.equal(await clickCount(run), 0);
+  assert.equal(run.meet.url(), meetingUrl);
 });
 
 test('a new senderless Meet row starts the demo while old messages, unknown names and drafts are ignored',
@@ -1523,7 +1760,7 @@ test('Stop listening disarms the Meet tab and allows setup for MIA’s browser',
   await run.panel.waitForFunction(() => document.querySelector('#setup-run-status').textContent ===
     "Agent set up for MIA's browser.", storedStep);
   assert.equal(await run.panel.$eval('#setup-run-agent', node => node.hidden), true);
-  assert.equal(await run.panel.$eval('.meet-controls', node => getComputedStyle(node).display), 'none');
+  assert.equal(await run.panel.$eval('#meet-send', node => node.getClientRects().length > 0), true);
 });
 
 test('keeps the Meet and demo pairing after an extension worker restart', { timeout: 45_000 }, async t => {
