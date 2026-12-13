@@ -41,10 +41,12 @@ Don't have a key? Sign up at [meetstream.ai](https://meetstream.ai) and copy the
 
 ## Use it
 
+Use the **Run a playbook** and **Record a playbook** tabs to switch workflows. Your current selections and recording draft stay in place when you switch.
+
 ### Record a walkthrough
 
 1. Open the web page where the walkthrough starts.
-2. In the side panel, click **Record a playbook**.
+2. In the side panel, select **Record a playbook**, then click **Record**.
 3. Do the walkthrough in that tab: click, type, scroll and move between pages.
 4. Click **Stop**. To throw the recording away instead, click **Discard recording**.
 5. Review **Playbook steps**. You can edit, delete or reorder steps, and **Add Say step** adds a line for Mia to say.

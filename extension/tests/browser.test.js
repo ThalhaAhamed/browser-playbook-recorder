@@ -75,7 +75,8 @@ test('Chrome loads the unpacked extension and records a single tab across naviga
     return request.respond({ status: 200, contentType: 'application/json', body: JSON.stringify(body) });
   });
   await panel.goto(`chrome-extension://${extensionId}/panel.html`);
-  await panel.waitForSelector('#record');
+  await panel.click('#show-record');
+  await panel.waitForSelector('#record', { visible: true });
   assert.equal(await panel.$eval('#save-fields', fields => fields.hidden), true);
   await waitPanelText(panel, '#save-empty', 'Record a walkthrough above, then name it and save it here.');
   const fixture = await browser.newPage();
@@ -201,14 +202,18 @@ test('Chrome loads the unpacked extension and records a single tab across naviga
   await panel.waitForFunction(selector => !document.querySelector('#confirm').open &&
     document.activeElement.matches(selector), poll, passwordAction);
   assert.deepEqual(await loginState(), beforeCancel);
+  await panel.click('#show-run');
   await panel.select('#run-agent', 'fixture-agent');
   await panel.click('#run-from-meet');
   await panel.select('#run-location', 'local');
   await panel.waitForSelector('#setup-run-agent:enabled', { ...poll, visible: true });
   assert.equal(await panel.evaluate(selector => {
     document.querySelector('#setup-run-agent').click();
+    document.querySelector('#show-record').click();
     document.querySelector(selector).click();
-    return document.querySelector('#confirm').open;
+    const open = document.querySelector('#confirm').open;
+    document.querySelector('#show-run').click();
+    return open;
   }, passwordAction), false, 'password confirmation cannot open while agent setup starts');
   await panel.waitForSelector('#confirm[open]', poll);
   assert.equal(await panel.$eval('#confirm-action', button => button.textContent), 'Set up agent');
@@ -226,6 +231,7 @@ test('Chrome loads the unpacked extension and records a single tab across naviga
       return 0;
     };
   });
+  await panel.click('#show-record');
   await panel.click(passwordAction);
   await panel.waitForSelector('#confirm[open]', poll);
   await panel.click('#confirm-action');
@@ -1057,7 +1063,8 @@ test('the dark-only theme meets contrast targets and fits a 320px viewport', { t
   const pages = [
     { file: 'panel.html', field: '#run-agent', colors: {
       primary: '#record', body: '#recording-status', muted: 'label', link: '#options',
-      error: '#conversion-error', warning: '#private-warning', success: '#run-status'
+      error: '#conversion-error', warning: '#private-warning', success: '#run-status',
+      selectedTab: '#show-record', inactiveTab: '#show-run'
     } },
     { file: 'options.html', field: '#key', colors: {
       primary: '#settings [type=submit]', body: '#stored', muted: 'label', success: '#status'
@@ -1071,6 +1078,7 @@ test('the dark-only theme meets contrast targets and fits a 320px viewport', { t
     await page.emulateMediaFeatures([
       { name: 'prefers-color-scheme', value: scheme }, { name: 'prefers-reduced-motion', value: 'reduce' }
     ]);
+    if (file === 'panel.html') await page.click('#show-record');
     const result = await page.evaluate(async ({ colors, field }) => {
       const faces = await document.fonts.load('400 13.5px Geist');
       await document.fonts.ready;
@@ -1247,6 +1255,8 @@ test('can restore an agent backup without a recording', { timeout: 45_000 }, asy
       Model: { provider: 'fixture', system_prompt: 'Backed-up prompt.' }
     }
   }));
+  await panel.bringToFront();
+  await panel.click('#show-record');
   assert.equal(await panel.$eval('#save-fields', fields => fields.hidden), true);
   assert.equal(await panel.$eval('#agent', select => select.getClientRects().length > 0), true);
   await panel.select('#agent', 'fixture-agent');
@@ -1449,28 +1459,71 @@ const changeMeetLink = (panel, value) => panel.$eval('#meet-link', (input, value
   input.dispatchEvent(new Event('input', { bubbles: true }));
 }, value);
 
-test('Record or Run preserves the draft and the open Meet path confirms, sends, and refreshes status',
+test('Record and Run tabs isolate controls, preserve state, and keep the open Meet path working',
   { timeout: 45_000 }, async t => {
     const run = await setupRunner(t, [{ type: 'click', selector: '#ready' }], () =>
       '<button id="ready" onclick="this.dataset.clicks = Number(this.dataset.clicks || 0) + 1">Ready</button>');
     if (!run) return;
     const { panel, tab } = run;
+    await panel.evaluate(() => {
+      const fetchFixture = globalThis.fetch;
+      globalThis.modeWrites = [];
+      globalThis.fetch = (url, options) => {
+        if (options?.method !== 'GET') globalThis.modeWrites.push(options?.method);
+        return fetchFixture(url, options);
+      };
+    });
     const statuses = ['Joining', 'In Waiting Room', 'InMeeting', 'MediaProcessing'];
     await mockBotRequests(run, [mockCreated, { code: 400, body: { error: 'fixture-key private provider error' } }],
       [{ code: 503, body: { error: 'private status error' } },
         ...statuses.map(status => ({ code: 200, body: { bot_id: 'fixture-bot', status } }))]);
-    await waitPanelText(panel, '#record', 'Record a playbook');
+    await panel.bringToFront();
+    await panel.setViewport({ width: 320, height: 800 });
+    const ax = await panel.createCDPSession();
+    const visiblePanels = async () => {
+      const { nodes } = await ax.send('Accessibility.getFullAXTree');
+      return nodes.filter(node => !node.ignored && node.role?.value === 'tabpanel').map(node => node.name.value);
+    };
+    const focused = () => panel.evaluate(() => document.activeElement.id);
+    const fits = () => panel.evaluate(() => document.documentElement.scrollWidth === innerWidth);
+    const toggles = () => panel.$$eval('#playbook-mode [role="tab"]', tabs => tabs.map(tab =>
+      [tab.textContent, tab.getAttribute('aria-selected'), tab.tabIndex]));
+    assert.deepEqual(await toggles(), [['Run a playbook', 'true', 0], ['Record a playbook', 'false', -1]]);
+    assert.deepEqual(await visiblePanels(), ['Run a playbook']);
+    assert.equal(await fits(), true);
+    await panel.focus('#show-run');
+    await panel.keyboard.press('Tab');
+    assert.equal(await focused(), 'run-agent');
+    await panel.focus('#show-run');
+    await panel.keyboard.press('End');
+    assert.equal(await focused(), 'show-record');
+    assert.deepEqual(await toggles(), [['Run a playbook', 'false', -1], ['Record a playbook', 'true', 0]]);
+    assert.deepEqual(await visiblePanels(), ['Record a playbook']);
+    assert.equal(await fits(), true);
+    await panel.keyboard.press('Tab');
+    assert.equal(await focused(), 'record');
+    await waitPanelText(panel, '#record', 'Record');
     await waitPanelText(panel, '#show-run', 'Run a playbook');
+    assert.deepEqual(await botCalls(run), []);
+    assert.equal(await panel.evaluate(async () => (await chrome.storage.session.get('recording')).recording), undefined);
+    await tab.bringToFront();
     await run.press('record');
     await panel.waitForFunction(() => document.querySelector('#recording-status').textContent.startsWith('Recording one tab'), storedStep);
+    const reopened = await run.browser.newPage();
+    await reopened.goto(panel.url());
+    await reopened.waitForSelector('#record-controls #stop:enabled', { ...storedStep, visible: true });
+    assert.equal(await reopened.$eval('#show-record', node => node.getAttribute('aria-selected')), 'true');
+    assert.equal(await reopened.$eval('#run-controls', node => node.hidden), true);
+    await reopened.close();
     await tab.click('#ready');
     await run.press('stop');
     await panel.waitForSelector('#steps li:nth-child(2)', storedStep);
+    await panel.bringToFront();
     await panel.type('#name', 'keep-draft');
     await panel.type('#description', ' Keep this draft.');
     const draft = await panel.evaluate(() => ['#name', '#description', '#steps li:nth-child(2) input'].map(sel => document.querySelector(sel).value));
-    await run.press('show-run');
-    assert.equal(await panel.evaluate(() => document.activeElement.id), 'run-title');
+    await panel.click('#show-run');
+    assert.equal(await focused(), 'show-run');
     await tab.bringToFront();
     await run.press('run-start');
     await run.status('Finished');
@@ -1480,6 +1533,25 @@ test('Record or Run preserves the draft and the open Meet path confirms, sends, 
     await openMeetingFixture(meeting);
     await run.press('run-from-meet');
     await waitPanelText(panel, '#meet-target', meetingUrl);
+    await panel.select('#meet-source', 'link');
+    await changeMeetLink(panel, meetingUrl + '?authuser=2');
+    await panel.bringToFront();
+    await panel.click('#show-record');
+    assert.deepEqual(await visiblePanels(), ['Record a playbook']);
+    assert.equal(await panel.$eval('#meet-send', button => button.getClientRects().length), 0);
+    assert.deepEqual(await panel.evaluate(() => ['#name', '#description', '#steps li:nth-child(2) input'].map(sel =>
+      document.querySelector(sel).value)), draft);
+    await panel.keyboard.press('ArrowLeft');
+    assert.equal(await focused(), 'show-run');
+    assert.deepEqual(await visiblePanels(), ['Run a playbook']);
+    assert.deepEqual(await panel.evaluate(() => ['#run-agent', '#run-playbook', '#meet-source', '#meet-link'].map(sel =>
+      document.querySelector(sel).value)), ['fixture-agent', '0', 'link', meetingUrl + '?authuser=2']);
+    assert.equal(await panel.$eval('#meet-flow', node => node.hidden), false);
+    assert.equal(await fits(), true);
+    assert.deepEqual(await botCalls(run), []);
+    assert.deepEqual(await panel.evaluate(() => globalThis.modeWrites), []);
+    assert.equal(await panel.$eval('#confirm', dialog => dialog.open), false);
+    await panel.select('#meet-source', 'open');
     await panel.select('#run-location', 'meeting');
     assert.equal(await panel.$eval('#run-meeting', node => node.hidden), false);
     assert.equal(await panel.$eval('#meet-listen', node => node.hidden), true);
@@ -1540,6 +1612,7 @@ test('Record or Run preserves the draft and the open Meet path confirms, sends, 
     assert.doesNotMatch(await panel.$eval('body', body => body.innerText), /fixture-key|private provider error|private status error/);
     assert.deepEqual(await panel.evaluate(() => ['#name', '#description', '#steps li:nth-child(2) input'].map(sel =>
       document.querySelector(sel).value)), draft);
+    await ax.detach();
     assert.equal(tab.url(), run.base + '/');
   });
 
@@ -2279,6 +2352,7 @@ test('adds a saved playbook to the Run picker without a manual refresh', { timeo
   await panel.waitForSelector('#run-agent option[value="save-fixture"]', storedStep);
   await panel.select('#run-agent', 'save-fixture');
   await panel.select('#run-playbook', '0');
+  await panel.click('#show-record');
   await panel.select('#destination', 'existing');
   await panel.select('#agent', 'save-fixture');
   await panel.type('#name', 'new-demo');
@@ -2286,10 +2360,11 @@ test('adds a saved playbook to the Run picker without a manual refresh', { timeo
   await panel.$eval('#save', button => button.click());
   await panel.waitForSelector('#confirm[open]', storedStep);
   await panel.click('#confirm-action');
+  await waitPanelText(panel, '#save-status', 'Playbook saved and verified.');
+  await panel.click('#show-run');
   await panel.waitForFunction(() => [...document.querySelector('#run-playbook').options]
     .some(option => option.textContent === 'new-demo'), storedStep);
   assert.equal(await panel.$eval('#run-playbook', picker => picker.selectedOptions[0].textContent), 'existing');
-  await waitPanelText(panel, '#save-status', 'Playbook saved and verified.');
 });
 
 test('password-typed fields are tagged so a second sign-in on a field named code blocks the handoff', { timeout: 45_000 }, async t => {

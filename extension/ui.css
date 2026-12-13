@@ -62,20 +62,21 @@ main {
 
 header, .actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 header { justify-content: space-between; }
-.recording-header { flex-wrap: nowrap; }
+.panel-header { flex-wrap: nowrap; }
 h1 { font-size: 1.35rem; font-weight: 700; line-height: 1.2; letter-spacing: -.025em; }
 h2 { font-size: 1.15rem; line-height: 1.3; letter-spacing: -.01em; }
 h3 { color: var(--color-muted); font-size: 12.5px; font-weight: 600; }
 h1, h2, h3, p { margin: 0; }
-section, form, label, .meet-controls, #pacing-controls, #save-fields, #save-review, .field-group {
+section, form, label, .recording-controls, .meet-controls, #pacing-controls, #save-fields, #save-review, .field-group {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: 8px;
 }
-section[aria-labelledby="run-title"], #save-fields, #save-review, #settings, #pacing-controls { gap: 16px; }
+#run-controls, #save-fields, #save-review, #settings, #pacing-controls { gap: 16px; }
+#record-controls { gap: 12px; }
 #save-fields:not([hidden]) + .field-group, #save-review:not([hidden]) { margin-top: 8px; }
 #playbook:has(#save-fields[hidden]) #refresh { display: none; }
-#run-title, #options-title { margin-bottom: -8px; }
+#options-title { margin-bottom: -8px; }
 .field-group { gap: 4px; }
 .field-group:not(:has(> :not([hidden], p:empty))) { display: none; }
 label { min-width: 0; color: var(--color-muted); font-size: 12.5px; font-weight: 600; }
@@ -111,6 +112,27 @@ p:empty { display: none; }
 .btn-primary { background: var(--color-primary); color: var(--color-primary-content); border-color: var(--color-primary); }
 .btn-primary:hover:not(:disabled) { background: var(--color-primary-hover); border-color: var(--color-primary-hover); }
 .btn-link { color: var(--color-link); background: transparent; border-color: transparent; text-decoration: underline; }
+.tabs {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px;
+  padding: 4px;
+  background: var(--color-base-200);
+  border: 1px solid var(--color-base-300);
+  border-radius: 12px;
+}
+.tabs .tab {
+  justify-self: stretch;
+  min-height: 44px;
+  min-width: 0;
+  padding-inline: 6px;
+  border-color: transparent;
+  background: transparent;
+}
+.tabs .tab[aria-selected="true"] {
+  color: var(--color-primary-content);
+  background: var(--color-primary);
+}
 #redraft, #refresh { border-inline: 0; padding-inline: 0; }
 #options, .inline-options { min-width: 24px; min-height: 24px; padding: 0; border: 0; }
 #save { width: 100%; }

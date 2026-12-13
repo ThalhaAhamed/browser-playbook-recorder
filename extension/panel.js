@@ -10,6 +10,7 @@ import { availablePlaybookName, createAgentWithPlaybook, descriptionLength, desc
 import { shouldWarnAboutVision } from './lib/vision.js';
 
 const byId = id => document.getElementById(id);
+const modeTabs = [...byId('playbook-mode').querySelectorAll('[role="tab"]')];
 const storage = chrome.storage.local;
 const selectAgent = byId('agent');
 const selectLogin = byId('login');
@@ -82,6 +83,15 @@ function showHint(id, message) {
   const hint = byId(id);
   hint.textContent = message;
   hint.hidden = !message;
+}
+
+function selectMode(selectedTab) {
+  for (const tab of modeTabs) {
+    const selected = tab === selectedTab;
+    tab.setAttribute('aria-selected', String(selected));
+    tab.tabIndex = selected ? 0 : -1;
+    byId(tab.getAttribute('aria-controls')).hidden = !selected;
+  }
 }
 
 function renderPacing(value) {
@@ -769,7 +779,17 @@ async function setupRunAgent() {
 byId('options').addEventListener('click', openOptions);
 byId('refresh').addEventListener('click', refreshAgents);
 byId('record').addEventListener('click', () => toggleRecording('start'));
-byId('show-run').addEventListener('click', () => byId('run-title').focus());
+for (const tab of modeTabs) tab.addEventListener('click', () => selectMode(tab));
+byId('playbook-mode').addEventListener('keydown', event => {
+  const current = modeTabs.indexOf(event.target);
+  if (current < 0) return;
+  const [runTab, recordTab] = modeTabs;
+  const target = { ArrowLeft: modeTabs[1 - current], ArrowRight: modeTabs[1 - current], Home: runTab, End: recordTab }[event.key];
+  if (!target) return;
+  event.preventDefault();
+  selectMode(target);
+  target.focus();
+});
 byId('stop').addEventListener('click', () => toggleRecording('stop'));
 byId('discard').addEventListener('click', () => toggleRecording('discard'));
 runAgent.addEventListener('change', () => {
@@ -862,6 +882,7 @@ chrome.storage.onChanged.addListener((changes, area) => {
 const [initial, preferences] = await Promise.all([
   chrome.storage.session.get(['recording', 'runner', 'meetListening']), storage.get(pacingSetting)
 ]);
+if (initial.recording?.active) selectMode(byId('show-record'));
 renderPacing(preferences[pacingSetting]);
 renderRecording(initial.recording);
 renderRunner(initial.runner);

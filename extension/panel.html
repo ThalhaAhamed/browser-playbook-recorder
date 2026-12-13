@@ -9,23 +9,17 @@
 </head>
 <body>
   <main>
-    <section class="card card-accent" aria-label="Record or run a playbook">
-      <header class="recording-header">
+    <section class="card card-accent" aria-label="Playbook controls">
+      <header class="panel-header">
         <h1>Browser Playbook Recorder</h1>
         <button class="btn btn-link" id="options" type="button">Options</button>
       </header>
-      <div class="actions">
-        <button class="btn btn-primary" id="record" type="button">Record a playbook</button>
-        <button class="btn" id="show-run" type="button" aria-controls="run-controls">Run a playbook</button>
+      <div class="tabs tabs-box" id="playbook-mode" role="tablist" aria-label="Playbook mode">
+        <button class="btn tab" id="show-run" type="button" role="tab" aria-controls="run-controls" aria-selected="true">Run a playbook</button>
+        <button class="btn tab" id="show-record" type="button" role="tab" aria-controls="record-controls" aria-selected="false" tabindex="-1">Record a playbook</button>
       </div>
-      <div class="actions">
-        <button class="btn" id="stop" type="button" disabled>Stop</button>
-        <button class="btn" id="discard" type="button" disabled>Discard recording</button>
-      </div>
-      <p id="recording-status" role="status">Ready to record the active tab.</p>
     </section>
-    <section class="card" id="run-controls" aria-labelledby="run-title">
-      <h2 id="run-title" tabindex="-1">Run a playbook</h2>
+    <section class="card" id="run-controls" role="tabpanel" aria-labelledby="show-run">
       <div class="field-group">
         <label>Agent
           <select class="select" id="run-agent" aria-describedby="agents-status"><option value="">Choose an agent</option></select>
@@ -100,71 +94,81 @@
         </div>
       </section>
     </section>
-    <form class="card" id="playbook" aria-labelledby="save-title">
-      <h2 id="save-title">Save a playbook</h2>
-      <p class="helper" id="save-empty">Record a walkthrough above, then name it and save it here.</p>
-      <div id="save-fields" hidden>
-        <div class="field-group">
-          <label>Playbook name
-            <input class="input" id="name" required maxlength="200" aria-describedby="name-help name-preview">
+    <section id="record-controls" role="tabpanel" aria-labelledby="show-record" hidden>
+      <div class="card recording-controls">
+        <div class="actions">
+          <button class="btn btn-primary" id="record" type="button">Record</button>
+          <button class="btn" id="stop" type="button" disabled>Stop</button>
+          <button class="btn" id="discard" type="button" disabled>Discard recording</button>
+        </div>
+        <p id="recording-status" role="status">Ready to record the active tab.</p>
+      </div>
+      <form class="card" id="playbook" aria-labelledby="save-title">
+        <h2 id="save-title">Save a playbook</h2>
+        <p class="helper" id="save-empty">Record a walkthrough above, then name it and save it here.</p>
+        <div id="save-fields" hidden>
+          <div class="field-group">
+            <label>Playbook name
+              <input class="input" id="name" required maxlength="200" aria-describedby="name-help name-preview">
+            </label>
+            <small id="name-help">Lowercase letters, numbers, - and _. We convert it for you.</small>
+            <small id="name-preview" aria-live="polite" hidden>Saved as: <code id="name-preview-value"></code></small>
+          </div>
+          <div class="field-group">
+            <label>Description <textarea class="textarea" id="description" rows="2" aria-describedby="description-help description-count"></textarea></label>
+            <small id="description-help">MIA uses this to decide when to run the playbook.</small>
+            <small id="description-count" aria-live="polite"></small>
+            <button class="btn btn-link" id="redraft" type="button">Redraft</button>
+          </div>
+          <label>Save destination
+            <select class="select" id="destination">
+              <option value="new" selected>Save as NEW agent</option>
+              <option value="existing">Add to existing agent</option>
+            </select>
           </label>
-          <small id="name-help">Lowercase letters, numbers, - and _. We convert it for you.</small>
-          <small id="name-preview" aria-live="polite" hidden>Saved as: <code id="name-preview-value"></code></small>
+          <div class="field-group">
+            <label id="agent-name-label">New agent name <input class="input" id="agent-name" aria-describedby="agent-name-help"></label>
+            <small id="agent-name-help">Defaults to the playbook name.</small>
+          </div>
         </div>
         <div class="field-group">
-          <label>Description <textarea class="textarea" id="description" rows="2" aria-describedby="description-help description-count"></textarea></label>
-          <small id="description-help">MIA uses this to decide when to run the playbook.</small>
-          <small id="description-count" aria-live="polite"></small>
-          <button class="btn btn-link" id="redraft" type="button">Redraft</button>
+          <label><span id="agent-label">Existing agent</span> <select class="select" id="agent" required><option value="">Choose an agent</option></select></label>
+          <button class="btn btn-link" id="refresh" type="button">Refresh agents</button>
+          <p id="vision-warning" class="warning" role="status" hidden></p>
+          <button class="btn" id="restore" type="button" disabled>Restore last backup</button>
         </div>
-        <label>Save destination
-          <select class="select" id="destination">
-            <option value="new" selected>Save as NEW agent</option>
-            <option value="existing">Add to existing agent</option>
-          </select>
-        </label>
+        <div id="save-review" hidden>
+          <label>Login <select class="select" id="login"><option value="">No login</option></select></label>
+          <div class="field-group">
+            <label id="new-login-label" hidden>New login name
+              <input class="input" id="new-login" maxlength="40" pattern="[a-z0-9][a-z0-9_\-]{0,39}" aria-describedby="new-login-help">
+            </label>
+            <small id="new-login-help" hidden>Saved on the agent with the sign-in page and its domain. Same rules as the playbook name.</small>
+          </div>
+          <section aria-labelledby="steps-title">
+            <header>
+              <h2 id="steps-title">Playbook steps</h2>
+              <button class="btn" id="add-say" type="button">Add Say step</button>
+            </header>
+            <p id="conversion-error" role="alert" hidden></p>
+            <ol id="steps"></ol>
+          </section>
+          <details id="report" open hidden>
+            <summary>Converter report</summary>
+            <p id="private-warning" class="warning" hidden>MIA's cloud browser may not reach this site</p>
+            <ul id="report-lines"></ul>
+          </details>
+          <div class="field-group">
+            <button class="btn btn-primary" id="save" type="submit" aria-describedby="save-hint" disabled>Save as NEW agent</button>
+            <p class="helper" id="save-hint" hidden></p>
+          </div>
+        </div>
         <div class="field-group">
-          <label id="agent-name-label">New agent name <input class="input" id="agent-name" aria-describedby="agent-name-help"></label>
-          <small id="agent-name-help">Defaults to the playbook name.</small>
+          <p id="save-status" role="status" data-state="neutral"></p>
+          <ul id="login-reminders" aria-live="polite" hidden></ul>
         </div>
-      </div>
-      <div class="field-group">
-        <label><span id="agent-label">Existing agent</span> <select class="select" id="agent" required><option value="">Choose an agent</option></select></label>
-        <button class="btn btn-link" id="refresh" type="button">Refresh agents</button>
-        <p id="vision-warning" class="warning" role="status" hidden></p>
-        <button class="btn" id="restore" type="button" disabled>Restore last backup</button>
-      </div>
-      <div id="save-review" hidden>
-        <label>Login <select class="select" id="login"><option value="">No login</option></select></label>
-        <div class="field-group">
-          <label id="new-login-label" hidden>New login name
-            <input class="input" id="new-login" maxlength="40" pattern="[a-z0-9][a-z0-9_\-]{0,39}" aria-describedby="new-login-help">
-          </label>
-          <small id="new-login-help" hidden>Saved on the agent with the sign-in page and its domain. Same rules as the playbook name.</small>
-        </div>
-        <section aria-labelledby="steps-title">
-          <header>
-            <h2 id="steps-title">Playbook steps</h2>
-            <button class="btn" id="add-say" type="button">Add Say step</button>
-          </header>
-          <p id="conversion-error" role="alert" hidden></p>
-          <ol id="steps"></ol>
-        </section>
-        <details id="report" open hidden>
-          <summary>Converter report</summary>
-          <p id="private-warning" class="warning" hidden>MIA's cloud browser may not reach this site</p>
-          <ul id="report-lines"></ul>
-        </details>
-        <div class="field-group">
-          <button class="btn btn-primary" id="save" type="submit" aria-describedby="save-hint" disabled>Save as NEW agent</button>
-          <p class="helper" id="save-hint" hidden></p>
-        </div>
-      </div>
-      <div class="field-group">
-        <p id="save-status" role="status" data-state="neutral"></p>
-        <ul id="login-reminders" aria-live="polite" hidden></ul>
-      </div>
-    </form>
+      </form>
+    </section>
   </main>
   <dialog class="modal" id="confirm" aria-labelledby="confirm-title">
     <form method="dialog" class="modal-box">
