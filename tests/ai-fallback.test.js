@@ -53,7 +53,9 @@ for (const [provider, { url, auth, model, refusal }] of Object.entries(providerF
     const body = JSON.parse(request.body);
     if (provider === 'google') {
       assert.equal(body.generationConfig.responseMimeType, 'application/json');
-      assert.deepEqual(body.generationConfig.responseSchema.required, ['index', 'confidence', 'reason']);
+      assert.deepEqual(body.generationConfig.responseJsonSchema.required, ['index', 'confidence', 'reason']);
+      assert.equal(body.generationConfig.responseJsonSchema.additionalProperties, false);
+      assert.equal(Object.hasOwn(body.generationConfig, 'responseSchema'), false);
     } else {
       assert.equal(body.model, model);
       const format = body.response_format ?? body.output_config.format;

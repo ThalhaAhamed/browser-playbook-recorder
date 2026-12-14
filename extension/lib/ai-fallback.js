@@ -17,12 +17,6 @@ const schema = {
   required: ['index', 'confidence', 'reason'],
   additionalProperties: false
 };
-const geminiSchema = {
-  ...schema,
-  type: 'OBJECT',
-  properties: Object.fromEntries(Object.entries(schema.properties).map(([name, field]) =>
-    [name, { type: field.type.toUpperCase() }]))
-};
 const geminiBlocked = new Set(['SAFETY', 'RECITATION', 'BLOCKLIST', 'PROHIBITED_CONTENT', 'SPII',
   'MODEL_ARMOR', 'IMAGE_SAFETY', 'IMAGE_PROHIBITED_CONTENT', 'IMAGE_RECITATION']);
 
@@ -39,7 +33,7 @@ function providerRequest(provider, model, key, content, fallback) {
     url: `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
     headers: { 'x-goog-api-key': key },
     body: { contents: [{ role: 'user', parts: [{ text: content }] }], generationConfig: {
-      maxOutputTokens: 2000, responseMimeType: 'application/json', responseSchema: geminiSchema
+      maxOutputTokens: 2000, responseMimeType: 'application/json', responseJsonSchema: schema
     } }
   };
   return {
