@@ -1,7 +1,7 @@
 import { validatePlaybook } from './core/playbook.js';
 import { draftDescription, nextDescription } from './lib/describe.js';
 import { hasSignIn, loginNamePattern, newLoginFor, referencedLogins, singleSignIn } from './lib/logins.js';
-import { localRoutesKey, reviewRoute, validateRoute } from './lib/local-routes.js';
+import { flattenRecording, localRoutesKey, reviewRoute, validateRoute } from './lib/local-routes.js';
 import { launchIsTerminal, launchKey, launchStatus, meetingTabsQuery, resolveMeeting } from './lib/meet-launch.js';
 import { convertForReview, privateWarning } from './lib/review.js';
 import { normalizePacing, pacingSetting } from './lib/runner.js';
@@ -46,6 +46,7 @@ let descriptionWritten = false;
 let recording;
 let reviewedId;
 let reviewedLogin = '';
+let reviewedLocal;
 let agents = [];
 let agentRefresh;
 let agentRevision = 0;
@@ -82,7 +83,9 @@ const node = (tag, text) => {
 const option = (label, value) => new Option(label, value);
 const shortId = id => id.length > 8 ? `${id.slice(0, 8)}…` : id;
 const agentLabel = config => `${config.AgentName || 'Unnamed agent'} (${shortId(config.AgentConfigID)})`;
-const localRecording = () => recording?.tabCount > 1 || Boolean(recording?.routeError);
+const multiTab = () => recording?.tabCount > 1 && !recording.routeError;
+// A multi-tab recording stays a My Browser route unless it is saved to an agent as one tab.
+const localRecording = () => Boolean(recording?.routeError) || (multiTab() && destination.value === 'local');
 const localRun = () => localRoutes.find(route => runPlaybook.value === 'local:' + route.name);
 const createsAgent = () => !localRecording() && destination.value === 'new';
 // The typed name is converted to the saved format; an empty field has no name yet.
@@ -381,9 +384,13 @@ function clearListenSetupWarning() {
 function renderDestination() {
   const isNew = createsAgent();
   const onDevice = localRecording();
-  byId('destination-label').hidden = onDevice;
+  destination.querySelector('[value=local]').hidden = !multiTab();
+  byId('destination-label').hidden = Boolean(recording?.routeError);
   byId('local-save-note').hidden = !onDevice || Boolean(recording?.routeError);
-  byId('save-agent-fields').hidden = onDevice;
+  byId('flatten-note').hidden = !multiTab() || onDevice;
+  byId('save-agent-fields').hidden = Boolean(recording?.routeError);
+  selectAgent.closest('label').hidden = onDevice;
+  byId('refresh').hidden = onDevice;
   selectAgent.disabled = onDevice;
   byId('login-label').hidden = onDevice;
   byId('new-login-label').hidden ||= onDevice;
@@ -394,7 +401,7 @@ function renderDestination() {
   byId('agent-label').textContent = isNew ? 'Template agent' : 'Existing agent';
   selectAgent.options[0].textContent = isNew ? 'Choose a template agent' : 'Choose an agent';
   byId('save').textContent = onDevice ? 'Save to My Browser' : isNew ? 'Save as NEW agent' : 'Add to existing agent';
-  byId('restore').hidden = isNew;
+  byId('restore').hidden = isNew || onDevice;
   updateControls();
 }
 
@@ -523,9 +530,14 @@ function renderSteps() {
 }
 
 function renderReview() {
+  if (recording && !recording.active && reviewedId !== recording.id) {
+    if (multiTab()) destination.value = 'local';
+    else if (destination.value === 'local') destination.value = 'new';
+  }
   const login = localRecording() ? '' : loginValue();
-  if (!recording || recording.active || (reviewedId === recording.id && reviewedLogin === login)) return;
-  if (reviewedId === recording.id && reviewedLogin && login && !conversionError) {
+  const sameMode = reviewedLocal === localRecording();
+  if (!recording || recording.active || (reviewedId === recording.id && reviewedLogin === login && sameMode)) return;
+  if (reviewedId === recording.id && reviewedLogin && login && !conversionError && sameMode) {
     // Keep manual edits when switching between available logins.
     for (const step of steps) if (step.type === 'login' && step.name === reviewedLogin) step.name = login;
     reviewedLogin = login;
@@ -537,11 +549,13 @@ function renderReview() {
   }
   reviewedId = recording.id;
   reviewedLogin = login;
+  reviewedLocal = localRecording();
   conversionError = false;
   let lines = [];
   let message = '';
   try {
-    ({ steps, report: lines } = localRecording() ? reviewRoute(recording) : convertForReview(recording, login || undefined));
+    ({ steps, report: lines } = localRecording() ? reviewRoute(recording)
+      : convertForReview(multiTab() ? flattenRecording(recording) : recording, login || undefined));
     if (localRecording()) validateRoute({ name: 'draft', description: '', steps });
   } catch (error) {
     steps = [];
@@ -993,7 +1007,7 @@ chrome.tabs.onCreated.addListener(refreshMeetingTabs);
 chrome.tabs.onRemoved.addListener(refreshMeetingTabs);
 byId('meet-listen').addEventListener('click', toggleListening);
 byId('setup-run-agent').addEventListener('click', setupRunAgent);
-destination.addEventListener('change', renderDestination);
+destination.addEventListener('change', () => { renderDestination(); renderLogins(); });
 playbookName.addEventListener('input', () => {
   newAgentName.placeholder = savedName();
   updateControls();

@@ -64,7 +64,9 @@ Use the **Run a playbook** and **Record a playbook** tabs to switch workflows. Y
 
 **Save destination** is shown from the start, so you can pick it before you record.
 
-A **multi-tab recording** is saved with **Save to My Browser** instead. It stays in this extension and runs only in your own Chrome, because MeetStream agents run playbooks in one tab. Mia can still start it from Google Meet (see below).
+A **multi-tab recording** offers **Save to My Browser (keeps tabs)**, selected by default. It stays in this extension and runs only in your own Chrome, because MeetStream agents run playbooks in one tab. Mia can still start it from Google Meet (see below).
+
+To run a multi-tab recording in **MIA's browser**, choose **Save as NEW agent** or **Add to existing agent** instead. It is saved as one tab: a link that opened a new tab opens in the same tab, and switching back to a tab reopens the last page it showed. Anything typed or scrolled on that page before you left it is not restored, so keep the My Browser version for walkthroughs that depend on it.
 
 If the confirm dialog lists tools, those tools are copied without their saved credentials. Re-enter the credentials for each listed tool in the MeetStream dashboard.
 

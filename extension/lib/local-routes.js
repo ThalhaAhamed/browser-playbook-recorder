@@ -34,6 +34,42 @@ export function reviewRoute(recording) {
   return { steps, report };
 }
 
+// Rewrites a multi-tab recording to run in one tab, for MIA's cloud browser: a
+// tab switch opens that tab's last known page in place, and closing a tab is dropped.
+// shortcut: in-page state (typed text, scroll, URL changes without a navigation) of the
+// tab left behind is lost on return; keep the My Browser route when that matters.
+export function flattenRecording(recording) {
+  if (recording.routeError) throw new Error(recording.routeError);
+  const pages = [];
+  const steps = [];
+  let current = 0;
+  const enter = tab => {
+    if (tab === current) return;
+    if (!pages[tab]) throw new Error(`Tab ${tab + 1}'s page is unknown, so it cannot be saved as one tab. Save it to My Browser instead.`);
+    current = tab;
+    steps.push({ type: 'navigate', url: pages[tab] });
+  };
+  for (const { tab = current, ...step } of recording.steps) {
+    if (step.type === 'close_tab') continue;
+    if (step.type === 'open_tab') {
+      pages[step.child] = step.url;
+      continue;
+    }
+    if (step.type === 'switch_tab') {
+      enter(tab);
+      continue;
+    }
+    if (step.type === 'navigate') current = tab;
+    else enter(tab);
+    steps.push(step);
+    if (step.type === 'navigate' && webUrl(step.url)) pages[tab] = step.url;
+    for (const event of step.assertedEvents ?? []) {
+      if (event?.type === 'navigation' && webUrl(event.url)) pages[tab] = event.url;
+    }
+  }
+  return { ...recording, steps, tabCount: 1 };
+}
+
 export function validateRoute(route) {
   if (!Array.isArray(route?.steps) || route.steps.length > 50 ||
       route.steps[0]?.type !== 'open' || route.steps[0]?.tab !== 0) {

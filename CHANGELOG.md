@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- A multi-tab recording can be saved to an agent as one tab, so MIA's browser can run it: new tabs open in place and switching back reopens that tab's page. **Save to My Browser (keeps tabs)** stays the default.
 - Multi-tab walkthroughs: links opened in a new tab join the recording, closing a tab is recorded, and My Browser replays them in fresh tabs. **Refresh agents** reloads the Run lists.
 - Mia can run My Browser (multi-tab) playbooks from Google Meet. **Set up agent for my browser** lists them for Mia; share the whole window so participants see every tab.
 - **Run from Google Meet** is a guided flow: one step open at a time, finished steps collapse with **Change**, Mia's admission is checked automatically, and **Mia is already here** skips sending.

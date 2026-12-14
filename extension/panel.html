@@ -155,6 +155,7 @@
             <small id="description-count" aria-live="polite"></small>
             <button class="btn btn-link" id="redraft" type="button">Redraft</button>
           </div>
+          <p class="helper" id="flatten-note" hidden>Saved as one tab so MIA's browser can run it. Each new tab opens in the same tab, and switching back reopens that tab's page.</p>
           <p class="helper" id="local-save-note" hidden>This multi-tab playbook is saved in this extension and runs only in My Browser. It is unavailable to MeetStream agents and Google Meet chat.</p>
           <div class="field-group">
             <label id="agent-name-label">New agent name <input class="input" id="agent-name" aria-describedby="agent-name-help"></label>
@@ -166,6 +167,7 @@
             <select class="select" id="destination">
               <option value="new" selected>Save as NEW agent</option>
               <option value="existing">Add to existing agent</option>
+              <option value="local" hidden>Save to My Browser (keeps tabs)</option>
             </select>
           </label>
           <label><span id="agent-label">Existing agent</span> <select class="select" id="agent" required><option value="">Choose an agent</option></select></label>

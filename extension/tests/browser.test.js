@@ -936,6 +936,53 @@ test('records, saves, reloads and replays an A → B → A route, excluding unre
     assert.equal(await unrelated.$eval('#outside', input => input.value), 'outside fixture text');
   });
 
+test('saves a multi-tab recording to an agent as one tab and previews it in a single tab',
+  { timeout: 45_000 }, async t => {
+    const loaded = await startLocalRecording(t, (request, response) => response.end(request.url === '/child'
+      ? routeChildPage : routeStartPage));
+    if (!loaded) return;
+    const { browser, fixture, panel, url } = loaded;
+    const childUrl = new URL('/child', url).href;
+    const target = browser.waitForTarget(candidate => candidate.url() === childUrl);
+    await fixture.click('#child');
+    const child = await (await target).page();
+    await recordingStep(panel, 'switch_tab', 1);
+    await child.waitForSelector('#child-action');
+    await child.click('#child-action');
+    await recordingStep(panel, 'click', 1);
+    await fixture.bringToFront();
+    await recordingStep(panel, 'switch_tab', 0);
+    await fixture.click('#back');
+    await recordingStep(panel, 'click', 0);
+    assert.deepEqual(await panel.evaluate(() => chrome.runtime.sendMessage({ kind: 'recorder.stop' })), { ok: true });
+
+    await panelPress(panel, 'show-record');
+    await panel.waitForSelector('#steps li', storedStep);
+    assert.equal(await panel.$eval('#destination', select => select.value), 'local');
+    assert.equal(await panel.$eval('#save', button => button.textContent), 'Save to My Browser');
+    assert.equal(await panel.$eval('#flatten-note', note => note.hidden), true);
+    await panel.select('#destination', 'new');
+    await panel.waitForFunction(() => !document.querySelector('#steps').textContent.includes('Tab '), storedStep);
+    assert.equal(await panel.$eval('#save', button => button.textContent), 'Save as NEW agent');
+    assert.equal(await panel.$eval('#flatten-note', note => note.hidden), false);
+    assert.deepEqual(await panel.$$eval('#steps li strong', titles => titles.map(title => title.textContent)),
+      ['Open page', 'Open page', 'Click', 'Open page', 'Click']);
+    assert.equal(await panel.$eval('#steps', list => list.textContent.includes(location.origin)), false);
+
+    await fixture.evaluate(() => { document.body.dataset.original = 'yes'; });
+    const previous = await browser.pages();
+    await panel.waitForSelector('#preview:enabled', storedStep);
+    await panelPress(panel, 'preview');
+    await panel.waitForFunction(() => document.querySelector('#preview-status').textContent.includes('Finished'), { polling: 100, timeout: 20_000 });
+    const fresh = (await browser.pages()).filter(page => !previous.includes(page));
+    assert.deepEqual(fresh.map(page => page.url()), [url]);
+    assert.equal(await fresh[0].$eval('#back', button => button.textContent), 'Returned');
+
+    await panel.select('#destination', 'local');
+    await panel.waitForFunction(() => document.querySelector('#steps').textContent.includes('Tab 2'), storedStep);
+    assert.equal(await panel.$eval('#save', button => button.textContent), 'Save to My Browser');
+  });
+
 for (const gesture of ['Ctrl-click', 'middle-click']) {
   test(`records and replays a background tab opened with ${gesture}`, { timeout: 45_000 }, async t => {
     const loaded = await startLocalRecording(t, (request, response) => response.end(request.url === '/child'
