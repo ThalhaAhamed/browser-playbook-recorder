@@ -169,7 +169,6 @@ function updateControls() {
   byId('run-start').disabled = running || runnerAction || recordingAction || Boolean(runHint);
   showHint('run-hint', runHint);
   byId('local-run-note').hidden = !route;
-  byId('run-from-meet').disabled = Boolean(route) && !listening?.active;
   byId('run-stop').disabled = !running || runnerAction;
   byId('run-continue').hidden = runner?.status !== 'paused';
   byId('run-continue').disabled = runnerAction;
@@ -688,7 +687,7 @@ async function saveLocalRoute() {
       await storage.set({ [localRoutesKey]: [...routes, route] });
     });
     await forgetCredential();
-    setStatus('save-status', 'Playbook saved to My Browser. Find it in the Run picker.', 'success');
+    setStatus('save-status', 'Playbook saved to My Browser. Find it in the Run picker. To run it from Google Meet, set up the agent for my browser again.', 'success');
   } catch (error) {
     setStatus('save-status', error.message, 'error');
   } finally {
@@ -735,7 +734,7 @@ async function runMutation(action, trigger) {
         if (!result.logins.length) forgetCredential();
         return;
       }
-      await savePlaybook(playbook, { ...args, newLogin });
+      await savePlaybook(playbook, { ...args, newLogin, routes: localRoutes });
       const rearm = listening?.active && listening.agentId === id;
       setStatus('save-status', 'Playbook saved and verified.' +
         (rearm ? ' Stop and restart Google Meet listening to use this playbook from chat.' : ''), 'success');
@@ -842,7 +841,7 @@ async function setupRunAgent() {
   let showedDialog = false;
   try {
     const saved = await navigator.locks.request(`mia-agent:${id}`, async () => setAgentRunMode({
-      id, local, api: await client(), storage, confirm: info => {
+      id, local, api: await client(), storage, routes: localRoutes, confirm: info => {
         showedDialog = true;
         return confirmChange(local ? 'setup-local' : 'setup-meeting', info);
       }

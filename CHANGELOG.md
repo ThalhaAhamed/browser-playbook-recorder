@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Multi-tab walkthroughs: links opened in a new tab join the recording, closing a tab is recorded, and My Browser replays them in fresh tabs. **Refresh agents** reloads the Run lists.
+- Mia can run My Browser (multi-tab) playbooks from Google Meet. **Set up agent for my browser** lists them for Mia; share the whole window so participants see every tab.
 - **Preview** replays an unsaved draft. **Save as NEW agent** is offered before recording. The Meet flow is four numbered steps under **Run from Meet in**.
 - Replay reaches controls in open shadow roots and embedded frames, keeps new-tab links in the walkthrough tab, matches text split across elements, seeks video timelines, and treats **Pause** and **Exit fullscreen** as done when there is nothing to pause or exit.
 - A timed-out step says why: still loading, not found, hidden, disabled or not accepted.

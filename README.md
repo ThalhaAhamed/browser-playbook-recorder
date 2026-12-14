@@ -64,7 +64,7 @@ Use the **Run a playbook** and **Record a playbook** tabs to switch workflows. Y
 
 **Save destination** is shown from the start, so you can pick it before you record.
 
-A **multi-tab recording** is saved with **Save to My Browser** instead. It stays in this extension and runs only in your own Chrome, because MeetStream agents and the Meet chat run playbooks in one tab.
+A **multi-tab recording** is saved with **Save to My Browser** instead. It stays in this extension and runs only in your own Chrome, because MeetStream agents run playbooks in one tab. Mia can still start it from Google Meet (see below).
 
 If the confirm dialog lists tools, those tools are copied without their saved credentials. Re-enter the credentials for each listed tool in the MeetStream dashboard.
 
@@ -97,7 +97,13 @@ Click **Run a playbook**, choose an agent, and open **Run from Google Meet**. It
 3. **Send Mia:** if Mia needs to join, click **Send Mia to Google Meet** and confirm the agent and meeting link. The status line starts with the agent's name; use **Refresh status** to check for admission. The request disables saved meeting audio and video. If Mia is already present, skip this step.
 4. **Share your demo tab and listen:** switch to the demo tab, click **Listen for Mia in Google Meet**, and share that tab in Meet yourself. The status reads "Listening on *your demo tab*".
 
-Then ask Mia for the walkthrough. Mia posts `run <name>` in the chat and the extension runs it in the shared tab. Click **Stop listening** when you are done. Participants see only the shared tab, so a multi-tab playbook's other tabs are not shown.
+Then ask Mia for the walkthrough. Mia posts `run <name>` in the chat and the extension runs it in the shared tab. Click **Stop listening** when you are done.
+
+**Multi-tab (My Browser) playbooks from Meet:** Mia can run these too. **Set up agent for my browser** adds your My Browser playbook names to Mia's list, so click it again after saving a new one. The playbook starts in the demo tab and opens its other tabs in the same window. Participants see only what you share, so:
+
+- Move the Meet call to its own Chrome window first (drag its tab out).
+- In Meet's share dialog, choose **Window** and pick the demo window, not a single tab.
+- Everything in that window is visible while you share, so keep only the demo tabs in it.
 
 > **Warning:** while listening is on, anyone in the meeting who types `run <name>` in the chat can start that saved playbook. Turn listening off when you don't need it.
 

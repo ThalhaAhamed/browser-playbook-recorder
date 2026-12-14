@@ -27,6 +27,7 @@ let activeRun;
 let pendingMeetLookup;
 
 const getListening = async () => (await storage.get('meetListening')).meetListening;
+const getLocalRoutes = async () => (await chrome.storage.local.get(localRoutesKey))[localRoutesKey] ?? [];
 const publishListening = meetListening => storage.set({ meetListening });
 
 async function attachToMeeting(listener) {
@@ -45,10 +46,11 @@ async function startListening(agent, source) {
   if ((await getRecording())?.active) throw new Error('Stop the current recording first.');
   if ((await getListening())?.active) throw new Error('Stop listening before choosing another meeting or demo tab.');
   if (!agent?.AgentConfigID) throw new Error('Choose an agent with saved playbooks.');
-  if (!Array.isArray(agent.Agent?.playbooks) || !agent.Agent.playbooks.length) {
+  const routes = await getLocalRoutes();
+  if (!Array.isArray(agent.Agent?.playbooks) || !agent.Agent.playbooks.length && !routes.length) {
     throw new Error('The chosen agent has no saved playbooks.');
   }
-  if (!hasCurrentMyBrowserSetup(agent)) throw new Error('Set up this agent for my browser first.');
+  if (!hasCurrentMyBrowserSetup(agent, routes)) throw new Error('Set up this agent for my browser first.');
   const [demo] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
   assertOutsideMeeting(demo?.url, demo?.pendingUrl);
   if (!webUrl(demo?.url)) throw new Error('Open the HTTP or HTTPS tab you want to share.');
@@ -66,7 +68,7 @@ async function startListening(agent, source) {
   const listener = {
     active: true, id: crypto.randomUUID(), demoTabId: demo.id, demoTitle: demo.title || 'Untitled tab', meetTabId: meeting.id,
     code, documentId: frame.documentId, agentId: agent.AgentConfigID,
-    playbookNames: agent.Agent.playbooks.map(playbook => playbook.name), recent: {}
+    playbookNames: [...new Set([...agent.Agent.playbooks, ...routes].map(playbook => playbook.name))], recent: {}
   };
   await attachToMeeting(listener);
   await publishListening(listener);
@@ -161,13 +163,16 @@ async function runFromMeeting({ name, listenerId }, sender) {
       }
       if (!fresh) return publishListening({ ...listener, notice: 'Could not check the agent; nothing ran.' });
       const playbooks = fresh.Agent.playbooks;
+      const routes = await getLocalRoutes();
       const playbook = Array.isArray(playbooks) && playbooks.find(item => item?.name === name);
-      if (!playbook) return publishListening({ ...listener, notice: `Ignored: ${name} is no longer saved on this agent.` });
-      if (!hasCurrentMyBrowserSetup(fresh)) {
+      const route = !playbook && routes.find(item => item?.name === name);
+      if (!playbook && !route) return publishListening({ ...listener, notice: `Ignored: ${name} is no longer saved.` });
+      if (!hasCurrentMyBrowserSetup(fresh, routes)) {
         return publishListening({ ...listener, notice: 'Set up this agent for my browser again.' });
       }
       try {
-        validatePlaybook(playbook);
+        if (route) validateRoute(route);
+        else validatePlaybook(playbook);
       } catch {
         return publishListening({ ...listener, notice: 'Could not check the agent; nothing ran.' });
       }
@@ -178,7 +183,10 @@ async function runFromMeeting({ name, listenerId }, sender) {
       if (!webUrl(demo.url)) {
         return publishListening({ ...listener, notice: 'Open an HTTP or HTTPS page in the demo tab to run a walkthrough.' });
       }
-      await beginRun({ tabId: demo.id, playbook, index: 0, say: [] });
+      // A My Browser playbook starts in the shared demo tab and opens its other tabs in the same window.
+      await beginRun(route
+        ? { tabId: demo.id, windowId: demo.windowId, tabs: { 0: demo.id }, playbook: route, index: 0, say: [] }
+        : { tabId: demo.id, playbook, index: 0, say: [] });
     } finally {
       if (pendingMeetLookup === listenerId) pendingMeetLookup = undefined;
     }

@@ -827,11 +827,10 @@ async function saveAndSelectRoute(panel) {
   await panel.waitForFunction(() => !document.getElementById('save').disabled, storedStep);
   assert.equal(await panel.$eval('#save', button => button.textContent), 'Save to My Browser');
   await panelPress(panel, 'save');
-  await waitPanelText(panel, '#save-status', 'Playbook saved to My Browser. Find it in the Run picker.');
+  await waitPanelText(panel, '#save-status', 'Playbook saved to My Browser. Find it in the Run picker. To run it from Google Meet, set up the agent for my browser again.');
   await panel.reload();
   await panel.waitForSelector('#run-playbook option[value="local:local-route"]');
   await panel.select('#run-playbook', 'local:local-route');
-  assert.equal(await panel.$eval('#run-from-meet', button => button.disabled), true);
   await panel.evaluate(() => chrome.storage.local.set({ presenterPacing: { enabled: false, seconds: 0 } }));
   return panel.evaluate(async () => (await chrome.storage.local.get('localPlaybookRoutes')).localPlaybookRoutes[0]);
 }
@@ -1723,16 +1722,22 @@ test('refuses to continue a paused playbook in a Google Meet tab', { timeout: 45
   assert.equal(await run.tab.$eval('h1', node => node.textContent), 'Meeting fixture');
 });
 
-async function setupMeetListener(t, { prepare, checkSetup = false, waitForTarget = false } = {}) {
+async function setupMeetListener(t, { prepare, routes, checkSetup = false, waitForTarget = false } = {}) {
   const steps = [{ type: 'click', selector: '#ready' }];
   if (waitForTarget) steps.unshift({ type: 'wait_for', selector: '#unblock' });
   const run = await setupRunner(t, steps, () => `
     <title>Demo fixture</title>
     <button id="ready" onclick="this.dataset.clicks = Number(this.dataset.clicks || 0) + 1">Ready</button>
-    <button id="other" onclick="this.dataset.clicks = Number(this.dataset.clicks || 0) + 1">Other</button>`,
+    <button id="other" onclick="this.dataset.clicks = Number(this.dataset.clicks || 0) + 1">Other</button>
+    <a id="child" href="?child" target="_blank">Open child</a>`,
   { allowSetup: true, otherPlaybooks: [{ name: 'other', description: 'Other fixture walkthrough',
     steps: [{ type: 'click', selector: '#other' }] }] });
   if (!run) return;
+  if (routes) {
+    const localPlaybookRoutes = routes(run.tab.url());
+    await run.panel.evaluate(value => chrome.storage.local.set({ localPlaybookRoutes: value,
+      presenterPacing: { enabled: false, seconds: 0 } }), localPlaybookRoutes);
+  }
   const meet = await run.browser.newPage();
   await openMeetingFixture(meet);
   await prepare?.(meet);
@@ -2202,11 +2207,31 @@ test('uses the fresh saved playbook when Meet starts a walkthrough', { timeout: 
   assert.equal(await clickCount(run), 0);
 });
 
+test('runs a My Browser playbook from a Meet command, starting in the shared demo tab', { timeout: 45_000 }, async t => {
+  const run = await setupMeetListener(t, { routes: url => [{ name: 'local-tour', description: 'Multi-tab fixture tour', steps: [
+    { type: 'open', url, tab: 0 },
+    { type: 'open_tab', child: 1, url: new URL('?child', url).href, selector: '#child', tab: 0 },
+    { type: 'click', selector: '#other', tab: 1 },
+    { type: 'switch_tab', tab: 0 },
+    { type: 'click', selector: '#ready', tab: 0 }
+  ] }] });
+  if (!run) return;
+  assert.match(run.fixtureAgent.Model.system_prompt, /^local-tour: Multi-tab fixture tour$/m);
+  const pagesBefore = (await run.browser.pages()).length;
+  await popup(run.meet, 'run local-tour');
+  await run.status('Finished');
+  assert.equal(await clickCount(run), 1);
+  const pages = await run.browser.pages();
+  assert.equal(pages.length, pagesBefore + 1);
+  const child = pages.find(page => new URL(page.url()).search === '?child');
+  assert.equal(await child.$eval('#other', button => Number(button.dataset.clicks ?? 0)), 1);
+});
+
 for (const { title, change, notice } of [
   { title: 'the saved playbook was removed', change: agent => {
     agent.Agent.playbooks.shift();
     return agent;
-  }, notice: 'Ignored: local-runner is no longer saved on this agent.' },
+  }, notice: 'Ignored: local-runner is no longer saved.' },
   { title: 'the local setup is stale', change: agent => {
     agent.Model.system_prompt = 'Changed prompt';
     return agent;
