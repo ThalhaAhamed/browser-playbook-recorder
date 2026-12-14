@@ -102,9 +102,9 @@ Anyone who can use this Chrome profile can run a remembered login. Turning the o
 
 ### AI fallback
 
-In **Options**, save your own Anthropic API key and turn on **Ask Claude to find a step's target when it breaks**. This is off by default. For manual **My Browser** runs and previews, a missing click, type, or wait target can prompt Claude to choose among up to 150 visible interactive elements in the page's main frame. A potentially destructive action pauses for confirmation.
+In **Options**, choose Anthropic (Claude), OpenAI, Google (Gemini), or xAI (Grok), save your API key for that provider, and turn on **Use AI to find a step's target when it breaks**. This is off by default. For manual **My Browser** runs and previews, a missing click, type, or wait target can prompt the selected provider to choose among up to 150 visible interactive elements in the page's main frame. A potentially destructive action pauses for confirmation.
 
-Claude receives the recorded target description, page title and URL without its query or fragment, and short labels and attributes for the candidates. Password fields, current field values, and text from type steps are excluded. Use the option only on pages whose visible labels you can share with Anthropic. A missing target usually costs one API call billed to your key. A compatibility retry can add a request. Turn the checkbox off to stop future calls, or select **Clear key** to remove the local key.
+The selected provider receives the recorded target description, page title and URL without its query or fragment, and short labels and attributes for the candidates. Password fields, current field values, and text from type steps are excluded. Use the option only on pages whose visible labels you can share with the selected provider. A missing target usually costs one API call billed to your own key with that provider. A Claude compatibility retry can add a request. Each provider's key and model stay in this browser when you switch providers. Turn the checkbox off to stop future calls, or select **Clear key** to remove the selected provider's local key.
 
 ### Let Mia start it from Google Meet
 

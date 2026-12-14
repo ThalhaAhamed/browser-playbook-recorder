@@ -1,7 +1,7 @@
 import { focusOutlineSetting, followFocusOutline } from './lib/focus-outline.js';
 import { keySetting, miaClient } from './lib/save-browser.js';
 import { initializePreference, rememberPasswordsSetting, setRememberPasswords } from './lib/vault.js';
-import { aiFallbackSetting, aiModelSetting, anthropicKeySetting, defaultAiModel } from './lib/ai-fallback.js';
+import { aiFallbackSetting, aiModelPattern, aiProviderSetting, aiProviders, defaultAiProvider } from './lib/ai-fallback.js';
 
 followFocusOutline();
 
@@ -95,27 +95,61 @@ rememberPasswords.addEventListener('change', async () => {
 
 const aiForm = document.querySelector('#ai-settings');
 const aiFallback = document.querySelector('#ai-fallback');
+const aiProvider = document.querySelector('#ai-provider');
 const aiKey = document.querySelector('#anthropic-api-key');
 const aiModel = document.querySelector('#ai-model');
+const aiModelHelp = document.querySelector('#ai-model-help');
 const aiStatus = document.querySelector('#ai-status');
 const aiKeyStatus = document.querySelector('#anthropic-key-status');
+const aiSave = aiForm.querySelector('button[type="submit"]');
+const aiClear = document.querySelector('#anthropic-clear');
+let savedAiProvider = defaultAiProvider;
 
 function setAiStatus(message, state) {
   aiStatus.textContent = message;
   aiStatus.dataset.state = state;
 }
 
-async function renderAiKey() {
-  const values = await storage.get(anthropicKeySetting);
-  aiKeyStatus.textContent = values[anthropicKeySetting] ? 'Saved key ••••••••' : 'No Anthropic API key saved.';
+async function renderAiProvider(provider) {
+  const settings = aiProviders[provider];
+  const values = await storage.get([settings.key, settings.model]);
+  aiModel.value = values[settings.model] ?? settings.defaultModel;
+  aiModelHelp.hidden = provider !== 'anthropic';
+  aiKeyStatus.textContent = values[settings.key] ? 'Saved key ••••••••' : 'No API key saved for this provider.';
 }
 
-storage.get([aiFallbackSetting, aiModelSetting]).then(values => {
+function disableAiProviderControls(disabled) {
+  for (const field of [aiProvider, aiKey, aiModel, aiSave, aiClear]) field.disabled = disabled;
+}
+
+disableAiProviderControls(true);
+storage.get([aiFallbackSetting, aiProviderSetting]).then(async values => {
   aiFallback.checked = values[aiFallbackSetting] === true;
-  aiModel.value = values[aiModelSetting] ?? defaultAiModel;
+  const provider = values[aiProviderSetting];
+  if (Object.hasOwn(aiProviders, provider)) savedAiProvider = provider;
+  aiProvider.value = savedAiProvider;
+  await renderAiProvider(savedAiProvider);
   aiFallback.disabled = false;
-  return renderAiKey();
+  disableAiProviderControls(false);
 }).catch(() => setAiStatus('Could not read AI fallback settings.', 'error'));
+
+aiProvider.addEventListener('change', async () => {
+  const provider = aiProvider.value;
+  disableAiProviderControls(true);
+  aiKey.value = '';
+  setAiStatus('', 'neutral');
+  try {
+    await renderAiProvider(provider);
+    await storage.set({ [aiProviderSetting]: provider });
+    savedAiProvider = provider;
+  } catch {
+    aiProvider.value = savedAiProvider;
+    await renderAiProvider(savedAiProvider).catch(() => {});
+    setAiStatus('Could not change AI provider.', 'error');
+  } finally {
+    disableAiProviderControls(false);
+  }
+});
 
 aiFallback.addEventListener('change', async () => {
   const enabled = aiFallback.checked;
@@ -132,25 +166,37 @@ aiFallback.addEventListener('change', async () => {
 
 aiForm.addEventListener('submit', async event => {
   event.preventDefault();
+  if (aiSave.disabled) return;
+  const settings = aiProviders[savedAiProvider];
   const key = aiKey.value.trim();
+  const model = aiModel.value.trim() || settings.defaultModel;
+  if (!aiModelPattern.test(model)) {
+    setAiStatus('Use only letters, numbers, periods, underscores, colons, or hyphens in the model name.', 'error');
+    return;
+  }
+  disableAiProviderControls(true);
   try {
-    await storage.set({ [aiModelSetting]: aiModel.value.trim() || defaultAiModel,
-      ...(key ? { [anthropicKeySetting]: key } : {}) });
+    await storage.set({ [settings.model]: model, ...(key ? { [settings.key]: key } : {}) });
     aiKey.value = '';
-    await renderAiKey();
+    await renderAiProvider(savedAiProvider);
     setAiStatus('AI fallback settings saved.', 'success');
   } catch {
     setAiStatus('Could not save AI fallback settings.', 'error');
+  } finally {
+    disableAiProviderControls(false);
   }
 });
 
-document.querySelector('#anthropic-clear').addEventListener('click', async () => {
+aiClear.addEventListener('click', async () => {
+  disableAiProviderControls(true);
   try {
-    await storage.remove(anthropicKeySetting);
+    await storage.remove(aiProviders[savedAiProvider].key);
     aiKey.value = '';
-    await renderAiKey();
-    setAiStatus('Anthropic API key cleared.', 'success');
+    await renderAiProvider(savedAiProvider);
+    setAiStatus('API key cleared for this provider.', 'success');
   } catch {
-    setAiStatus('Could not clear the Anthropic API key.', 'error');
+    setAiStatus('Could not clear the API key.', 'error');
+  } finally {
+    disableAiProviderControls(false);
   }
 });

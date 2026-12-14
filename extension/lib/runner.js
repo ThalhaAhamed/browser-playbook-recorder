@@ -2,7 +2,7 @@ import { webUrl } from '../core/playbook.js';
 import { makeStep } from './recorder.js';
 import { allowsHost } from './logins.js';
 import { load as loadPassword, rememberGeneration } from './vault.js';
-import { aiFallbackSetting, aiModelSetting, anthropicKeySetting, healStep } from './ai-fallback.js';
+import { aiFallbackSetting, aiProviderSetting, aiProviders, defaultAiProvider, healStep } from './ai-fallback.js';
 
 const timeout = 5_000;
 const targetTimeout = 15_000;
@@ -297,9 +297,10 @@ const frameSteps = new Set(['click', 'type', 'wait_for']);
 
 async function suggestAiChoice(tabId, step, signal, windowId, error) {
   try {
-    const options = await chrome.storage.local.get([aiFallbackSetting, anthropicKeySetting, aiModelSetting]);
-    const apiKey = options[anthropicKeySetting]?.trim();
-    if (options[aiFallbackSetting] !== true || !apiKey) return;
+    const preference = await chrome.storage.local.get([aiFallbackSetting, aiProviderSetting]);
+    const provider = preference[aiProviderSetting] ?? defaultAiProvider;
+    if (preference[aiFallbackSetting] !== true || !Object.hasOwn(aiProviders, provider)) return;
+    const settings = aiProviders[provider];
     const tab = await replayTab(tabId, windowId);
     if (tab.pendingUrl) return;
     // Playbook steps have no saved frame selector. A missing target uses the main document.
@@ -312,7 +313,10 @@ async function suggestAiChoice(tabId, step, signal, windowId, error) {
       { documentId: frame.documentId });
     signal.throwIfAborted();
     if (!collected?.candidates?.length) return;
-    const result = await healStep({ step, ...collected, apiKey, model: options[aiModelSetting], signal });
+    const options = await chrome.storage.local.get([aiFallbackSetting, aiProviderSetting, settings.key, settings.model]);
+    const apiKey = options[settings.key]?.trim();
+    if (options[aiFallbackSetting] !== true || (options[aiProviderSetting] ?? defaultAiProvider) !== provider || !apiKey) return;
+    const result = await healStep({ step, ...collected, provider, apiKey, model: options[settings.model], signal });
     signal.throwIfAborted();
     if (result.error) return;
     const candidate = collected.candidates[result.index];

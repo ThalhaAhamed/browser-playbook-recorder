@@ -5,7 +5,10 @@
   "description": "Record a browser workflow once and save it as a playbook for MIA, the MeetStream AI meeting agent.",
   "minimum_chrome_version": "116",
   "permissions": ["storage", "activeTab", "scripting", "tabs", "webNavigation", "sidePanel", "alarms"],
-  "host_permissions": ["https://api.meetstream.ai/*", "<all_urls>"],
+  "host_permissions": [
+    "https://api.meetstream.ai/*", "https://api.anthropic.com/*", "https://api.openai.com/*",
+    "https://generativelanguage.googleapis.com/*", "https://api.x.ai/*", "<all_urls>"
+  ],
   "background": { "service_worker": "background.js", "type": "module" },
   "icons": { "16": "icons/icon-16.png", "32": "icons/icon-32.png", "48": "icons/icon-48.png", "128": "icons/icon-128.png" },
   "action": {

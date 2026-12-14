@@ -36,9 +36,17 @@
     </section>
     <form class="card" id="ai-settings" aria-labelledby="ai-title">
       <h2 id="ai-title">AI fallback</h2>
-      <label><input id="ai-fallback" type="checkbox" aria-describedby="ai-help" disabled> Ask Claude to find a step's target when it breaks</label>
-      <p class="helper" id="ai-help">Manual My Browser runs only. Claude receives the step’s target description, the page title and URL without query or fragment, and labels and attributes of visible candidate elements. Password fields and typed values are excluded. Each broken step normally uses one API call billed to your Anthropic key.</p>
-      <label>Anthropic API key
+      <label><input id="ai-fallback" type="checkbox" aria-describedby="ai-help" disabled> Use AI to find a step's target when it breaks</label>
+      <p class="helper" id="ai-help">Manual My Browser runs only. The selected provider receives the step’s target description, the page title and URL without query or fragment, and labels and attributes of visible candidate elements. Password fields and typed values are excluded. Each broken step normally uses one API call billed to your key with that provider.</p>
+      <label>AI provider
+        <select class="select" id="ai-provider" disabled>
+          <option value="anthropic">Anthropic (Claude)</option>
+          <option value="openai">OpenAI</option>
+          <option value="google">Google (Gemini)</option>
+          <option value="xai">xAI (Grok)</option>
+        </select>
+      </label>
+      <label>API key
         <input class="input" id="anthropic-api-key" type="password" autocomplete="off" spellcheck="false" aria-describedby="anthropic-key-status">
       </label>
       <p class="helper" id="anthropic-key-status"></p>
@@ -47,8 +55,8 @@
       </label>
       <p class="helper" id="ai-model-help">Cheaper: claude-haiku-5-5</p>
       <div class="actions">
-        <button class="btn btn-primary" type="submit">Save</button>
-        <button class="btn" id="anthropic-clear" type="button">Clear key</button>
+        <button class="btn btn-primary" type="submit" disabled>Save</button>
+        <button class="btn" id="anthropic-clear" type="button" disabled>Clear key</button>
       </div>
       <p id="ai-status" role="status" data-state="neutral"></p>
     </form>

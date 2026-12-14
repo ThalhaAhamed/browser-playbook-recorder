@@ -15,7 +15,7 @@ Single-tab playbooks keep the existing agent save and replay flow. In the Run pi
 
 ## AI fallback
 
-Manual My Browser runs and previews can use your Anthropic key to recover a missing target. See [AI fallback in the root README](../README.md#ai-fallback) for setup, data sent, and billing.
+Manual My Browser runs and previews can use your Anthropic, OpenAI, Google, or xAI key to recover a missing target. See [AI fallback in the root README](../README.md#ai-fallback) for setup, data sent, and billing.
 
 ## Build
 
