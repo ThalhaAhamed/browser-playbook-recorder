@@ -48,8 +48,10 @@ Use the **Run a playbook** and **Record a playbook** tabs to switch workflows. Y
 1. Open the web page where the walkthrough starts.
 2. In the side panel, select **Record a playbook**, then click **Record**.
 3. Do the walkthrough in that tab: click, type, scroll and move between pages.
+   - **More than one tab:** open the next tab from a link in a recorded tab (Ctrl-click, middle-click, or a link that opens a new tab). The status shows "Recording 2 tabs", and switching between those tabs is recorded too. Tabs you open yourself (Ctrl+T, the **+** button, or the address bar) are not recorded.
 4. Click **Stop**. To throw the recording away instead, click **Discard recording**.
 5. Review **Playbook steps**. You can edit, delete or reorder steps, and **Add Say step** adds a line for Mia to say.
+6. Click **Preview** to replay the unsaved steps in a new tab. Progress shows under the button, and **Stop preview** ends it. Nothing is saved or sent to MeetStream, so you can fix a step and preview again.
 
 ### Save it to an agent
 
@@ -59,6 +61,10 @@ Use the **Run a playbook** and **Record a playbook** tabs to switch workflows. Y
    - **Save as NEW agent** (the default) copies the settings of a template agent you choose and creates a new agent with this playbook.
    - **Add to existing agent** adds the playbook to an agent you choose. The extension backs the agent up first. **Restore last backup** puts that backup back.
 4. Confirm the dialog. One agent holds up to 20 playbooks, and each playbook holds 1–50 steps.
+
+**Save destination** is shown from the start, so you can pick it before you record.
+
+A **multi-tab recording** is saved with **Save to My Browser** instead. It stays in this extension and runs only in your own Chrome, because MeetStream agents and the Meet chat run playbooks in one tab.
 
 If the confirm dialog lists tools, those tools are copied without their saved credentials. Re-enter the credentials for each listed tool in the MeetStream dashboard.
 
@@ -76,31 +82,34 @@ If you signed in while recording, choose a **Login** before saving. After the sa
 ### Run it in your browser
 
 1. Open the tab where the walkthrough should run.
-2. Click **Run a playbook**, then choose an **Agent** and a **Saved playbook**.
-3. Click **Run in this browser**.
-4. **Slow down for presenting** is on by default. It highlights each target and waits **Pause between steps (seconds)** between steps (0–5, default 1.5). Turn it off for full-speed replay.
+2. Click **Run a playbook**, then choose an **Agent** and a **Saved playbook**. Playbooks marked **(My Browser)** are local multi-tab playbooks; they open in fresh tabs. After saving a playbook, click **Refresh agents** to reload the lists.
+3. Click **Run in this browser**. **Stop** and **Continue** sit next to it.
+4. Under **Presenting options**, **Slow down for presenting** is on by default. It highlights each target and waits **Pause between steps (seconds)** between steps (0–5, default 1.5). Turn it off for full-speed replay.
 5. If the run pauses at a sign-in page, sign in yourself and click **Continue**. Click **Stop** to end the run.
 
 ### Let Mia start it from Google Meet
 
-1. Click **Run a playbook**, choose an agent, and open **Run from Google Meet**.
-2. Use the open meeting tab or paste the meeting link. If several rooms are open, paste the link for your room.
-3. If Mia needs to join, click **Send Mia to Google Meet** and confirm the agent and meeting link. Use **Refresh status** to check for admission. The request disables saved meeting audio and video. If Mia is already present, go straight to setup and listening.
-4. For playback in your browser, choose **My browser (share a tab)** and confirm **Set up agent for my browser**. Keep one tab open for the selected room.
-5. Switch to the demo tab, click **Listen for Mia in Google Meet**, and share that tab in Meet yourself.
-6. Ask Mia for the walkthrough. Mia posts `run <name>` in the chat and the extension runs it in the shared tab. Click **Stop listening** when you are done.
+Click **Run a playbook**, choose an agent, and open **Run from Google Meet**. It shows four numbered steps. Each step has its own status line, and the numbers are a guide: every button stays usable in any order.
+
+1. **Where Mia runs:** set **Run from Meet in** to **My browser (share a tab)** and confirm **Set up agent for my browser**.
+2. **Pick the meeting:** use the open meeting tab or paste the meeting link. If several rooms are open, paste the link for your room. Keep one tab open for the selected room.
+3. **Send Mia:** if Mia needs to join, click **Send Mia to Google Meet** and confirm the agent and meeting link. The status line starts with the agent's name; use **Refresh status** to check for admission. The request disables saved meeting audio and video. If Mia is already present, skip this step.
+4. **Share your demo tab and listen:** switch to the demo tab, click **Listen for Mia in Google Meet**, and share that tab in Meet yourself. The status reads "Listening on *your demo tab*".
+
+Then ask Mia for the walkthrough. Mia posts `run <name>` in the chat and the extension runs it in the shared tab. Click **Stop listening** when you are done. Participants see only the shared tab, so a multi-tab playbook's other tabs are not shown.
 
 > **Warning:** while listening is on, anyone in the meeting who types `run <name>` in the chat can start that saved playbook. Turn listening off when you don't need it.
 
 ### Let Mia run it in her own browser
 
-1. Under **Run from Google Meet**, set **Where to run from Meet** to **MIA's browser (in a meeting)**.
+1. Under **Run from Google Meet**, step 1, set **Run from Meet in** to **MIA's browser (in a meeting)**. Step 4 then reads **Ask Mia in the meeting**.
 2. If you set the agent up for your browser before, click **Set up agent for MIA's browser** and confirm.
 3. In the Google Meet call, ask Mia to show the playbook. [MeetStream screen tools](https://docs.meetstream.ai/guides/features/mia-screen-sharing-and-custom-agents)
 
 ## What it records and what it saves blank
 
-- **Records:** clicks, typing, page navigation, scrolling and a few keys (Enter, Tab, Escape and shortcuts).
+- **Records:** clicks, typing, page navigation, scrolling and a few keys (Enter, Tab, Escape and shortcuts), in the starting tab and in tabs opened from its links.
+- **Menus opened by hover:** a playbook cannot hover. A click on a link that can only be found by its position (for example inside a dropdown menu) is saved as **Open page** with that link's address.
 - **Saves blank:** passwords, one-time codes, PINs and card codes, when the recorder recognises the field from its type, name, label or autocomplete hint. Other fields keep typed values, so review a recording for secrets before saving.
 - **Sign-in password:** held in Chrome's memory for at most 10 minutes, only to fill the Logins tab. It never enters the recording.
 - **Works only inside web pages** (HTTP and HTTPS), not on the desktop or in other apps.
@@ -207,6 +216,9 @@ The tests are offline. They use mocked API responses and a local page for Chrome
 | "MeetStream POST failed (HTTP 4xx): <reason>" | The reason is MeetStream's own message. For 401 or 403, check the key in **Options** and click **Test key**. For 400, fix what the reason names, or try another template agent. |
 | **Test key** shows "Connected. 0 agents found." | The key works, but the account has no agents. Create an agent in the MeetStream dashboard first. **Save as NEW agent** needs one to copy. |
 | Stop shows "could not attach" | The page was still loading, or Chrome blocks extensions there (for example `chrome://` pages and the Chrome Web Store). Wait for the page to load, reload it, and record again. |
+| "Open an HTTP or HTTPS page to start recording." | The tab next to the panel is a page Chrome blocks extensions on, such as `chrome://extensions`, the New Tab page or the Chrome Web Store. Switch to a website tab and click **Record**. |
+| "The page or target did not become ready before the timeout." | The step's target never became visible. Edit the step's **Target by** to visible text or a stable selector, or record it again. Use **Preview** to check before saving. |
+| A second tab was not recorded | Only tabs opened from a link in a recorded tab join the recording. Open it with Ctrl-click or middle-click instead of Ctrl+T. |
 | A site ignores clicks during a run | Some sites ignore clicks that a script makes. Edit or delete that step, or run it in **MIA's browser**. |
 | The playbook name is rejected | Use 1–40 lowercase letters, digits, `-` or `_`, starting with a letter or digit, for example `billing-demo`. |
 | "Filled in, but the save could not be confirmed" | Open the agent's Logins tab. If the login does not show a saved password, click **Save password**. |
