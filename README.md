@@ -107,7 +107,41 @@ If you signed in while recording, choose a **Login** before saving. After the sa
 
 ## How it works
 
-The extension records one tab, converts the steps with the same code as the CLI (`src/core/`), and saves the playbook through the MeetStream API:
+```mermaid
+flowchart LR
+  subgraph EXT["Chrome extension (Manifest V3)"]
+    CS["Content script<br/>captures clicks, typing,<br/>scrolls and keys"]
+    BG["Service worker<br/>tracks tabs, records steps,<br/>replays playbooks"]
+    SP["Side panel<br/>review, preview,<br/>save and run"]
+  end
+  CORE["src/core<br/>convert and validate<br/>(shared code)"]
+  CLI["Node.js CLI<br/>convert, check,<br/>save, restore"]
+  API[("MeetStream API<br/>agents and bots")]
+  MIA["MIA in Google Meet"]
+  LOCAL[("My Browser<br/>multi-tab playbooks")]
+
+  CS -- "recorded steps" --> BG
+  BG <--> SP
+  SP --> CORE
+  CLI --> CORE
+  SP -- "GET, POST, PUT /api/v1/mia" --> API
+  CLI -- "save, restore" --> API
+  SP -- "multi-tab saves" --> LOCAL
+  API -- "agent with playbooks" --> MIA
+  MIA -- "run command in Meet chat" --> BG
+```
+
+| Layer | Built with |
+| --- | --- |
+| Extension | Chrome Manifest V3: side panel, service worker, content scripts, `scripting`, `webNavigation` |
+| UI | Plain HTML, CSS and JavaScript modules. No framework or bundler. Geist font |
+| Shared logic | `src/core/`: recording-to-playbook conversion and validation, copied into the extension by `extension/build.mjs` |
+| CLI | Node.js 20+, with Puppeteer for headed or headless replay checks |
+| Tests | `node:test`, with Puppeteer driving a real Chrome against local pages and mocked API responses |
+| Platform | MeetStream MIA API (agents, playbooks, bots) and Google Meet |
+| CI | GitHub Actions |
+
+The extension records one tab, plus any tabs opened from links in it, converts the steps with the same code as the CLI (`src/core/`), and saves the playbook through the MeetStream API. Multi-tab playbooks are saved locally under **My Browser**, because MeetStream playbooks run in one tab:
 
 - **Test key**, the agent lists and save checks read agents. [`GET /api/v1/mia`](https://docs.meetstream.ai/guides/mia/mia-api-guide#get-apiv1mia)
 - **Save as NEW agent** creates an agent. [`POST /api/v1/mia`](https://docs.meetstream.ai/guides/mia/mia-api-guide#post-apiv1mia)
