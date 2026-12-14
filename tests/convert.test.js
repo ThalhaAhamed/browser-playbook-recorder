@@ -174,3 +174,18 @@ test('CLI import of an unmarked newpin change throws the secret error', t => {
   assert.match(result.stderr, /Logins tab/);
   assert.equal((result.stdout + result.stderr).includes('4821'), false);
 });
+
+test('opens the destination of a navigating link click that is only identified by position', () => {
+  const { playbook } = mapRecording({ title: 'menu', steps: [
+    { type: 'navigate', url: 'https://example.com/' },
+    { type: 'click', selectors: [['aria/Webcasts'], ['nav > div > a:nth-of-type(2)']], preferCss: true, offsetX: 1, offsetY: 1,
+      assertedEvents: [{ type: 'navigation', url: 'https://example.com/webcasts' }] },
+    { type: 'navigate', url: 'https://example.com/webcasts', fromClick: true },
+    { type: 'click', selectors: [['nav > div > a:nth-of-type(3)']], offsetX: 1, offsetY: 1 }
+  ] }, flags);
+  assert.deepEqual(playbook.steps, [
+    { type: 'open', url: 'https://example.com/' },
+    { type: 'open', url: 'https://example.com/webcasts' },
+    { type: 'click', selector: 'nav > div > a:nth-of-type(3)' }
+  ]);
+});

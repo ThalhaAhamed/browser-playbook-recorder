@@ -199,6 +199,11 @@ export function mapRecording(recording, { name, description, login } = {}) {
           return url && privateHost(url);
         }) ? privateWarning : '';
         const target = text && !textEntry && !(step.preferCss === true && selector) ? { text } : { selector };
+        // A link found only by position is often inside a hover menu that is closed on replay; open its page instead.
+        const destination = navigations(step).map(event => webUrl(event.url)).find(Boolean);
+        if (target.selector?.includes(':nth-of-type(') && !textEntry && destination) {
+          return add(index, { type: 'open', url: destination.href }, warning);
+        }
         if (step.waitForTarget === true) steps.push({ type: 'wait_for', ...target });
         return add(index, { type: 'click', ...target }, warning);
       }
