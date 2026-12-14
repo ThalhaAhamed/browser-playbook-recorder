@@ -279,7 +279,11 @@ function diagnoseOnPage(step) {
           element.getAttribute('title'), element.getAttribute('alt'), ...Array.from(element.labels ?? [], label => label.textContent)];
         if (names.some(name => normalize(name) === wanted)) return true;
         const own = Array.from(element.childNodes, child => child.nodeType === Node.TEXT_NODE ? child.textContent : '').join(' ');
-        return Boolean(wanted) && normalize(own).includes(wanted);
+        if (Boolean(wanted) && normalize(own).includes(wanted)) return true;
+        // Text split across child elements ("Speed" + "1×"), as the runner matches it; leaf-most matches only.
+        const spaced = normalize(Array.from(element.children, child => child.textContent).join(' '));
+        return Boolean(wanted) && element.children.length > 1 && spaced.includes(wanted) &&
+          !Array.from(element.children).some(child => normalize(child.textContent).includes(wanted));
       });
     }
   } catch {
@@ -310,12 +314,15 @@ function actOnPage(step, next, presentation) {
       !['hidden', 'collapse'].includes(getComputedStyle(node).visibility);
   }
   const suitable = node => !node.matches('script, style, head, input[type=password]');
-  const textOf = node => {
+  // gap ' ' separates child elements, matching recorded innerText such as "Speed 1×" built from <span>Speed</span><span>1×</span>.
+  const textOf = (node, gap = '') => {
     if (node.nodeType === Node.TEXT_NODE) return node.textContent;
     if (node instanceof Element && !suitable(node)) return '';
     if (node.matches?.('textarea, select, input:not([type=checkbox], [type=image], [type=radio])')) return node.value;
-    return Array.from(node.childNodes, textOf).join('') + (node.shadowRoot ? textOf(node.shadowRoot) : '');
+    return Array.from(node.childNodes, child => textOf(child, gap)).join(gap) + (node.shadowRoot ? gap + textOf(node.shadowRoot, gap) : '');
   };
+  const collapse = value => value.replace(/\s+/g, ' ').trim();
+  const hasText = (element, text) => textOf(element).includes(text) || collapse(textOf(element, ' ')).includes(collapse(text));
   function* byText(scope, text) {
     let hasMatch = false;
     for (const child of (scope.shadowRoot ?? scope).children) {
@@ -325,7 +332,7 @@ function actOnPage(step, next, presentation) {
         yield match;
       }
     }
-    if (!hasMatch && scope instanceof Element && textOf(scope).includes(text)) yield scope;
+    if (!hasMatch && scope instanceof Element && hasText(scope, text)) yield scope;
   }
   // Web components (video players, design systems) keep controls in open shadow roots.
   function deepAll(selector, root = document, found = []) {
@@ -486,6 +493,22 @@ function actOnPage(step, next, presentation) {
     } catch (error) {
       if (step.selector && error.name === 'SyntaxError') return 'invalid-selector';
       throw error;
+    }
+    if (!target && step.type === 'click' && /^\d{1,2}(:\d{2}){1,2}$/.test(step.text?.trim() ?? '')) {
+      // A click on a video timeline records only the hover time ("0:39"); seek the page's video there instead.
+      const media = deepAll('video, audio');
+      const player = media.find(item => item.readyState > 0) ?? media[0];
+      if (player) {
+        player.currentTime = step.text.trim().split(':').reduce((total, part) => total * 60 + Number(part), 0);
+        return 'done';
+      }
+    }
+    // shortcut: replayed clicks are not user gestures, so a page never enters fullscreen; its "Exit" step is a no-op.
+    // Likewise Chrome may refuse to start unmuted playback, so "Pause" with nothing playing is already done.
+    if (!target && step.type === 'click' && (
+      (/^exit full ?screen$/i.test(step.text?.trim() ?? '') && !document.fullscreenElement) ||
+      (/^pause$/i.test(step.text?.trim() ?? '') && deepAll('video, audio').every(media => media.paused)))) {
+      return 'done';
     }
     if (!target) return 'pending';
   }

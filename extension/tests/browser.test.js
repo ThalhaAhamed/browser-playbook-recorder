@@ -1278,6 +1278,21 @@ async function setupRunner(t, playbook, respond, {
   return { browser, panel, tab, base, press, status, message };
 }
 
+test('video player steps replay: split menu text, timeline seek, and no-op Exit fullscreen and Pause', { timeout: 45_000 }, async t => {
+  // Mirrors the Mux player on dreamteam.ai: "Speed 1×" is two spans; "0:39" is the timeline hover time.
+  const run = await setupRunner(t, [
+    { type: 'click', text: 'Speed 1×' }, { type: 'click', text: '0:39' },
+    { type: 'click', text: 'Exit fullscreen' }, { type: 'click', text: 'Pause' }
+  ], () => `<video></video>
+    <div role="menuitem" onclick="document.body.dataset.speed = 'open'"><span>Speed</span><span>1×</span></div>
+    <button aria-label="Pause" hidden>II</button>`);
+  if (!run) return;
+  await run.press('run-start');
+  await run.status('Finished');
+  assert.equal(await run.tab.evaluate(() => document.body.dataset.speed), 'open');
+  assert.equal(await run.tab.evaluate(() => document.querySelector('video').currentTime), 39);
+});
+
 test('a single-tab replay keeps a new-tab link in the same tab', { timeout: 45_000 }, async t => {
   const run = await setupRunner(t, [
     { type: 'click', text: 'Try it' }, { type: 'wait_for', text: 'Editor ready' }
