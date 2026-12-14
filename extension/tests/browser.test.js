@@ -1212,6 +1212,60 @@ test('shows the Run prerequisites and distinguishes missing key, empty agents, a
     assert.equal(await panel.$eval('#run-start', button => button.disabled), true);
   });
 
+test('Refresh agents loads once, retains the Run selection, and recovers after failure', { timeout: 45_000 }, async t => {
+  const extension = await launchExtension(t);
+  if (!extension) return;
+  const { browser, extensionId } = extension;
+  const panel = await browser.newPage();
+  await panel.evaluateOnNewDocument(() => {
+    window.agentRequests = 0;
+    globalThis.fetch = () => new Promise((resolve, reject) => {
+      window.agentRequests++;
+      window.finishAgents = (names, label) => names
+        ? resolve(Response.json({ agent_configs: [{
+          AgentConfigID: 'fixture', AgentName: label, Agent: { playbooks: names.map(name => ({ name })) }
+        }] }))
+        : reject(new Error('Fixture request failed'));
+    });
+  });
+  await panel.goto(`chrome-extension://${extensionId}/panel.html`);
+  await waitPanelText(panel, '#agents-status', 'Add your MeetStream API key in Options.');
+  await panel.evaluate(() => chrome.storage.local.set({ apiKey: 'fixture-key' }));
+  const requests = count => panel.waitForFunction(count => window.agentRequests === count, storedStep, count);
+  const finish = (names, label) => panel.evaluate((names, label) => window.finishAgents(names, label), names, label);
+  const ready = () => panel.waitForFunction(() => !document.getElementById('run-refresh').disabled, storedStep);
+  const selected = () => panel.$eval('#run-playbook', list => list.selectedOptions[0].textContent);
+  await requests(1);
+  await finish(['first', 'keep'], 'Original');
+  await ready();
+  await panel.select('#run-agent', 'fixture');
+  await panel.select('#run-playbook', '1');
+
+  await panel.$eval('#run-refresh', button => { button.click(); button.click(); });
+  await requests(2);
+  assert.equal(await panel.$eval('#run-refresh', button => button.disabled), true);
+  await waitPanelText(panel, '#agents-status', 'Loading agents…');
+  await finish(['keep', 'new'], 'Updated');
+  await ready();
+  assert.equal(await panel.$eval('#run-agent', list => list.selectedOptions[0].textContent), 'Updated (fixture)');
+  assert.equal(await selected(), 'keep');
+  assert.equal(await panel.$eval('#run-playbook', list => list.options[2].textContent), 'new');
+
+  await panel.click('#run-refresh');
+  await requests(3);
+  await finish(null);
+  await panel.waitForFunction(() => document.getElementById('agents-status').textContent !== 'Loading agents…', storedStep);
+  assert.ok(await panel.$eval('#agents-status', status => status.textContent.length));
+  assert.equal(await selected(), 'keep');
+  await ready();
+  await panel.click('#run-refresh');
+  await requests(4);
+  await finish(['new'], 'Recovered');
+  await ready();
+  assert.equal(await selected(), 'Choose a playbook');
+  await waitPanelText(panel, '#agents-status', '');
+});
+
 test('shows walkthrough progress while running, paused for sign-in, and finished', { timeout: 45_000 }, async t => {
   const run = await setupRunner(t, [
     { type: 'wait_for', selector: '#ready' },

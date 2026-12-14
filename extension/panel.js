@@ -38,6 +38,8 @@ let recording;
 let reviewedId;
 let reviewedLogin = '';
 let agents = [];
+let agentRefresh;
+let agentRevision = 0;
 let steps = [];
 let acting = false;
 let recordingAction = false;
@@ -113,6 +115,7 @@ function updateControls() {
   const local = runLocation.value === 'local';
   const agent = selectedRunAgent();
   const savingPassword = passwordSavePending();
+  for (const id of ['refresh', 'run-refresh']) byId(id).disabled = Boolean(agentRefresh || acting);
   for (const button of loginReminders.querySelectorAll('button')) button.disabled = savingPassword;
   byId('record').disabled = savingPassword || acting || recordingAction || runnerAction || running || Boolean(recording?.active);
   byId('stop').disabled = recordingAction || !recording?.active;
@@ -166,7 +169,7 @@ function updateControls() {
   const setup = byId('setup-run-agent');
   setup.textContent = local ? 'Set up agent for my browser' : "Set up agent for MIA's browser";
   setup.hidden = !local && !hasMyBrowserBlock(agent);
-  setup.disabled = !agent || acting || running || runnerAction || listening?.active || listenAction;
+  setup.disabled = !agent || acting || Boolean(agentRefresh) || running || runnerAction || listening?.active || listenAction;
   renderMeetLaunch();
 }
 
@@ -244,8 +247,7 @@ function renderRunner(value) {
   updateControls();
 }
 
-function renderSavedPlaybooks() {
-  const previous = runPlaybook.selectedOptions[0]?.textContent;
+function renderSavedPlaybooks(previous = savedPlaybooks[runPlaybook.value]?.name) {
   const list = selectedRunAgent()?.Agent?.playbooks;
   savedPlaybooks = Array.isArray(list) ? list.filter(item => typeof item?.name === 'string' && item.name) : [];
   runPlaybook.replaceChildren(option('Choose a playbook', ''), ...savedPlaybooks.map((item, index) => option(item.name, String(index))));
@@ -505,31 +507,48 @@ function showAgentOptions(message) {
   byId('agents-status').replaceChildren(message, options, '.');
 }
 
-async function refreshAgents() {
+function refreshAgents(invalidate = false) {
+  if (invalidate) agentRevision++;
+  if (agentRefresh) return agentRefresh;
+  agentRefresh = loadAgents().finally(() => {
+    agentRefresh = undefined;
+    updateControls();
+  });
+  updateControls();
+  return agentRefresh;
+}
+
+async function loadAgents() {
   const status = byId('agents-status');
-  byId('refresh').disabled = true;
   status.textContent = 'Loading agents…';
-  try {
-    const key = (await storage.get(keySetting))[keySetting];
-    const selected = selectAgent.value;
-    agents = key?.trim() ? (await miaClient(key).list()).filter(config =>
-      typeof config?.AgentConfigID === 'string' && config.AgentConfigID) : [];
-    selectAgent.replaceChildren(option('Choose an agent', ''), ...agents.map(config => option(agentLabel(config), config.AgentConfigID)));
-    if (agents.some(config => config.AgentConfigID === selected)) selectAgent.value = selected;
-    const replayAgent = listening?.agentId ?? runAgent.value;
-    runAgent.replaceChildren(option('Choose an agent', ''), ...agents.map(config => option(agentLabel(config), config.AgentConfigID)));
-    if (agents.some(config => config.AgentConfigID === replayAgent)) runAgent.value = replayAgent;
-    renderSavedPlaybooks();
-    renderLogins();
-    renderDestination();
-    if (!key?.trim()) showAgentOptions('Add your MeetStream API key in ');
-    else if (!agents.length) showAgentOptions('No agents found. Check your API key in ');
-    else status.textContent = '';
-  } catch (error) {
-    status.textContent = error.message;
-  } finally {
-    byId('refresh').disabled = false;
-  }
+  let revision;
+  do {
+    revision = agentRevision;
+    try {
+      const key = (await storage.get(keySetting))[keySetting];
+      if (revision !== agentRevision) continue;
+      const loaded = key?.trim() ? (await miaClient(key).list()).filter(config =>
+        typeof config?.AgentConfigID === 'string' && config.AgentConfigID) : [];
+      if (revision !== agentRevision) continue;
+      const selected = selectAgent.value;
+      const previousRunAgent = runAgent.value;
+      const previousPlaybook = savedPlaybooks[runPlaybook.value]?.name;
+      agents = loaded;
+      selectAgent.replaceChildren(option('Choose an agent', ''), ...agents.map(config => option(agentLabel(config), config.AgentConfigID)));
+      if (agents.some(config => config.AgentConfigID === selected)) selectAgent.value = selected;
+      const replayAgent = listening?.agentId ?? previousRunAgent;
+      runAgent.replaceChildren(option('Choose an agent', ''), ...agents.map(config => option(agentLabel(config), config.AgentConfigID)));
+      if (agents.some(config => config.AgentConfigID === replayAgent)) runAgent.value = replayAgent;
+      renderSavedPlaybooks(runAgent.value === previousRunAgent ? previousPlaybook : null);
+      renderLogins();
+      renderDestination();
+      if (!key?.trim()) showAgentOptions('Add your MeetStream API key in ');
+      else if (!agents.length) showAgentOptions('No agents found. Check your API key in ');
+      else status.textContent = '';
+    } catch (error) {
+      if (revision === agentRevision) status.textContent = error.message;
+    }
+  } while (revision !== agentRevision);
 }
 
 function confirmChange(action, { config, before, after, template, name, addScreen, restoresModel, updatesMyBrowserPrompt,
@@ -660,7 +679,7 @@ async function runMutation(action, trigger) {
       renderPasswordReminders(id, agentName, referencedLogins(playbook), recordingId, recordedLogin);
       if (!referencedLogins(playbook).length) forgetCredential();
     });
-    await refreshAgents();
+    await refreshAgents(true);
   } catch (error) {
     setStatus('save-status', error.message, 'error');
   } finally {
@@ -777,7 +796,7 @@ async function setupRunAgent() {
 }
 
 byId('options').addEventListener('click', openOptions);
-byId('refresh').addEventListener('click', refreshAgents);
+for (const id of ['refresh', 'run-refresh']) byId(id).addEventListener('click', () => void refreshAgents());
 byId('record').addEventListener('click', () => toggleRecording('start'));
 for (const tab of modeTabs) tab.addEventListener('click', () => selectMode(tab));
 byId('playbook-mode').addEventListener('keydown', event => {
@@ -868,7 +887,7 @@ chrome.storage.onChanged.addListener((changes, area) => {
     listenError = '';
     renderListening(changes.meetListening.newValue);
   }
-  if (area === 'local' && changes[keySetting]) void refreshAgents();
+  if (area === 'local' && changes[keySetting]) void refreshAgents(true);
   if (area === 'local' && changes[pacingSetting]) renderPacing(changes[pacingSetting].newValue);
   if (area === 'local' && meetLink) {
     const key = launchKey(meetLink);
