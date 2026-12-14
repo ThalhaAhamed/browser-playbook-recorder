@@ -37,6 +37,8 @@ test('validates Teams meeting links and keeps only the parts needed to join', ()
   assert.equal(link(`https://teams.microsoft.com/l/meetup-join/${decodeURIComponent(thread)}/0`), canonicalJoin);
   assert.equal(link('https://teams.live.com/meet/9876543210123?p=AbC123&anon=true'), 'https://teams.live.com/meet/9876543210123?p=AbC123');
   assert.equal(link('https://teams.microsoft.com/meet/9876543210123'), 'https://teams.microsoft.com/meet/9876543210123');
+  const channel = 'https://teams.microsoft.com/l/meetup-join/19%3AFixtureChannelId0123%40thread.tacv2/1734567890123';
+  assert.equal(link(channel + teamsContext), channel + teamsContext);
   assert.equal(meetingPlatform(teamsJoin), 'Microsoft Teams');
   assert.equal(launchKey(teamsJoin), 'miaMeetLaunch:teams:19:meeting_NjQ4ZGQ3YTEtZmFrZS1maXh0dXJl@thread.v2');
   assert.notEqual(launchKey('https://teams.live.com/meet/9876543210123'), launchKey('https://zoom.us/j/9876543210'));
@@ -81,6 +83,15 @@ test('validates and normalizes only Google Meet conference URLs', () => {
   assert.equal(resolveMeeting({ kind: 'open' }, [{ url: room }, { url: room + '?authuser=2' }]), room);
   assert.throws(() => resolveMeeting({ kind: 'open' }, [{ url: room }, { url: 'https://meet.google.com/qwe-rtyu-iop' }]), /multiple/i);
   assert.throws(() => resolveMeeting({ kind: 'open' }, [{ url: room, pendingUrl: 'https://meet.google.com/qwe-rtyu-iop' }]), /open a google meet/i);
+});
+
+test('maps Zoom recording permission statuses', async () => {
+  for (const [status, expected] of [['RecordingPermissionAllowed', 'admitted'], ['RecordingPermissionDenied', 'failed']]) {
+    let record = { agentId: 'fixture-agent', link: 'https://zoom.us/j/87150426398', botId: 'fixture-bot', status: 'sent' };
+    await refreshMeetingStatus({ apiKey: 'unit-test-key', read: async () => record, write: async value => { record = value; },
+      fetchImpl: () => Response.json({ status }) });
+    assert.equal(record.status, expected, status);
+  }
 });
 
 for (const status of ['Stopped', 'Kicked', 'Done', 'MediaProcessing', 'MediaExpired']) {

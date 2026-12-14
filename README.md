@@ -116,12 +116,12 @@ Supported meetings, in their browser clients only (the extension cannot run in t
 | Zoom | `https://<name>.zoom.us/j/<id>?pwd=…`, or the web client tab `https://app.zoom.us/wc/<id>/join` | **Share Screen** in the web client → Chrome **Tab** (or **Window**) |
 | Microsoft Teams | `https://teams.microsoft.com/l/meetup-join/…`, `https://teams.microsoft.com/meet/<id>?p=…`, `https://teams.live.com/meet/<id>?p=…` | **Share** in the web client → Chrome **Tab** (or **Window**) |
 
-The extension sends MeetStream the invite link with only the parts needed to join: Zoom's `pwd`, Teams' `p` passcode, or the organizer `context`. The panel shows the link without them. Zoom needs your Zoom Meeting SDK app saved in MeetStream, and some Teams organizations block guest bots. See MeetStream's [Zoom](https://docs.meetstream.ai/guides/platforms/zoom) and [Teams](https://docs.meetstream.ai/guides/platforms/microsoft-teams) guides. After joining, the Teams web app can change its address, so a listening Teams tab only has to stay on Teams.
+The extension sends MeetStream the invite link with only the parts needed to join: Zoom's `pwd`, Teams' `p` passcode, or the organizer `context`. The target line and the send confirmation show the link without them. Zoom needs your Zoom Meeting SDK app saved in MeetStream, and some Teams organizations block guest bots. See MeetStream's [Zoom](https://docs.meetstream.ai/guides/platforms/zoom) and [Teams](https://docs.meetstream.ai/guides/platforms/microsoft-teams) guides. After joining, the Teams web app can change its address, so a listening Teams tab only has to stay on Teams. The extension never records or replays in any `teams.microsoft.com` or `teams.live.com` page. MIA's browser mode is Google Meet only.
 
 Click **Run a playbook**, choose an agent, and open **Run from a meeting**. It guides you through four steps. Only the current step is open; finished steps collapse to one line with **Change**, and later steps unlock in order.
 
 1. **Where Mia runs:** choose **My browser** and confirm **Set up agent for my browser**.
-2. **Meeting:** the open meeting tab is picked up on its own, or paste the meeting link. The panel names the detected platform. If several meetings are open, paste the link for yours. Keep one tab open for the selected meeting.
+2. **Meeting:** the open meeting tab is picked up on its own, or paste the meeting link. The panel names the detected platform. If several meetings are open, paste the link for yours. Keep one tab open for the selected meeting. For Teams, paste the meeting link: a joined Teams tab may no longer show it.
 3. **Bring Mia in:** click **Send Mia to the meeting** and confirm the agent and meeting link, then admit her from the lobby or waiting room. The panel checks every few seconds until she is in; **Refresh status** checks right away. The request disables saved meeting audio and video. If Mia is already in the call, click **Mia is already here**.
 4. **Share and listen:** switch to the demo tab, click **Listen for Mia in the meeting**, and share it in the meeting yourself. A checklist shows the demo tab, the listening state and what to share, and the panel lists the playbook names Mia can run.
 
@@ -133,7 +133,7 @@ Then ask Mia for the walkthrough. Mia posts `run <name>` in the chat and the ext
 - In the meeting's share dialog, choose **Window** and pick the demo window, not a single tab.
 - Everything in that window is visible while you share, so keep only the demo tabs in it.
 
-> **Warning:** while listening is on, anyone in the meeting who types `run <name>` in the chat can start that saved playbook. Turn listening off when you don't need it.
+> **Warning:** while listening is on, anyone in the meeting who types `run <name>` in the chat can start that saved playbook. In Teams, this covers any chat or channel shown in the listening tab, even after the meeting ends. Turn listening off when you don't need it.
 
 ### Let Mia run it in her own browser
 

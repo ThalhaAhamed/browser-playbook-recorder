@@ -1,7 +1,7 @@
 const botsEndpoint = 'https://api.meetstream.ai/api/v1/bots';
 const roomPattern = /^https:\/\/meet\.google\.com(?::443)?\/([a-z]{3}-[a-z]{4}-[a-z]{3})\/?(?:[?#][^\r\n]*)?$/i;
 const zoomPattern = /^https:\/\/(?:[a-z0-9-]+\.)?zoom\.us(?::443)?\/(?:j\/(\d{9,11})|wc\/(\d{9,11})\/join|wc\/join\/(\d{9,11}))\/?(?:\?([^#\r\n]*))?(?:#[^\r\n]*)?$/i;
-const teamsJoinPattern = /^https:\/\/teams\.microsoft\.com(?::443)?\/l\/meetup-join\/(19(?:%3a|:)meeting_[a-z0-9_-]{10,200}(?:%40|@)thread\.v2)\/(\d{1,3})\/?(?:\?([^#\r\n]*))?(?:#[^\r\n]*)?$/i;
+const teamsJoinPattern = /^https:\/\/teams\.microsoft\.com(?::443)?\/l\/meetup-join\/(19(?:%3a|:)[a-z0-9_-]{10,200}(?:%40|@)thread\.(?:v2|tacv2))\/(\d{1,20})\/?(?:\?([^#\r\n]*))?(?:#[^\r\n]*)?$/i;
 const teamsMeetPattern = /^https:\/\/(teams\.microsoft\.com|teams\.live\.com)(?::443)?\/meet\/(\d{9,20})\/?(?:\?([^#\r\n]*))?(?:#[^\r\n]*)?$/i;
 const teamsHosts = new Set(['teams.microsoft.com', 'teams.live.com']);
 const guid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -98,10 +98,10 @@ export const launchKey = link => 'miaMeetLaunch:' + meetingCode(link);
 const statusByName = {
   scheduled: 'joining', created: 'sent', active: 'sent', joining: 'joining',
   inwaitingroom: 'waiting', waitingroom: 'waiting', waitingforadmission: 'waiting',
-  inmeeting: 'admitted', recording: 'admitted', leaving: 'leaving',
+  inmeeting: 'admitted', recording: 'admitted', recordingpermissionallowed: 'admitted', leaving: 'leaving',
   stopped: 'ended', kicked: 'ended', done: 'ended', mediaprocessing: 'ended', mediaexpired: 'ended',
   audioprocessing: 'ended', videoprocessing: 'ended', uploading: 'ended', transcriptionready: 'ended',
-  failed: 'failed', error: 'failed', denied: 'failed', notallowed: 'failed',
+  failed: 'failed', error: 'failed', denied: 'failed', notallowed: 'failed', recordingpermissiondenied: 'failed',
   cantjoincall: 'failed', signinrequired: 'failed', cancelled: 'failed', canceled: 'failed'
 };
 

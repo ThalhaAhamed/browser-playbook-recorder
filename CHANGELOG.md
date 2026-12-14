@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- **Run from a meeting** (was **Run from Google Meet**) also works with Zoom and Microsoft Teams meetings in their browser clients. The panel names the detected platform and hides meeting passcodes. Zoom and Teams tabs are never used as the demo tab.
+- **Run from a meeting** (was **Run from Google Meet**) also works with Zoom and Microsoft Teams meetings in their browser clients. The panel names the detected platform, and its target line and send confirmation hide meeting passcodes. Zoom and Teams tabs are never used as the demo tab. MIA's browser stays Google Meet only.
 
 - Manual My Browser runs can opt in to **AI fallback** using their own key and model for Claude, OpenAI, Gemini, or Grok. A replacement for a missing target is used automatically, with confirmation before potentially destructive actions.
 - **Run from Google Meet** keeps checking Mia’s status after she joins. When she leaves or is removed, **Bring Mia in** becomes available again.

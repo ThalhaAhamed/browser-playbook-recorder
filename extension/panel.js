@@ -287,7 +287,10 @@ function renderMeetLaunch() {
   const retry = meetEntry?.status === 'unknown';
   const sameAgent = meetEntry?.agentId === runAgent.value;
   const send = byId('meet-send');
-  send.disabled = !meetLink || meetEntry === undefined || !selectedRunAgent() || Boolean(launchAction || acting || passwordSavePending()) ||
+  // MeetStream's screen tool, which MIA's browser needs, supports only Google Meet.
+  const meetOnly = runLocation.value === 'meeting' && Boolean(meetLink) && meetingPlatform(meetLink) !== 'Google Meet';
+  byId('meet-mia-browser-note').hidden = !meetOnly;
+  send.disabled = meetOnly || !meetLink || meetEntry === undefined || !selectedRunAgent() || Boolean(launchAction || acting || passwordSavePending()) ||
     Boolean(meetEntry && !terminal && !(retry && sameAgent));
   send.textContent = retry && sameAgent ? 'Retry sending Mia' : 'Send Mia to the meeting';
   const refresh = byId('meet-refresh');
@@ -302,7 +305,7 @@ function renderMeetLaunch() {
   const text = busy || message || '';
   byId('meet-launch-agent').textContent = meetEntry && text ? `${agent ? agentLabel(agent) : shortId(meetEntry.agentId)}: ` : '';
   setStatus('meet-launch-status', text, state);
-  byId('meet-here').hidden = meetEntry?.status === 'admitted' || Boolean(launchAction);
+  byId('meet-here').hidden = meetOnly || meetEntry?.status === 'admitted' || Boolean(launchAction);
   scheduleMeetStatus();
   renderMeetSteps();
 }

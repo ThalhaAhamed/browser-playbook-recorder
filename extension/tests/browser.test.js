@@ -2267,6 +2267,10 @@ for (const { platform, url, target, inApp } of [
     await waitPanelText(run.panel, '#meet-notice', 'Stopped listening.');
     await run.press('meet-listen');
     await waitPanelText(run.panel, '#meet-notice', meetingWarning);
+    assert.equal(await run.panel.$eval('#meet-mia-browser-note', node => node.hidden), true);
+    await run.panel.$eval('input[name="run-location"][value="meeting"]', input => input.click());
+    assert.equal(await run.panel.$eval('#meet-mia-browser-note', node => node.hidden), false);
+    assert.equal(await run.panel.$eval('#meet-send', node => node.disabled), true);
   });
 }
 
