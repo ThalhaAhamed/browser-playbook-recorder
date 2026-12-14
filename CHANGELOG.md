@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Multi-tab walkthroughs: links opened in a new tab join the recording, closing a tab is recorded, and My Browser replays them in fresh tabs. **Refresh agents** reloads the Run lists.
+- **Preview** replays an unsaved draft. **Save as NEW agent** is offered before recording. The Meet flow is four numbered steps under **Run from Meet in**.
+- Replay reaches controls in open shadow roots and embedded frames, keeps new-tab links in the walkthrough tab, matches text split across elements, seeks video timelines, and treats **Pause** and **Exit fullscreen** as done when there is nothing to pause or exit.
+- A timed-out step says why: still loading, not found, hidden, disabled or not accepted.
+- The orange focus outline is an **Options** setting, off by default. New logo.
+
 - The README is a step-by-step setup and usage guide with a troubleshooting table. Bug reports and feature requests use GitHub issue forms.
 - The side panel shows walkthrough progress, clearer status messages, and hints for disabled Run and Save actions. Save fields appear once a recording exists.
 - My browser runs can pause between steps, highlight click and typing targets, and type at a readable pace.

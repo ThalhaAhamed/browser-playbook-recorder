@@ -86,6 +86,7 @@ If you signed in while recording, choose a **Login** before saving. After the sa
 3. Click **Run in this browser**. **Stop** and **Continue** sit next to it.
 4. Under **Presenting options**, **Slow down for presenting** is on by default. It highlights each target and waits **Pause between steps (seconds)** between steps (0–5, default 1.5). Turn it off for full-speed replay.
 5. If the run pauses at a sign-in page, sign in yourself and click **Continue**. Click **Stop** to end the run.
+6. Video player steps replay too: a click on the timeline (recorded as a time such as "0:39") jumps the video to that time. Chrome does not let a replayed click start playback with sound or enter fullscreen, so **Pause** with nothing playing and **Exit fullscreen** outside fullscreen count as done.
 
 ### Let Mia start it from Google Meet
 
@@ -174,6 +175,7 @@ Try it on the sample: `node src/cli.js convert examples/recorder.json --name dem
 ## Configuration
 
 - **Extension:** the API key is set in **Options** and stored only in Chrome's local extension storage.
+- **Focus outline:** off by default. Turn on **Options** > **Appearance** > **Show focus outline** to draw an orange ring around the focused control.
 - **CLI:** set `MEETSTREAM_API_KEY` in `.env` (copy [.env.example](.env.example)) or in the shell before `save` or `restore`.
 - **CLI sign-ins:** create a login on the agent's Logins tab and pass its name with `--login example-login`. For `check`, set `PLAYBOOK_LOGIN_EXAMPLE_LOGIN_USERNAME` and `PLAYBOOK_LOGIN_EXAMPLE_LOGIN_PASSWORD`.
 
@@ -208,6 +210,8 @@ The tests are offline. They use mocked API responses and a local page for Chrome
 - Replay does not pause for one-time codes. Those steps are skipped, so enter the code yourself.
 - `#code=` values in a URL fragment are not removed from recorded URLs.
 - Microsoft Teams and Zoom are untested.
+- Controls inside closed shadow roots, menu items that appear only on hover (other than links), content that loads only on scroll, and CAPTCHA pages cannot be replayed. These steps fail with a message that says why.
+- A replayed click cannot start a video with sound or enter fullscreen, because Chrome requires a real click for both.
 
 ## Troubleshooting
 
