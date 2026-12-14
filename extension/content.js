@@ -20,7 +20,8 @@
         const id = `${tag === 'select' ? tag : ''}#${CSS.escape(element.id)}`;
         if (unique(id)) return id;
       }
-      for (const attribute of ['data-testid', 'name', 'type']) {
+      // href keeps icon-only links stable when the nav layout shifts; positions do not.
+      for (const attribute of ['data-testid', 'name', 'href', 'type']) {
         const value = element.getAttribute(attribute);
         if (!value) continue;
         const selector = `${tag}[${attribute}=${CSS.escape(value)}]`;

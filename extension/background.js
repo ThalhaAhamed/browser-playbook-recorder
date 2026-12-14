@@ -211,20 +211,28 @@ async function beginRun(run) {
   })).catch(() => {});
 }
 
-async function startRun(playbook, routeName) {
+// preview: 'local' replays an unsaved multi-tab draft, 'agent' an unsaved agent draft.
+async function startRun(playbook, routeName, preview) {
   if ((await getRecording())?.active) throw new Error('Stop the current recording first.');
   if (activeRun || (await runnerState())?.status === 'paused') throw new Error('Stop the current run first.');
   const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
   assertOutsideMeeting(tab?.url, tab?.pendingUrl);
-  if (routeName !== undefined) {
-    const routes = (await chrome.storage.local.get(localRoutesKey))[localRoutesKey] ?? [];
-    const route = routes.find(item => item.name === routeName);
-    if (!route) throw new Error('The local playbook could not be found.');
+  if (routeName !== undefined || preview === 'local') {
+    let route = playbook;
+    if (preview !== 'local') {
+      const routes = (await chrome.storage.local.get(localRoutesKey))[localRoutesKey] ?? [];
+      route = routes.find(item => item.name === routeName);
+      if (!route) throw new Error('The local playbook could not be found.');
+    }
     validateRoute(route);
     const fresh = await chrome.tabs.create({ windowId: tab?.windowId, url: 'about:blank' });
     return beginRun({ tabId: fresh.id, windowId: fresh.windowId, tabs: { 0: fresh.id }, playbook: route, index: 0, say: [] });
   }
   validatePlaybook(playbook);
+  if (preview === 'agent' && playbook.steps[0].type === 'open') {
+    const fresh = await chrome.tabs.create({ windowId: tab?.windowId, url: 'about:blank' });
+    return beginRun({ tabId: fresh.id, playbook, index: 0, say: [] });
+  }
   if (!webUrl(tab?.url)) throw new Error('Open an HTTP or HTTPS page to run a playbook.');
   await beginRun({ tabId: tab.id, playbook, index: 0, say: [] });
 }
@@ -467,7 +475,7 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
   }
   if (fromPanel && ['runner.start', 'runner.stop', 'runner.continue'].includes(message.kind)) {
     enqueue(() => {
-      if (message.kind === 'runner.start') return startRun(message.playbook, message.routeName);
+      if (message.kind === 'runner.start') return startRun(message.playbook, message.routeName, message.preview);
       if (message.kind === 'runner.continue') return continueRun();
       return stopRun('Stopped');
     }).then(() => reply({ ok: true }), error => reply({ error: error.message }));

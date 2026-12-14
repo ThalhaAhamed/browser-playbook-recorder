@@ -48,6 +48,7 @@ let conversionError = false;
 let runner;
 let runnerAction = false;
 let runnerError = '';
+let previewing = false;
 let savedPlaybooks = [];
 let localRoutes = [];
 let listening;
@@ -69,7 +70,7 @@ const shortId = id => id.length > 8 ? `${id.slice(0, 8)}…` : id;
 const agentLabel = config => `${config.AgentName || 'Unnamed agent'} (${shortId(config.AgentConfigID)})`;
 const localRecording = () => recording?.tabCount > 1 || Boolean(recording?.routeError);
 const localRun = () => localRoutes.find(route => runPlaybook.value === 'local:' + route.name);
-const createsAgent = () => Boolean(recording) && !localRecording() && destination.value === 'new';
+const createsAgent = () => !localRecording() && destination.value === 'new';
 // The typed name is converted to the saved format; an empty field has no name yet.
 const savedName = () => playbookName.value.trim() ? formatPlaybookName(playbookName.value) : '';
 // An invalid stored list counts as empty here; mergePlaybook rejects it when saving.
@@ -147,6 +148,10 @@ function updateControls() {
       : conversionError ? 'Resolve the recording error.'
       : !steps.length ? 'Add a playbook step.' : '');
   byId('save').disabled = savingPassword || acting || recordingAction || !recording || Boolean(saveHint);
+  const previewRunning = previewing && running;
+  byId('preview').textContent = previewRunning ? 'Stop preview' : 'Preview';
+  byId('preview').disabled = previewRunning ? runnerAction : !recording || Boolean(recording.active) ||
+    conversionError || !steps.length || running || runnerAction || recordingAction || acting;
   showHint('save-hint', recording ? saveHint : '');
   byId('restore').disabled = savingPassword || acting || createsAgent() || !selectAgent.value;
   destination.disabled = acting;
@@ -250,6 +255,7 @@ function renderRunner(value) {
   const state = runnerError || status === 'failed' ? 'error'
     : status === 'finished' ? 'success' : ['running', 'paused'].includes(status) ? 'waiting' : 'neutral';
   setStatus('run-status', runnerError || runner?.message || '', state);
+  if (previewing) setStatus('preview-status', runnerError || runner?.message || '', state);
   const progress = byId('run-progress');
   const [, step, total] = /^Step (\d+) of (\d+)/.exec(runner?.resume?.progress || runner?.message || '') ?? [];
   progress.max = Number(total) || 1;
@@ -486,6 +492,10 @@ function renderRecording(value) {
   byId('recording-status').textContent = recording?.active
     ? `Recording ${recording.tabCount > 1 ? recording.tabCount + ' tabs' : 'one tab'} · ${recording.steps.length} captured steps`
     : recording?.notice || (recording ? 'Recording stopped. Review your playbook steps.' : 'Ready to record the active tab.');
+  if (!recording || recording.active) {
+    previewing = false;
+    setStatus('preview-status', '');
+  }
   if (!recording) {
     steps = [];
     reviewedId = undefined;
@@ -753,7 +763,7 @@ async function toggleRecording(action) {
   }
 }
 
-async function controlRunner(action) {
+async function controlRunner(action, start) {
   runnerAction = true;
   runnerError = '';
   renderRunner(runner);
@@ -761,7 +771,7 @@ async function controlRunner(action) {
     if (action === 'start') await pacingWrite;
     const result = await chrome.runtime.sendMessage({
       kind: `runner.${action}`,
-      ...(action === 'start' ? (localRun() ? { routeName: localRun().name } : { playbook: savedPlaybooks[runPlaybook.value] }) : {})
+      ...(action === 'start' ? start ?? (localRun() ? { routeName: localRun().name } : { playbook: savedPlaybooks[runPlaybook.value] }) : {})
     });
     if (!result?.ok) throw new Error(result?.error || 'Runner did not respond.');
   } catch (error) {
@@ -874,7 +884,17 @@ runPlaybook.addEventListener('change', () => {
 runLocation.addEventListener('change', updateControls);
 pacingEnabled.addEventListener('change', savePacing);
 pacingSeconds.addEventListener('change', savePacing);
-byId('run-start').addEventListener('click', () => controlRunner('start'));
+byId('run-start').addEventListener('click', () => {
+  previewing = false;
+  void controlRunner('start');
+});
+byId('preview').addEventListener('click', () => {
+  if (previewing && ['running', 'paused'].includes(runner?.status)) return void controlRunner('stop');
+  previewing = true;
+  void controlRunner('start', {
+    playbook: { name: 'preview', description: '', steps }, preview: localRecording() ? 'local' : 'agent'
+  });
+});
 byId('run-stop').addEventListener('click', () => controlRunner('stop'));
 byId('run-continue').addEventListener('click', () => controlRunner('continue'));
 byId('run-from-meet').addEventListener('click', () => setMeetFlowVisible(meetFlow.hidden));

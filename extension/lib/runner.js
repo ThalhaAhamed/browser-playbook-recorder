@@ -262,10 +262,8 @@ function actOnPage(step, next, presentation) {
     });
   }
   function visibleTarget(action) {
-    if (action.selector) {
-      const target = document.querySelector(action.selector);
-      return target && visible(target) ? target : undefined;
-    }
+    // Responsive sites often keep a hidden copy (e.g. desktop vs mobile nav); use the visible match.
+    if (action.selector) return [...document.querySelectorAll(action.selector)].find(visible);
     if (action.type === 'type') return namedField(action.target);
     for (const target of byText(document, action.text)) if (visible(target)) return target;
     const expected = normalize(action.text);

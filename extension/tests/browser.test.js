@@ -1242,6 +1242,53 @@ async function setupRunner(t, playbook, respond, {
   return { browser, panel, tab, base, press, status, message };
 }
 
+test('selector clicks use the visible match when an earlier copy is hidden', { timeout: 45_000 }, async t => {
+  const run = await setupRunner(t, [{ type: 'click', selector: 'nav a' }], () => `
+    <nav><a href="#desktop" style="display:none" onclick="document.body.dataset.hit = 'hidden'">Home</a>
+    <a href="#mobile" onclick="document.body.dataset.hit = 'visible'">Home</a></nav>`);
+  if (!run) return;
+  await run.press('run-start');
+  await run.status('Finished');
+  assert.equal(await run.tab.evaluate(() => document.body.dataset.hit), 'visible');
+});
+
+test('save destination shows before recording and Preview replays the unsaved draft in a fresh tab',
+  { timeout: 45_000 }, async t => {
+    const run = await setupRunner(t, [{ type: 'click', selector: '#ready' }], () =>
+      '<button id="ready" onclick="document.title = \'clicked\'">Ready</button>');
+    if (!run) return;
+    const { browser, panel, tab } = run;
+    await panel.bringToFront();
+    await panel.click('#show-record');
+    assert.equal(await panel.$eval('#save-fields', node => node.hidden), true);
+    assert.equal(await panel.$eval('#destination', select => select.getClientRects().length > 0), true);
+    assert.equal(await panel.$eval('#destination', select => select.value), 'new');
+    assert.equal(await panel.$eval('#agent-label', node => node.textContent), 'Template agent');
+    assert.equal(await panel.$eval('#restore', button => button.hidden), true);
+    await panel.select('#destination', 'existing');
+    assert.equal(await panel.$eval('#agent-label', node => node.textContent), 'Existing agent');
+    assert.equal(await panel.$eval('#restore', button => button.hidden), false);
+    assert.equal(await panel.$eval('#preview', button => button.disabled), true);
+
+    await tab.bringToFront();
+    await run.press('record');
+    await panel.waitForFunction(() => document.querySelector('#recording-status').textContent.startsWith('Recording one tab'), storedStep);
+    await tab.click('#ready');
+    await run.press('stop');
+    await panel.waitForSelector('#steps li:nth-child(2)', storedStep);
+    await panel.waitForSelector('#preview:enabled', storedStep);
+    await tab.evaluate(() => { document.title = 'untouched'; });
+    const before = (await browser.pages()).length;
+    await run.press('preview');
+    await panel.waitForFunction(() => document.querySelector('#preview-status').textContent.includes('Finished'), storedStep);
+    const pages = await browser.pages();
+    assert.equal(pages.length, before + 1);
+    assert.equal(await pages.at(-1).evaluate(() => document.title), 'clicked');
+    assert.equal(await tab.evaluate(() => document.title), 'untouched');
+    assert.equal(await panel.$eval('#preview', button => button.textContent), 'Preview');
+    assert.equal(await panel.$eval('#save-fields', node => node.hidden), false);
+  });
+
 const meetingUrl = 'https://meet.google.com/abc-defg-hij';
 const meetingWarning = 'Switch to the tab you want to share, not the meeting tab.';
 
@@ -1516,6 +1563,7 @@ test('can restore an agent backup without a recording', { timeout: 45_000 }, asy
   await panel.click('#show-record');
   assert.equal(await panel.$eval('#save-fields', fields => fields.hidden), true);
   assert.equal(await panel.$eval('#agent', select => select.getClientRects().length > 0), true);
+  await panel.select('#destination', 'existing');
   await panel.select('#agent', 'fixture-agent');
   assert.deepEqual(await panel.$eval('#restore', button => ({
     visible: button.getClientRects().length > 0, enabled: !button.disabled

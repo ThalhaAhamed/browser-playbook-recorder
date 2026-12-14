@@ -132,18 +132,18 @@
             <button class="btn btn-link" id="redraft" type="button">Redraft</button>
           </div>
           <p class="helper" id="local-save-note" hidden>This multi-tab playbook is saved in this extension and runs only in My Browser. It is unavailable to MeetStream agents and Google Meet chat.</p>
-          <label id="destination-label">Save destination
-            <select class="select" id="destination">
-              <option value="new" selected>Save as NEW agent</option>
-              <option value="existing">Add to existing agent</option>
-            </select>
-          </label>
           <div class="field-group">
             <label id="agent-name-label">New agent name <input class="input" id="agent-name" aria-describedby="agent-name-help"></label>
             <small id="agent-name-help">Defaults to the playbook name.</small>
           </div>
         </div>
         <div class="field-group" id="save-agent-fields">
+          <label id="destination-label">Save destination
+            <select class="select" id="destination">
+              <option value="new" selected>Save as NEW agent</option>
+              <option value="existing">Add to existing agent</option>
+            </select>
+          </label>
           <label><span id="agent-label">Existing agent</span> <select class="select" id="agent" required><option value="">Choose an agent</option></select></label>
           <button class="btn" id="refresh" type="button">Refresh agents</button>
           <p id="vision-warning" class="warning" role="status" hidden></p>
@@ -170,6 +170,10 @@
             <p id="private-warning" class="warning" hidden>MIA's cloud browser may not reach this site</p>
             <ul id="report-lines"></ul>
           </details>
+          <div class="field-group">
+            <button class="btn" id="preview" type="button" aria-describedby="preview-status" disabled>Preview</button>
+            <p id="preview-status" role="status" data-state="neutral"></p>
+          </div>
           <div class="field-group">
             <button class="btn btn-primary" id="save" type="submit" aria-describedby="save-hint" disabled>Save as NEW agent</button>
             <p class="helper" id="save-hint" hidden></p>
