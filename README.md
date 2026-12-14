@@ -217,7 +217,9 @@ The tests are offline. They use mocked API responses and a local page for Chrome
 | **Test key** shows "Connected. 0 agents found." | The key works, but the account has no agents. Create an agent in the MeetStream dashboard first. **Save as NEW agent** needs one to copy. |
 | Stop shows "could not attach" | The page was still loading, or Chrome blocks extensions there (for example `chrome://` pages and the Chrome Web Store). Wait for the page to load, reload it, and record again. |
 | "Open an HTTP or HTTPS page to start recording." | The tab next to the panel is a page Chrome blocks extensions on, such as `chrome://extensions`, the New Tab page or the Chrome Web Store. Switch to a website tab and click **Record**. |
-| "The page or target did not become ready before the timeout." | The step's target never became visible. Edit the step's **Target by** to visible text or a stable selector, or record it again. Use **Preview** to check before saving. |
+| "Could not find … on this page" | The target is not on the page any more. Edit the step's **Target by** to visible text or a stable selector, or record it again. Use **Preview** to check before saving. |
+| "Found …, but it stayed hidden" | The target only appears after a hover, an open menu or more scrolling. Add a click that opens the menu first, or record the step again. |
+| "Found …, but it stayed disabled" | The page needs something done first, such as filling a required field. |
 | A second tab was not recorded | Only tabs opened from a link in a recorded tab join the recording. Open it with Ctrl-click or middle-click instead of Ctrl+T. |
 | A site ignores clicks during a run | Some sites ignore clicks that a script makes. Edit or delete that step, or run it in **MIA's browser**. |
 | The playbook name is rejected | Use 1–40 lowercase letters, digits, `-` or `_`, starting with a letter or digit, for example `billing-demo`. |

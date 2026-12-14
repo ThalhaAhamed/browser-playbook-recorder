@@ -170,6 +170,7 @@ async function replayStep(tabId, step, next, signal, paced, windowId) {
     signal.throwIfAborted();
     await chrome.tabs.update(tabId, { url: step.url });
   }
+  let framesTried = 0;
   const result = await poll(deadline, signal, async () => {
     const tab = await replayTab(tabId, windowId);
     if (tab.pendingUrl) return 'pending';
@@ -205,6 +206,22 @@ async function replayStep(tabId, step, next, signal, paced, windowId) {
       if (presentation) signal.removeEventListener('abort', cancel);
     }
     signal.throwIfAborted();
+    // Embedded players and widgets live in child frames; try them one at a time so only one acts.
+    if (injection?.result === 'pending' && frameSteps.has(step.type) && Date.now() - framesTried >= 500) {
+      framesTried = Date.now();
+      const frames = await chrome.webNavigation.getAllFrames({ tabId }).catch(() => null) ?? [];
+      for (const child of frames) {
+        if (child.frameId === 0 || child.errorOccurred || !webUrl(child.url)) continue;
+        const [probe] = await chrome.scripting.executeScript({
+          target: { tabId, documentIds: [child.documentId] }, func: actOnPage, args: [step, next, presentation]
+        }).catch(() => []);
+        signal.throwIfAborted();
+        if (probe?.result && probe.result !== 'pending') {
+          injection = probe;
+          break;
+        }
+      }
+    }
     if (injection?.result === 'http-error') throw new Error('The page returned an HTTP error.');
     if (injection?.result === 'invalid-selector') throw new Error('Invalid selector: ' + step.selector);
     if (injection?.result === 'invalid-link') throw new Error('The link to the next walkthrough tab changed.');
@@ -213,7 +230,65 @@ async function replayStep(tabId, step, next, signal, paced, windowId) {
   });
   if (result !== 'pending') return result;
   if (step.type === 'login') return 'pause';
-  throw new Error('The page or target did not become ready before the timeout.');
+  throw new Error(await explainTimeout(tabId, step, stepTimeout));
+}
+
+const frameSteps = new Set(['click', 'type', 'wait_for']);
+
+// Turns a timeout into the most useful reason found in any frame of the page.
+async function explainTimeout(tabId, step, ms) {
+  const seconds = +(ms / 1000).toFixed(1);
+  if (step.type === 'open') return `The page did not finish loading within ${seconds} seconds.`;
+  if (!frameSteps.has(step.type) && step.type !== 'open_tab') {
+    return 'The page or target did not become ready before the timeout.';
+  }
+  const results = await chrome.scripting.executeScript({
+    target: { tabId, allFrames: true }, func: diagnoseOnPage, args: [step]
+  }).catch(() => []);
+  const states = results.map(item => item?.result);
+  const label = step.selector ? `the element "${step.selector}"` : `"${step.type === 'type' ? step.target : step.text}"`;
+  if (states.includes('loading')) return `The page was still loading after ${seconds} seconds.`;
+  if (states.includes('disabled')) return `Found ${label}, but it stayed disabled for ${seconds} seconds.`;
+  if (states.includes('visible')) return `Found ${label}, but the page did not accept the action.`;
+  if (states.includes('hidden')) {
+    return `Found ${label}, but it stayed hidden. It may only appear after a hover, an open menu or more scrolling.`;
+  }
+  return `Could not find ${label} on this page after ${seconds} seconds. The page may have changed; edit or re-record this step.`;
+}
+
+// Runs in each frame. Self-contained: classifies the step's target as missing, hidden, disabled or visible.
+function diagnoseOnPage(step) {
+  if (document.readyState === 'loading') return 'loading';
+  const normalize = value => (value ?? '').trim().replace(/\s+/g, ' ').toLowerCase();
+  const deepAll = (selector, root = document, found = []) => {
+    found.push(...root.querySelectorAll(selector));
+    for (const host of root.querySelectorAll('*')) if (host.shadowRoot) deepAll(selector, host.shadowRoot, found);
+    return found;
+  };
+  const visible = node => {
+    const { width, height } = node.getBoundingClientRect();
+    return width > 0 && height > 0 && !['hidden', 'collapse'].includes(getComputedStyle(node).visibility);
+  };
+  let matches;
+  try {
+    if (step.selector) matches = deepAll(step.selector);
+    else {
+      const wanted = normalize(step.type === 'type' ? step.target : step.text);
+      matches = deepAll('*').filter(element => {
+        const names = [element.getAttribute('aria-label'), element.getAttribute('placeholder'),
+          element.getAttribute('title'), element.getAttribute('alt'), ...Array.from(element.labels ?? [], label => label.textContent)];
+        if (names.some(name => normalize(name) === wanted)) return true;
+        const own = Array.from(element.childNodes, child => child.nodeType === Node.TEXT_NODE ? child.textContent : '').join(' ');
+        return Boolean(wanted) && normalize(own).includes(wanted);
+      });
+    }
+  } catch {
+    return 'missing';
+  }
+  const shown = matches.filter(visible);
+  if (!matches.length) return 'missing';
+  if (!shown.length) return 'hidden';
+  return shown.every(element => element.matches(':disabled, [aria-disabled="true"]')) ? 'disabled' : 'visible';
 }
 
 function cancelPresentation(id) {

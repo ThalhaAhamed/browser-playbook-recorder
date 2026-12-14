@@ -2660,8 +2660,30 @@ test('names the failed runner step and does not run following steps', { timeout:
   ], () => '<p>Fixture is ready.</p>');
   if (!run) return;
   await run.press('run-start');
-  await run.status('Step 1 of 2: Wait for #missing — The page or target did not become ready before the timeout.');
+  await run.status('Step 1 of 2: Wait for #missing — Could not find the element "#missing" on this page after 0.2 seconds.');
   assert.equal(await run.panel.$eval('#run-say', node => node.textContent), '');
+});
+
+test('explains a timeout on a target that exists but stays hidden', { timeout: 45_000 }, async t => {
+  const run = await setupRunner(t, [{ type: 'wait_for', text: 'Webcasts', timeout_ms: 200 }],
+    () => '<nav><div style="display:none"><a href="/webcasts">Webcasts</a></div></nav>');
+  if (!run) return;
+  await run.press('run-start');
+  await run.status('Found "Webcasts", but it stayed hidden. It may only appear after a hover');
+});
+
+test('clicks a target inside a cross-origin embedded frame', { timeout: 45_000 }, async t => {
+  const run = await setupRunner(t, [{ type: 'click', text: 'Play video' }], url => url === '/frame'
+    ? '<button onclick="document.body.dataset.played = \'yes\'">Play video</button>'
+    : `<iframe id="player" width="300" height="100"></iframe>
+       <script>document.getElementById('player').src = location.origin.replace('127.0.0.1', 'localhost') + '/frame';</script>`);
+  if (!run) return;
+  await run.tab.waitForFunction(() => document.getElementById('player').contentWindow !== null);
+  await run.press('run-start');
+  await run.status('Finished');
+  const frame = run.tab.frames().find(item => item.url().endsWith('/frame'));
+  assert.ok(frame && new URL(frame.url()).hostname === 'localhost');
+  assert.equal(await frame.evaluate(() => document.body.dataset.played), 'yes');
 });
 
 test('reports which step stopped when the replay tab closes', { timeout: 45_000 }, async t => {
