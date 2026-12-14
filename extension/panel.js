@@ -176,9 +176,8 @@ function updateControls() {
   showHint('save-hint', recording ? saveHint : '');
   byId('restore').disabled = savingPassword || acting || createsAgent() || !selectAgent.value;
   destination.disabled = acting;
-  byId('add-say').hidden = localRecording();
+  byId('add-say').hidden = byId('add-page-says').hidden = byId('say-help').hidden = localRecording();
   byId('add-say').disabled = acting || recordingAction || Boolean(recording?.active) || conversionError || localRecording();
-  byId('add-page-says').hidden = localRecording();
   byId('add-page-says').disabled = byId('add-say').disabled || !steps.some((step, index) => step.type === 'open' && index > 0);
   runAgent.disabled = running || runnerAction || listening?.active || listenAction || acting || Boolean(launchAction);
   runPlaybook.disabled = running || runnerAction || !(savedPlaybooks.length || localRoutes.length);
@@ -592,6 +591,7 @@ function renderRecording(value) {
     setStatus('preview-status', '');
   }
   if (!recording) {
+    destination.value = 'new';
     steps = [];
     reviewedId = undefined;
     loginReminders.hidden = true;

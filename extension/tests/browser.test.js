@@ -961,10 +961,12 @@ test('saves a multi-tab recording to an agent as one tab and previews it in a si
     assert.equal(await panel.$eval('#destination', select => select.value), 'local');
     assert.equal(await panel.$eval('#save', button => button.textContent), 'Save to My Browser');
     assert.equal(await panel.$eval('#flatten-note', note => note.hidden), true);
+    await panel.waitForSelector('#say-help', { ...storedStep, hidden: true });
     await panel.select('#destination', 'new');
     await panel.waitForFunction(() => !document.querySelector('#steps').textContent.includes('Tab '), storedStep);
     assert.equal(await panel.$eval('#save', button => button.textContent), 'Save as NEW agent');
     assert.equal(await panel.$eval('#flatten-note', note => note.hidden), false);
+    await panel.waitForSelector('#say-help', { ...storedStep, visible: true });
     assert.deepEqual(await panel.$$eval('#steps li strong', titles => titles.map(title => title.textContent)),
       ['Open page', 'Open page', 'Click', 'Open page', 'Click']);
     assert.equal(await panel.$eval('#steps', list => list.textContent.includes(location.origin)), false);
@@ -985,6 +987,13 @@ test('saves a multi-tab recording to an agent as one tab and previews it in a si
     await panel.select('#destination', 'local');
     await panel.waitForFunction(() => document.querySelector('#steps').textContent.includes('Tab 2'), storedStep);
     assert.equal(await panel.$eval('#save', button => button.textContent), 'Save to My Browser');
+    await panel.waitForSelector('#say-help', { ...storedStep, hidden: true });
+
+    await panelPress(panel, 'discard');
+    await panel.waitForSelector('#save-review', { ...storedStep, hidden: true });
+    assert.deepEqual(await panel.$eval('#destination', select => ({
+      value: select.value, localHidden: select.querySelector('[value=local]').hidden
+    })), { value: 'new', localHidden: true });
   });
 
 for (const gesture of ['Ctrl-click', 'middle-click']) {

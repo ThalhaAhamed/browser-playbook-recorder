@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The Record panel explains how Say steps pace MIA's browser, and Presenting options clarifies that its pacing applies only to My Browser. Discard resets the save destination to **Save as NEW agent**.
 - **Add a Say step before each page** paces a playbook in MIA's browser, which has no timed pause. Saving under an existing name on the same agent replaces that playbook after confirmation.
 - A multi-tab recording can be saved to an agent as one tab, so MIA's browser can run it: new tabs open in place and switching back reopens that tab's page. **Save to My Browser (keeps tabs)** stays the default.
 - Multi-tab walkthroughs: links opened in a new tab join the recording, closing a tab is recorded, and My Browser replays them in fresh tabs. **Refresh agents** reloads the Run lists.

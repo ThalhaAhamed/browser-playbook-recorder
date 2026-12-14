@@ -48,7 +48,8 @@
       <details id="pacing-options">
         <summary>Presenting options</summary>
         <div id="pacing-controls">
-          <label><input id="pacing-enabled" type="checkbox" checked> Slow down for presenting</label>
+          <label><input id="pacing-enabled" type="checkbox" aria-describedby="pacing-help" checked> Slow down for presenting</label>
+          <p class="helper" id="pacing-help">Paces replays in this browser only. For MIA's browser, add Say steps when you save the playbook.</p>
           <label>Pause between steps (seconds)
             <input class="input" id="pacing-seconds" type="number" value="1.5" min="0" max="5" step="0.5">
           </label>
@@ -186,9 +187,10 @@
           <section aria-labelledby="steps-title">
             <header>
               <h2 id="steps-title">Playbook steps</h2>
-              <button class="btn" id="add-say" type="button">Add Say step</button>
-              <button class="btn" id="add-page-says" type="button">Add a Say step before each page</button>
+              <button class="btn" id="add-say" type="button" title="Mia says a line you write before the next step.">Add Say step</button>
+              <button class="btn" id="add-page-says" type="button" title="Adds a short 'Next, the ... page.' line before each new page so Mia pauses between pages.">Add a Say step before each page</button>
             </header>
+            <p class="helper" id="say-help">A Say step makes Mia speak a line in the meeting before the next step. In MIA's browser it is the only way to slow her down, because she waits while she speaks.</p>
             <p id="conversion-error" role="alert" hidden></p>
             <ol id="steps"></ol>
           </section>
