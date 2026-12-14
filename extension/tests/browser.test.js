@@ -1327,7 +1327,7 @@ test('the dark-only theme meets contrast targets and fits a 320px viewport', { t
         const { fontFamily, fontSize } = getComputedStyle(element);
         return [role, { family: fontFamily.split(',')[0].trim().replaceAll('"', ''), size: fontSize }];
       }));
-      const links = [...document.querySelectorAll('#redraft, #refresh')].map(link => {
+      const links = [...document.querySelectorAll('#redraft')].map(link => {
         const { left, height } = link.getBoundingClientRect();
         const { borderLeftWidth, paddingLeft } = getComputedStyle(link);
         return { id: link.id, height, textLeft: left + parseFloat(borderLeftWidth) + parseFloat(paddingLeft) };

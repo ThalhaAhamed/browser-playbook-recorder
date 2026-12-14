@@ -38,21 +38,22 @@
       </div>
       <div class="actions">
         <button class="btn btn-primary" id="run-start" type="button" aria-describedby="run-hint" disabled>Run in this browser</button>
+        <span id="run-actions">
+          <button class="btn" id="run-stop" type="button" disabled>Stop</button>
+          <button class="btn" id="run-continue" type="button" hidden>Continue</button>
+        </span>
         <button class="btn" id="run-from-meet" type="button" aria-controls="meet-flow" aria-expanded="false">Run from Google Meet</button>
       </div>
       <p class="helper" id="run-hint" hidden></p>
-      <div id="pacing-controls">
-        <label><input id="pacing-enabled" type="checkbox" checked> Slow down for presenting</label>
-        <label>Pause between steps (seconds)
-          <input class="input" id="pacing-seconds" type="number" value="1.5" min="0" max="5" step="0.5">
-        </label>
-      </div>
-      <div class="field-group">
-        <div class="actions" id="run-actions">
-          <button class="btn" id="run-stop" type="button" disabled>Stop</button>
-          <button class="btn" id="run-continue" type="button" hidden>Continue</button>
+      <details id="pacing-options">
+        <summary>Presenting options</summary>
+        <div id="pacing-controls">
+          <label><input id="pacing-enabled" type="checkbox" checked> Slow down for presenting</label>
+          <label>Pause between steps (seconds)
+            <input class="input" id="pacing-seconds" type="number" value="1.5" min="0" max="5" step="0.5">
+          </label>
         </div>
-      </div>
+      </details>
       <div class="field-group">
         <p id="run-status" role="status" data-state="neutral"></p>
         <progress id="run-progress" aria-label="Walkthrough progress" hidden></progress>
@@ -82,7 +83,7 @@
           </div>
           <p id="meet-launch-agent" class="helper"></p>
           <p id="meet-launch-status" role="status" data-state="neutral"></p>
-          <p id="meet-launch-error" role="status" data-state="error"></p>
+          <p id="meet-launch-error" role="alert" data-state="error"></p>
         </div>
         <p class="helper" id="meet-share">Choose the demo tab you want to share, start listening, then share that tab in Meet.</p>
         <p class="helper" id="run-meeting" hidden>In the meeting, ask Mia to show it.</p>
@@ -138,9 +139,9 @@
         </div>
         <div class="field-group" id="save-agent-fields">
           <label><span id="agent-label">Existing agent</span> <select class="select" id="agent" required><option value="">Choose an agent</option></select></label>
-          <button class="btn btn-link" id="refresh" type="button">Refresh agents</button>
+          <button class="btn" id="refresh" type="button">Refresh agents</button>
           <p id="vision-warning" class="warning" role="status" hidden></p>
-          <button class="btn" id="restore" type="button" disabled>Restore last backup</button>
+          <button class="btn btn-danger" id="restore" type="button" disabled>Restore last backup</button>
         </div>
         <div id="save-review" hidden>
           <label id="login-label">Login <select class="select" id="login"><option value="">No login</option></select></label>
