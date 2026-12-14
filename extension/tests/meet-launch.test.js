@@ -19,7 +19,7 @@ test('validates and normalizes only Google Meet conference URLs', () => {
   assert.throws(() => resolveMeeting({ kind: 'open' }, [{ url: room, pendingUrl: 'https://meet.google.com/qwe-rtyu-iop' }]), /open a google meet/i);
 });
 
-for (const status of ['MediaProcessing', 'MediaExpired']) {
+for (const status of ['Stopped', 'Kicked', 'Done', 'MediaProcessing', 'MediaExpired']) {
   test(`${status} is a completed join and releases the room for a new send`, async () => {
     let record;
     const api = { agentId: 'fixture-agent', apiKey: 'unit-test-key', link: room,

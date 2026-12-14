@@ -2400,6 +2400,83 @@ test('Meet flow opens one step at a time and checks admission automatically', { 
   assert.equal(await panel.$eval('#meet-here', node => node.hidden), true);
 });
 
+test('Meet status checks stop while hidden and unlock Bring Mia in when she is removed', { timeout: 45_000 }, async t => {
+  const run = await setupRunner(t, [{ type: 'say', text: 'Fixture' }], () => '<p>Fixture</p>');
+  if (!run) return;
+  const { panel, tab, press } = run;
+  await panel.bringToFront();
+  await panel.evaluate(link => {
+    const schedule = window.setTimeout.bind(window);
+    const cancel = window.clearTimeout.bind(window);
+    const presenceTimers = new Map();
+    let nextTimer = -1;
+    window.setTimeout = (callback, delay, ...args) => {
+      if (delay !== 15_000) return schedule(callback, delay, ...args);
+      const id = nextTimer--;
+      presenceTimers.set(id, () => callback(...args));
+      return id;
+    };
+    window.clearTimeout = id => {
+      if (id < 0) presenceTimers.delete(id);
+      else cancel(id);
+    };
+    window.presenceTimerCount = () => presenceTimers.size;
+    window.firePresenceCheck = () => {
+      const [next] = presenceTimers;
+      if (!next) return false;
+      const [id, check] = next;
+      presenceTimers.delete(id);
+      check();
+      return true;
+    };
+    const key = 'miaMeetLaunch:' + new URL(link).pathname.slice(1);
+    return chrome.storage.local.set({ [key]: {
+      status: 'admitted', botId: 'fixture-bot', agentId: 'fixture-agent', intent: 'fixture-intent'
+    } });
+  }, meetingUrl);
+  await mockBotRequests(run, [], ['InMeeting', 'Kicked'].map(status => ({
+    code: 200, body: { bot_id: 'fixture-bot', status }
+  })));
+  const count = () => panel.evaluate(() => window.presenceTimerCount());
+  const fire = () => panel.evaluate(() => window.firePresenceCheck());
+  assert.equal(await count(), 0);
+  assert.deepEqual(await botCalls(run), []);
+
+  await press('run-from-meet');
+  await chooseLocation(panel, 'meeting');
+  await panel.select('#meet-source', 'link');
+  await changeMeetLink(panel, meetingUrl);
+  await waitPanelText(panel, '#meet-launch-status', 'In meeting');
+  const bring = '.meet-step[aria-labelledby="meet-step-send"]';
+  await waitPanelText(panel, bring + ' .step-summary', 'Mia is in the meeting');
+  assert.equal(await count(), 1);
+
+  await press('run-from-meet');
+  assert.equal(await count(), 0);
+  assert.equal(await fire(), false);
+  assert.deepEqual(await botCalls(run), []);
+  await press('run-from-meet');
+  assert.equal(await count(), 1);
+  await tab.bringToFront();
+  await panel.waitForFunction(() => document.hidden && window.presenceTimerCount() === 0, storedStep);
+  assert.deepEqual(await botCalls(run), []);
+  await panel.bringToFront();
+  await panel.waitForFunction(() => !document.hidden && window.presenceTimerCount() === 1, storedStep);
+  assert.equal((await botCalls(run)).length, 1);
+
+  assert.equal(await fire(), true);
+  await waitPanelText(panel, '#meet-launch-status', 'Mia has left the meeting.');
+  await panel.waitForSelector('#meet-send:enabled', { ...storedStep, visible: true });
+  assert.equal(await panel.$eval(bring, step => step.dataset.state), 'current');
+  assert.equal(await count(), 0);
+  await panel.evaluate(() => window.dispatchEvent(new Event('focus')));
+  assert.equal(await fire(), false);
+  assert.deepEqual((await botCalls(run)).map(call => call.method), ['GET', 'GET']);
+  await press('meet-send');
+  await panel.waitForSelector('#confirm[open]', storedStep);
+  assert.deepEqual((await botCalls(run)).map(call => call.method), ['GET', 'GET']);
+});
+
 test('Stop listening disarms the Meet tab and allows setup for MIA’s browser', { timeout: 45_000 }, async t => {
   const run = await setupMeetListener(t);
   if (!run) return;

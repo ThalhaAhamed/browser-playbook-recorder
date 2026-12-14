@@ -31,10 +31,10 @@ const statusByName = {
   scheduled: 'joining', created: 'sent', active: 'sent', joining: 'joining',
   inwaitingroom: 'waiting', waitingroom: 'waiting', waitingforadmission: 'waiting',
   inmeeting: 'admitted', recording: 'admitted', leaving: 'leaving',
-  stopped: 'ended', done: 'ended', mediaprocessing: 'ended', mediaexpired: 'ended',
+  stopped: 'ended', kicked: 'ended', done: 'ended', mediaprocessing: 'ended', mediaexpired: 'ended',
   audioprocessing: 'ended', videoprocessing: 'ended', uploading: 'ended', transcriptionready: 'ended',
   failed: 'failed', error: 'failed', denied: 'failed', notallowed: 'failed',
-  kicked: 'failed', cantjoincall: 'failed', signinrequired: 'failed', cancelled: 'failed', canceled: 'failed'
+  cantjoincall: 'failed', signinrequired: 'failed', cancelled: 'failed', canceled: 'failed'
 };
 
 export const launchStatus = {

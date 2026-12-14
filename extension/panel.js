@@ -75,7 +75,9 @@ let openStep = -1;
 let miaHere = '';
 let statusTimer;
 let statusChecks = 0;
+let lastStatusRefresh = -Infinity;
 const statusCheckMs = 5_000;
+const presenceCheckMs = 15_000;
 const maxStatusChecks = 120;
 let pacingWrite = Promise.resolve();
 
@@ -133,6 +135,7 @@ function selectMode(selectedTab) {
     tab.tabIndex = selected ? 0 : -1;
     byId(tab.getAttribute('aria-controls')).hidden = !selected;
   }
+  scheduleMeetStatus();
 }
 
 function renderPacing(value) {
@@ -230,6 +233,42 @@ function updateControls() {
 
 const meetingSource = () => ({ kind: meetSource.value, value: meetLinkInput.value });
 
+function canPollMeetStatus() {
+  return !document.hidden && !byId('run-controls').hidden && !meetFlow.hidden && Boolean(meetEntry?.botId) &&
+    !launchIsTerminal(meetEntry.status);
+}
+
+function scheduleMeetStatus() {
+  const admitted = meetEntry?.status === 'admitted';
+  if (!canPollMeetStatus() || launchAction || (!admitted && statusChecks >= maxStatusChecks)) {
+    clearTimeout(statusTimer);
+    statusTimer = undefined;
+    return;
+  }
+  if (statusTimer !== undefined) return;
+  statusTimer = setTimeout(() => {
+    statusTimer = undefined;
+    if (!canPollMeetStatus() || launchAction) return;
+    if (meetEntry.status !== 'admitted') statusChecks++;
+    void controlMeetLaunch(true, true);
+  }, admitted ? presenceCheckMs : statusCheckMs);
+}
+
+function refreshVisibleMeetStatus() {
+  scheduleMeetStatus();
+  // Visibility and focus can both fire when the panel comes to the front.
+  if (canPollMeetStatus() && !launchAction && Date.now() - lastStatusRefresh >= 1_000) {
+    void controlMeetLaunch(true, true);
+  }
+}
+
+function applyMeetingEntry(entry) {
+  if (entry?.status === 'admitted' && meetEntry?.status !== 'admitted') statusChecks = 0;
+  if (entry?.status === 'ended' && meetEntry?.status !== 'ended' && miaHere === meetLink) miaHere = '';
+  meetEntry = entry;
+  renderMeetLaunch();
+}
+
 function renderMeetLaunch() {
   const terminal = meetEntry && launchIsTerminal(meetEntry.status);
   const retry = meetEntry?.status === 'unknown';
@@ -251,18 +290,7 @@ function renderMeetLaunch() {
   byId('meet-launch-agent').textContent = meetEntry && text ? `${agent ? agentLabel(agent) : shortId(meetEntry.agentId)}: ` : '';
   setStatus('meet-launch-status', text, state);
   byId('meet-here').hidden = meetEntry?.status === 'admitted' || Boolean(launchAction);
-  // Check admission automatically while a request is in flight, instead of waiting for Refresh status.
-  const checking = !meetFlow.hidden && Boolean(meetEntry?.botId) && ['sent', 'joining', 'waiting', 'leaving'].includes(meetEntry?.status);
-  if (!checking || launchAction) {
-    clearTimeout(statusTimer);
-    statusTimer = undefined;
-  } else if (!statusTimer && statusChecks < maxStatusChecks) {
-    statusTimer = setTimeout(() => {
-      statusTimer = undefined;
-      statusChecks++;
-      void controlMeetLaunch(true, true);
-    }, statusCheckMs);
-  }
+  scheduleMeetStatus();
   renderMeetSteps();
 }
 
@@ -275,7 +303,8 @@ function renderMeetSteps() {
   const done = [
     Boolean(agent) && (local ? hasCurrentMyBrowserSetup(agent, localRoutes) : !hasMyBrowserBlock(agent)),
     Boolean(meetLink),
-    admitted || Boolean(meetLink && miaHere === meetLink) || Boolean(listening?.active)
+    admitted || Boolean(meetLink && miaHere === meetLink) ||
+      (meetEntry?.status !== 'ended' && Boolean(listening?.active))
   ];
   const current = [...done, false].indexOf(false);
   const summaries = [
@@ -326,6 +355,7 @@ async function updateMeetingTarget() {
   if (link === meetLink) return;
   meetLink = link;
   statusChecks = 0;
+  lastStatusRefresh = -Infinity;
   meetEntry = link ? undefined : null;
   setStatus('meet-launch-error', '', 'error');
   renderMeetLaunch();
@@ -333,8 +363,7 @@ async function updateMeetingTarget() {
   const key = launchKey(link);
   const values = await storage.get(key);
   if (link === meetLink && meetEntry === undefined) {
-    meetEntry = values[key] ?? null;
-    renderMeetLaunch();
+    applyMeetingEntry(values[key] ?? null);
   }
 }
 
@@ -956,6 +985,7 @@ async function controlMeetLaunch(refresh = false, auto = false) {
   const retry = meetEntry?.status === 'unknown';
   const confirmedIntent = meetEntry?.intent;
   launchAction = refresh ? 'refresh' : 'confirm';
+  if (refresh) lastStatusRefresh = Date.now();
   setStatus('meet-launch-error', '', 'error');
   updateControls();
   try {
@@ -1055,6 +1085,8 @@ for (const id of ['run-continue', 'preview-continue']) {
   byId(id).addEventListener('click', () => controlRunner('continue'));
 }
 byId('run-from-meet').addEventListener('click', () => setMeetFlowVisible(meetFlow.hidden));
+document.addEventListener('visibilitychange', refreshVisibleMeetStatus);
+window.addEventListener('focus', refreshVisibleMeetStatus);
 meetSource.addEventListener('change', () => {
   byId('meet-link-label').hidden = meetSource.value !== 'link';
   if (meetSource.value === 'link') meetLinkInput.focus();
@@ -1144,8 +1176,7 @@ chrome.storage.onChanged.addListener((changes, area) => {
   if (area === 'local' && meetLink) {
     const key = launchKey(meetLink);
     if (changes[key]) {
-      meetEntry = changes[key].newValue ?? null;
-      renderMeetLaunch();
+      applyMeetingEntry(changes[key].newValue ?? null);
     }
   }
 });

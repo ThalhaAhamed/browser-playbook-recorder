@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Run from Google Meet** keeps checking Mia’s status after she joins. When she leaves or is removed, **Bring Mia in** becomes available again.
 - **Remember passwords in this browser** is an opt-in encrypted vault for My Browser sign-ins, restricted to each login's allowed domains. Turning it off clears the vault and its encryption key.
 - A preview paused for sign-in now shows **Continue** on the Record tab.
 - The Record panel explains how Say steps pace MIA's browser, and Presenting options clarifies that its pacing applies only to My Browser. Discard resets the save destination to **Save as NEW agent**.
