@@ -2654,13 +2654,15 @@ test('runs a saved playbook across two page loads in the originally active tab',
   assert.equal(await tab.evaluate(() => document.body.textContent.includes('The report is ready')), false);
 });
 
+const signInPage = url => url.split('?')[0] === '/signed-in'
+  ? '<button id="continue-here" onclick="this.textContent = \'Clicked\'">Continue here</button>'
+  : '<form action="/signed-in"><input type="password" required><button>Sign in</button></form>';
+
 test('pauses on a sign-in page and continues after the user signs in', { timeout: 45_000 }, async t => {
   const run = await setupRunner(t, [
     { type: 'login', name: 'fixture-login' },
     { type: 'click', selector: '#continue-here' }
-  ], url => url.split('?')[0] === '/signed-in'
-    ? '<button id="continue-here" onclick="this.textContent = \'Clicked\'">Continue here</button>'
-    : '<form action="/signed-in"><input type="password" required><button>Sign in</button></form>');
+  ], signInPage);
   if (!run) return;
   const { panel, tab, press, status } = run;
   await press('run-start');
@@ -2672,6 +2674,40 @@ test('pauses on a sign-in page and continues after the user signs in', { timeout
   await press('run-continue');
   await status('Finished');
   assert.equal(await tab.$eval('#continue-here', node => node.textContent), 'Clicked');
+});
+
+test('continues a Record preview after its final sign-in step pauses', { timeout: 45_000 }, async t => {
+  const run = await setupRunner(t, [{ type: 'open', url: '/' }], signInPage);
+  if (!run) return;
+  const { browser, panel, tab, base, press } = run;
+  await press('show-record');
+  await panel.evaluate(base => chrome.storage.session.set({
+    recording: {
+      id: 'preview-sign-in', active: false, steps: [
+        { type: 'navigate', url: base + '/' },
+        { type: 'change', selectors: [['aria/Username']], value: 'offline@example.test' },
+        { type: 'change', selectors: [['aria/Password']], value: '' },
+        { type: 'click', selectors: [['aria/Sign in']] }
+      ]
+    }
+  }), base);
+  await panel.waitForSelector('#login option[value="__new__"]', storedStep);
+  await panel.select('#login', '__new__');
+  await panel.waitForSelector('#preview:enabled', storedStep);
+  assert.deepEqual(await panel.$$eval('#steps strong', titles => titles.map(title => title.textContent)),
+    ['Open page', 'Log in']);
+  assert.equal(await panel.$eval('#preview-continue', button => button.hidden), true);
+  const previous = await browser.pages();
+  await tab.bringToFront();
+  await press('preview');
+  await waitPanelText(panel, '#preview-status', 'Sign in on the page, then choose Continue');
+  await panel.waitForSelector('#preview-continue:enabled', { ...storedStep, visible: true });
+  const preview = (await browser.pages()).find(page => !previous.includes(page));
+  await preview.type('input[type=password]', 'fixture-only');
+  await Promise.all([preview.waitForNavigation(), preview.click('button')]);
+  await press('preview-continue');
+  await waitPanelText(panel, '#preview-status', 'Finished');
+  assert.equal(await panel.$eval('#preview-continue', button => button.hidden), true);
 });
 
 test('stops a paused walkthrough after address-bar navigation in the replay tab', { timeout: 45_000 }, async t => {

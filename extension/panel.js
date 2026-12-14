@@ -189,8 +189,10 @@ function updateControls() {
   showHint('run-hint', runHint);
   byId('local-run-note').hidden = !route;
   byId('run-stop').disabled = !running || runnerAction;
-  byId('run-continue').hidden = runner?.status !== 'paused';
-  byId('run-continue').disabled = runnerAction;
+  for (const id of ['run-continue', 'preview-continue']) {
+    byId(id).hidden = runner?.status !== 'paused';
+    byId(id).disabled = runnerAction;
+  }
   byId('run-actions').hidden = !local && !running;
   byId('run-meeting').hidden = local;
   byId('run-status').hidden = !runner && !runnerError;
@@ -998,7 +1000,9 @@ byId('preview').addEventListener('click', () => {
   });
 });
 byId('run-stop').addEventListener('click', () => controlRunner('stop'));
-byId('run-continue').addEventListener('click', () => controlRunner('continue'));
+for (const id of ['run-continue', 'preview-continue']) {
+  byId(id).addEventListener('click', () => controlRunner('continue'));
+}
 byId('run-from-meet').addEventListener('click', () => setMeetFlowVisible(meetFlow.hidden));
 meetSource.addEventListener('change', () => {
   byId('meet-link-label').hidden = meetSource.value !== 'link';
