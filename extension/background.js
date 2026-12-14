@@ -290,7 +290,7 @@ async function waitForRecorderPage(request, signal) {
   }
 }
 
-async function activate(recording, cancelled, documentId) {
+async function activate(recording, cancelled, documentId, attachment) {
   cancelled.throwIfAborted();
   const expiresAt = Date.now() + recorderAttachTimeout;
   const deadline = AbortSignal.timeout(recorderAttachTimeout);
@@ -306,8 +306,11 @@ async function activate(recording, cancelled, documentId) {
     const target = { tabId: recording.tabId, ...(documentId ? { documentIds: [documentId] } : {}) };
     await waitForRecorderPage(() => chrome.scripting.executeScript({ target, files: ['content.js'], injectImmediately: true }),
       signal);
-    const active = await waitForRecorderPage(() => chrome.tabs.sendMessage(recording.tabId,
-      { kind: 'recorder.activate', id: recording.id, expiresAt }, documentId ? { documentId } : { frameId: 0 }), signal);
+    const active = await waitForRecorderPage(() => {
+      if (attachment) attachment.activationSent = true;
+      return chrome.tabs.sendMessage(recording.tabId, { kind: 'recorder.activate', id: recording.id, expiresAt },
+        documentId ? { documentId } : { frameId: 0 });
+    }, signal);
     signal.throwIfAborted();
     if (!active) throw new Error('The recorder could not attach to this page.');
   } finally {
@@ -322,13 +325,14 @@ function deactivate(recording, flush = true) {
 
 async function reattach(recording, documentId) {
   const { tabId } = recording;
-  reattachments.get(tabId)?.abort();
+  reattachments.get(tabId)?.controller.abort();
   const controller = new AbortController();
-  reattachments.set(tabId, controller);
+  const attachment = { controller, documentId, activationSent: false };
+  reattachments.set(tabId, attachment);
   try {
     while (!controller.signal.aborted) {
       try {
-        await activate(recording, controller.signal, documentId);
+        await activate(recording, controller.signal, documentId, attachment);
         return;
       } catch (error) {
         if (controller.signal.aborted || error?.name !== 'TimeoutError') throw error;
@@ -349,7 +353,7 @@ async function reattach(recording, documentId) {
       }
     });
   } finally {
-    if (reattachments.get(tabId) === controller) reattachments.delete(tabId);
+    if (reattachments.get(tabId) === attachment) reattachments.delete(tabId);
   }
 }
 
@@ -447,17 +451,26 @@ async function start() {
 }
 
 async function stop(recording, notice, detachedTabId) {
-  for (const controller of reattachments.values()) controller.abort();
+  const attachments = new Map(reattachments);
+  for (const { controller } of attachments.values()) controller.abort();
   linkGestures.clear();
   recording.active = false;
   const tabs = Object.entries(recording.tabs);
-  const pending = await Promise.all(tabs.map(([id]) => {
+  const pending = await Promise.all(tabs.map(async ([id, recorded]) => {
     const tabId = Number(id);
-    return waitForRecorderPage(async () => {
-      const tab = await chrome.tabs.get(tabId);
-      return deactivate({ id: recording.id, tabId }, tab.windowId === recording.windowId && tabId !== detachedTabId);
-    },
-      AbortSignal.timeout(recorderFlushTimeout)).catch(() => undefined);
+    const attachment = attachments.get(tabId);
+    const activationPending = attachment?.documentId === recorded.documentId && attachment?.activationSent === false;
+    try {
+      const entries = await waitForRecorderPage(async () => {
+        const tab = await chrome.tabs.get(tabId);
+        return deactivate({ id: recording.id, tabId }, tab.windowId === recording.windowId && tabId !== detachedTabId);
+      }, AbortSignal.timeout(recorderFlushTimeout));
+      return entries ?? (activationPending ? [] : undefined);
+    } catch (error) {
+      // A new document that never received Activate has no final changes to flush.
+      if (activationPending && /Receiving end does not exist/i.test(error?.message)) return [];
+      return undefined;
+    }
   }));
   const flushed = pending.every(Array.isArray);
   pending.forEach((entries, index) => entries?.forEach(entry => {

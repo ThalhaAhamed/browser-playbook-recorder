@@ -82,9 +82,13 @@ export async function replay(run, signal, publish) {
       } else if (step.type === 'close_tab') {
         delete tabs[step.tab];
         await chrome.tabs.remove(targetId);
-      } else if (await replayStep(targetId, step, next, signal, pacing.enabled, windowId) === 'pause') {
-        signal.throwIfAborted();
-        return { status: 'paused', message: loginPrompt, say, resume: { tabId, playbook, index: index + 1, progress, pacing } };
+      } else {
+        const result = await replayStep(targetId, step, next, signal, pacing.enabled, windowId);
+        if (result?.pauseMessage) {
+          signal.throwIfAborted();
+          return { status: 'paused', message: result.pauseMessage, say,
+            resume: { tabId, playbook, index: index + 1, progress, pacing } };
+        }
       }
       if (pacing.enabled && pacing.seconds > 0 && index + 1 < total) {
         if (step.type === 'say') await publish({ status: 'running', message: progress, say });
@@ -180,7 +184,8 @@ async function replayStep(tabId, step, next, signal, paced, windowId) {
     const tab = await replayTab(tabId, windowId);
     if (tab.pendingUrl) return 'pending';
     if (windowId !== undefined && tab.url === 'about:blank') return 'pending';
-    if (!webUrl(tab.url)) throw new Error('The tab is no longer on an HTTP or HTTPS page.');
+    const tabUrl = webUrl(tab.url);
+    if (!tabUrl) throw new Error('The tab is no longer on an HTTP or HTTPS page.');
     const frame = await chrome.webNavigation.getFrame(frameOptions);
     if (!frame || (before?.documentId === frame.documentId && before?.url === frame.url)) return 'pending';
     assertOutsideMeeting(frame.url);
@@ -189,9 +194,10 @@ async function replayStep(tabId, step, next, signal, paced, windowId) {
       throw new Error('The page could not be opened.');
     }
     const frameUrl = webUrl(frame.url);
-    const authorized = remembered && !loginSubmitted && allowsHost(new URL(tab.url).hostname, remembered.allowed_domains) &&
-      frameUrl && allowsHost(frameUrl.hostname, remembered.allowed_domains) &&
+    const authorized = remembered && !loginSubmitted &&
       await rememberGeneration().catch(() => null) === remembered.generation;
+    if (authorized && (!allowsHost(tabUrl.hostname, remembered.allowed_domains) ||
+        !frameUrl || !allowsHost(frameUrl.hostname, remembered.allowed_domains))) return 'wrong-site';
     signal.throwIfAborted();
     const target = { tabId, documentIds: [frame.documentId] };
     const presentation = paced && ['click', 'open_tab', 'type'].includes(step.type) ? crypto.randomUUID() : null;
@@ -251,8 +257,14 @@ async function replayStep(tabId, step, next, signal, paced, windowId) {
     loginSubmitted = true;
     result = await poll(Date.now() + timeout, signal, attempt);
   }
+  if (login && ['pause', 'pending', 'wrong-site'].includes(result)) {
+    const generation = await rememberGeneration().catch(() => null);
+    const reason = !generation ? '' : remembered?.generation !== generation ? `No remembered password for ${step.name}. `
+      : result === 'wrong-site' ? `This page isn't on ${step.name}'s allowed sites. `
+      : "The sign-in form couldn't be filled safely. ";
+    return { pauseMessage: reason + loginPrompt };
+  }
   if (result !== 'pending') return result;
-  if (login) return 'pause';
   throw new Error(await explainTimeout(tabId, step, stepTimeout));
 }
 

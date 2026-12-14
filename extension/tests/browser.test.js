@@ -2658,7 +2658,7 @@ const signInPage = url => url.split('?')[0] === '/signed-in'
   ? '<button id="continue-here" onclick="this.textContent = \'Clicked\'">Continue here</button>'
   : '<form action="/signed-in"><input type="password" required><button>Sign in</button></form>';
 
-async function recordVaultLogin(t, enabled) {
+async function recordVaultLogin(t, enabled, { existing = false } = {}) {
   const username = 'vault-fixture@example.test';
   const password = crypto.randomUUID();
   let successfulSignIns = 0;
@@ -2679,12 +2679,16 @@ async function recordVaultLogin(t, enabled) {
     }
     if (request.url === '/signed-in') return response.end('<h1>Signed in</h1>');
     const action = request.url === '/foreign-form' ? 'http://localhost:' + request.socket.localPort + '/signed-in' : '/signed-in';
-    response.end(`<form method="post" action="${action}">
-      <label>Username <input id="username" name="username" autocomplete="username"></label>
-      <label>Password <input id="password" name="password" type="password" autocomplete="current-password"></label>
-      <button>Sign in</button>
-    </form>`);
-  }, '/sign-in');
+    response.end(existing ? `<form name="login" id="login" action="/authenticate" method="post">
+      <label for="username">Username</label><input type="text" name="username" id="username">
+      <label for="password">Password</label><input type="password" name="password" id="password">
+      <button class="radius" type="submit"><i>Login</i></button>
+    </form>` : `<form method="post" action="${action}">
+        <label>Username <input id="username" name="username" autocomplete="username"></label>
+        <label>Password <input id="password" name="password" type="password" autocomplete="current-password"></label>
+        <button>Sign in</button>
+      </form>`);
+  }, existing ? '/login' : '/sign-in');
   if (!recording) return;
   const { browser, fixture, panel, url } = recording;
   const options = await browser.newPage();
@@ -2701,23 +2705,63 @@ async function recordVaultLogin(t, enabled) {
   };
   await setOption(enabled);
   await panel.evaluate(() => chrome.storage.local.set({ presenterPacing: { enabled: false, seconds: 0 } }));
+  if (existing) {
+    await panel.evaluate(url => {
+      const agent = { AgentConfigID: 'fixture-walkthrough', AgentName: 'Fixture walkthrough', Agent: {
+        logins: ['login-test', 'same-host-login'].map(name => ({
+          name, kind: 'password', allowed_domains: [new URL(url).hostname], start_url: url
+        })),
+        playbooks: [{ name: 'login-test', description: '', steps: [
+          { type: 'open', url }, { type: 'login', name: 'login-test' }
+        ] }]
+      } };
+      globalThis.fetch = async (endpoint, request) => {
+        if (endpoint !== 'https://api.meetstream.ai/api/v1/mia' || request.method !== 'GET') throw new Error('Unexpected fixture request');
+        return Response.json({ agent_configs: [agent] });
+      };
+      return chrome.storage.local.set({ apiKey: 'fixture-key' });
+    }, url);
+    await panel.waitForSelector('#agent option[value="fixture-walkthrough"]', storedStep);
+    await launchWorker({ browser, panel }, () => {
+      const executeScript = chrome.scripting.executeScript.bind(chrome.scripting);
+      chrome.scripting.executeScript = options =>
+        options.files?.includes('content.js') && options.target.documentIds
+          ? new Promise(resolve => { globalThis.releaseRecorderAttachment = resolve; })
+          : executeScript(options);
+    });
+  }
   await fixture.bringToFront();
-  await fixture.focus('#username');
+  if (existing) await fixture.click('#username');
+  else await fixture.focus('#username');
   await fixture.type('#username', username);
-  await fixture.keyboard.press('Tab');
+  if (existing) await fixture.click('#password');
+  else await fixture.keyboard.press('Tab');
   await fixture.type('#password', password);
-  await Promise.all([fixture.waitForNavigation(), fixture.click('button')]);
+  await Promise.all([fixture.waitForNavigation(), fixture.click(existing ? 'button i' : 'button')]);
   assert.equal(successfulSignIns, 1);
   await panel.waitForFunction(async () => (await chrome.storage.session.get('recording')).recording.steps
     .some(step => step.type === 'navigate' && new URL(step.url).pathname === '/signed-in'), storedStep);
+  if (existing) {
+    assert.deepEqual(await panel.evaluate(async () => {
+      const { recording, pendingCredential } = await chrome.storage.session.get(['recording', 'pendingCredential']);
+      return { paired: pendingCredential?.paired, eligible: Boolean(pendingCredential?.vaultCapture),
+        matchedField: pendingCredential?.field === recording.passwordFields?.[0] };
+    }), { paired: true, eligible: true, matchedField: true });
+  }
   assert.deepEqual(await panel.evaluate(() => chrome.runtime.sendMessage({ kind: 'recorder.stop' })), { ok: true });
+  if (existing) await launchWorker({ browser, panel }, () => globalThis.releaseRecorderAttachment?.());
   await panelPress(panel, 'show-record');
-  await panel.select('#login', '__new__');
-  await panel.$eval('#new-login', name => {
-    name.value = 'vault-login';
-    name.dispatchEvent(new Event('input', { bubbles: true }));
-    name.dispatchEvent(new Event('change', { bubbles: true }));
-  });
+  if (existing) {
+    await panel.select('#agent', 'fixture-walkthrough');
+    await panel.select('#login', 'login-test');
+  } else {
+    await panel.select('#login', '__new__');
+    await panel.$eval('#new-login', name => {
+      name.value = 'vault-login';
+      name.dispatchEvent(new Event('input', { bubbles: true }));
+      name.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+  }
   await panel.waitForSelector('#preview:enabled', storedStep);
   assert.deepEqual(await panel.$$eval('#steps strong', titles => titles.map(title => title.textContent)), ['Open page', 'Log in']);
   const preview = async status => {
@@ -2727,10 +2771,34 @@ async function recordVaultLogin(t, enabled) {
     await waitPanelText(panel, '#preview-status', status);
     return (await browser.pages()).find(page => !previous.includes(page));
   };
-  return { panel, fixture, options, url, password, preview, setOption, signIns: () => successfulSignIns };
+  return { browser, panel, fixture, options, url, password, preview, setOption, signIns: () => successfulSignIns };
 }
 
 const passwordPause = 'Sign in on the page, then choose Continue';
+
+test('a remembered existing login finishes a saved My Browser run and a Record preview', { timeout: 45_000 }, async t => {
+  const run = await recordVaultLogin(t, true, { existing: true });
+  if (!run) return;
+  const { panel, fixture } = run;
+  await panelPress(panel, 'show-run');
+  await panel.select('#run-agent', 'fixture-walkthrough');
+  await panel.select('#run-playbook', '0');
+  await fixture.bringToFront();
+  await panelPress(panel, 'run-start');
+  await waitPanelText(panel, '#run-status', 'Finished');
+  assert.equal(new URL(fixture.url()).pathname, '/signed-in');
+  assert.equal(run.signIns(), 2);
+  await panelPress(panel, 'show-record');
+  const before = new Set(run.browser.targets());
+  const destination = new URL('/signed-in', run.url).href;
+  const signedIn = run.browser.waitForTarget(target => !before.has(target) && target.url() === destination);
+  await fixture.bringToFront();
+  await panelPress(panel, 'preview');
+  const preview = await (await signedIn).page();
+  await waitPanelText(panel, '#preview-status', 'Finished');
+  assert.equal(new URL(preview.url()).pathname, '/signed-in');
+  assert.equal(run.signIns(), 3);
+});
 
 test('remembered passwords default off and recording leaves preview sign-in manual', { timeout: 45_000 }, async t => {
   const run = await recordVaultLogin(t, false);
@@ -2811,13 +2879,17 @@ test('a recorded password is encrypted, fills only allowed sites, stays out of a
     await panelPress(panel, 'show-run');
     const mismatch = new URL(url);
     mismatch.hostname = 'localhost';
-    for (const page of [mismatch.href, new URL('/foreign-form', url).href]) {
+    for (const [page, login, reason] of [
+      [url, 'unknown-login', 'No remembered password for unknown-login. '],
+      [mismatch.href, 'vault-login', "This page isn't on vault-login's allowed sites. "],
+      [new URL('/foreign-form', url).href, 'vault-login', "The sign-in form couldn't be filled safely. "]
+    ]) {
       await fixture.goto(page);
       await fixture.bringToFront();
-      assert.deepEqual(await panel.evaluate(() => chrome.runtime.sendMessage({
-        kind: 'runner.start', playbook: { name: 'mismatch', description: '', steps: [{ type: 'login', name: 'vault-login' }] }
-      })), { ok: true });
-      await waitPanelText(panel, '#run-status', passwordPause);
+      assert.deepEqual(await panel.evaluate(name => chrome.runtime.sendMessage({
+        kind: 'runner.start', playbook: { name: 'manual-sign-in', description: '', steps: [{ type: 'login', name }] }
+      }), login), { ok: true });
+      await waitPanelText(panel, '#run-status', reason + passwordPause);
       assert.equal(await fixture.$eval('#password', field => field.value.length), 0);
       assert.equal(await fixture.$eval('#username', field => field.value.length), 0);
       await panelPress(panel, 'run-stop');
