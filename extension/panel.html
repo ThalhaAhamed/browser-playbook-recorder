@@ -34,6 +34,7 @@
           <select class="select" id="run-playbook" aria-describedby="playbooks-empty" disabled><option value="">Choose a playbook</option></select>
         </label>
         <p class="helper" id="playbooks-empty" hidden></p>
+        <p class="helper" id="local-run-note" hidden>Local routes open fresh tabs. Switching replay tabs does not change the tab participants see if you share one tab in Google Meet.</p>
       </div>
       <div class="actions">
         <button class="btn btn-primary" id="run-start" type="button" aria-describedby="run-hint" disabled>Run in this browser</button>
@@ -123,7 +124,8 @@
             <small id="description-count" aria-live="polite"></small>
             <button class="btn btn-link" id="redraft" type="button">Redraft</button>
           </div>
-          <label>Save destination
+          <p class="helper" id="local-save-note" hidden>This multi-tab playbook is saved in this extension and runs only in My Browser. It is unavailable to MeetStream agents and Google Meet chat.</p>
+          <label id="destination-label">Save destination
             <select class="select" id="destination">
               <option value="new" selected>Save as NEW agent</option>
               <option value="existing">Add to existing agent</option>
@@ -134,14 +136,14 @@
             <small id="agent-name-help">Defaults to the playbook name.</small>
           </div>
         </div>
-        <div class="field-group">
+        <div class="field-group" id="save-agent-fields">
           <label><span id="agent-label">Existing agent</span> <select class="select" id="agent" required><option value="">Choose an agent</option></select></label>
           <button class="btn btn-link" id="refresh" type="button">Refresh agents</button>
           <p id="vision-warning" class="warning" role="status" hidden></p>
           <button class="btn" id="restore" type="button" disabled>Restore last backup</button>
         </div>
         <div id="save-review" hidden>
-          <label>Login <select class="select" id="login"><option value="">No login</option></select></label>
+          <label id="login-label">Login <select class="select" id="login"><option value="">No login</option></select></label>
           <div class="field-group">
             <label id="new-login-label" hidden>New login name
               <input class="input" id="new-login" maxlength="40" pattern="[a-z0-9][a-z0-9_\-]{0,39}" aria-describedby="new-login-help">

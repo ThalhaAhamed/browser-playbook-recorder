@@ -1,6 +1,17 @@
-# Browser extension: developer notes
+# Browser extension
 
-To install and use the extension, follow the [root README](../README.md). This page holds only notes for people changing the extension's code.
+For installation and agent setup, see the [root README](../README.md).
+
+## Record and run a multi-tab walkthrough
+
+1. Open the starting page and select **Record a playbook**. Start recording with that page active.
+2. Follow an ordinary link that opens a new tab in the same window. You can use a link with `target="_blank"`, Ctrl-click (Command-click on macOS), or middle-click. Wait for the linked page to load before interacting, then switch among walkthrough tabs as needed.
+3. Select **Stop**, review the route, give it a name, and choose **Save to My Browser**.
+4. Open **Run a playbook**, choose the entry marked **(My Browser)**, and select **Run in this browser**. Replay starts in a fresh tab and follows each recorded link once. Stop cancels the remaining actions and leaves the tabs open.
+
+Multi-tab routes stay in this extension's local storage. They are available after reopening the panel and require neither a MeetStream account nor an agent. Sign in before recording a multi-tab route. The supported workflow uses mouse clicks on ordinary links in the main document. Browser menus, script-controlled popups, links inside frames or shadow DOM, and new windows are outside that workflow. Closing or moving a tracked tab during recording requires a new recording. Tabs you open separately are ignored.
+
+Single-tab playbooks keep the existing agent save and replay flow. In the Run picker, **Refresh agents** reloads the agent list and keeps the selected agent and playbook when they are still available.
 
 ## Build
 
@@ -16,7 +27,7 @@ To install and use the extension, follow the [root README](../README.md). This p
 
 ## Recorder
 
-- It tracks one tab and its main frame. Hover and drag are not recorded.
+- It tracks the starting tab and links that open walkthrough tabs in the same window. Recording covers each tracked tab's main frame. Hover and drag are not recorded.
 - It uses CSS selectors for ambiguous clicks, adds waits for click targets that appear late, and keeps click-driven History API navigation in the click step.
 - Fields the classifier recognises as secret (by type, name, id, placeholder, label or autocomplete) are recorded as blank `aria/Password` (sign-in password) or `aria/Secret` (one-time code, PIN or card) steps. A field seen once as a password stays secret after a show-password toggle. Unrecognised fields keep their typed values.
 
@@ -30,6 +41,8 @@ To install and use the extension, follow the [root README](../README.md). This p
 ## Google Meet listening
 
 The extension watches new chat text in the one open Meet tab for an exact `run <playbook-name>` match and passes only the matched name to the runner. A Meet display name cannot prove who sent a command. If the agent's saved playbook list changes, run agent setup again before listening.
+
+Meet chat can start saved single-tab agent playbooks. My Browser routes with tab transitions run from the extension only. During a local walkthrough, switching Chrome tabs does not change the tab participants see when you share a single tab in Google Meet.
 
 ## Tests
 

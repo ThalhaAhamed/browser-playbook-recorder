@@ -811,6 +811,204 @@ async function stopLocalRecording(panel, login) {
   }, login ?? null);
 }
 
+const routeStartPage = `<a id="child" href="/child" target="_blank" rel="noopener"
+  onclick="this.dataset.opens = Number(this.dataset.opens || 0) + 1">Open child</a>
+  <button id="back" onclick="this.textContent = 'Returned'">Back action</button>`;
+const routeChildPage = '<button id="child-action" onclick="this.textContent = \'Child clicked\'">Child action</button>';
+const panelPress = (panel, id) => panel.$eval('#' + id, button => button.click());
+const recordingStep = (panel, type, tab) => panel.waitForFunction(async (type, tab) => {
+  const { recording } = await chrome.storage.session.get('recording');
+  return recording?.steps.some(step => step.type === type && step.tab === tab);
+}, storedStep, type, tab);
+
+async function saveAndSelectRoute(panel) {
+  await panelPress(panel, 'show-record');
+  await panel.type('#name', 'local-route');
+  await panel.waitForFunction(() => !document.getElementById('save').disabled, storedStep);
+  assert.equal(await panel.$eval('#save', button => button.textContent), 'Save to My Browser');
+  await panelPress(panel, 'save');
+  await waitPanelText(panel, '#save-status', 'Playbook saved to My Browser. Find it in the Run picker.');
+  await panel.reload();
+  await panel.waitForSelector('#run-playbook option[value="local:local-route"]');
+  await panel.select('#run-playbook', 'local:local-route');
+  assert.equal(await panel.$eval('#run-from-meet', button => button.disabled), true);
+  await panel.evaluate(() => chrome.storage.local.set({ presenterPacing: { enabled: false, seconds: 0 } }));
+  return panel.evaluate(async () => (await chrome.storage.local.get('localPlaybookRoutes')).localPlaybookRoutes[0]);
+}
+
+test('records, saves, reloads and replays an A → B → A route, excluding unrelated tabs',
+  { timeout: 45_000 }, async t => {
+    const loaded = await startLocalRecording(t, (request, response) => response.end(request.url === '/child'
+      ? routeChildPage : request.url === '/unrelated' ? '<input id="outside"><button>Unrelated</button>' : routeStartPage));
+    if (!loaded) return;
+    const { browser, fixture, panel, url } = loaded;
+    const childUrl = new URL('/child', url).href;
+    const target = browser.waitForTarget(candidate => candidate.url() === childUrl);
+    await fixture.click('#child');
+    const child = await (await target).page();
+    await recordingStep(panel, 'switch_tab', 1);
+    await child.waitForSelector('#child-action');
+    await child.click('#child-action');
+    await recordingStep(panel, 'click', 1);
+
+    const unrelated = await browser.newPage();
+    await unrelated.goto(new URL('/unrelated', url).href);
+    await unrelated.bringToFront();
+    await unrelated.type('#outside', 'outside fixture text');
+    await unrelated.click('button');
+    const outsideRecorder = await panel.evaluate(async outside => {
+      const [tab] = await chrome.tabs.query({ url: outside });
+      const [probe] = await chrome.scripting.executeScript({ target: { tabId: tab.id },
+        func: () => Boolean(globalThis.miaRecorderInstalled) });
+      return probe.result;
+    }, unrelated.url());
+    assert.equal(outsideRecorder, false);
+    await fixture.bringToFront();
+    await recordingStep(panel, 'switch_tab', 0);
+    await fixture.click('#back');
+    assert.deepEqual(await panel.evaluate(() => chrome.runtime.sendMessage({ kind: 'recorder.stop' })), { ok: true });
+
+    const saved = await saveAndSelectRoute(panel);
+    assert.deepEqual(saved.steps.map(({ type, tab }) => [type, tab]),
+      [['open', 0], ['open_tab', 0], ['switch_tab', 1], ['click', 1], ['switch_tab', 0], ['click', 0]]);
+    assert.equal(saved.steps[1].child, 1);
+    assert.equal(JSON.stringify(saved).includes('unrelated'), false);
+    assert.equal(JSON.stringify(saved).includes('tabId'), false);
+
+    await fixture.evaluate(() => { document.body.dataset.original = 'yes'; });
+    await unrelated.bringToFront();
+    const previous = await browser.pages();
+    await panelPress(panel, 'run-start');
+    await waitPanelText(panel, '#run-status', 'Finished');
+    const fresh = (await browser.pages()).filter(page => !previous.includes(page));
+    assert.equal(fresh.length, 2);
+    const a = fresh.find(page => page.url() === url);
+    const b = fresh.find(page => page.url() === childUrl);
+    assert.equal(await a.$eval('#child', link => link.dataset.opens), '1');
+    assert.equal(await a.$eval('#back', button => button.textContent), 'Returned');
+    assert.equal(await b.$eval('#child-action', button => button.textContent), 'Child clicked');
+    const active = await panel.evaluate(async () => {
+      const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+      const [inspection] = await chrome.scripting.executeScript({
+        target: { tabId: tab.id }, func: () => document.body.dataset.original === 'yes'
+      });
+      return { url: tab.url, original: inspection.result };
+    });
+    assert.deepEqual(active, { url, original: false });
+    assert.equal(await unrelated.$eval('#outside', input => input.value), 'outside fixture text');
+  });
+
+for (const gesture of ['Ctrl-click', 'middle-click']) {
+  test(`records and replays a background tab opened with ${gesture}`, { timeout: 45_000 }, async t => {
+    const loaded = await startLocalRecording(t, (request, response) => response.end(request.url === '/child'
+      ? routeChildPage : routeStartPage.replace(' target="_blank"', '')));
+    if (!loaded) return;
+    const { browser, fixture, panel, url } = loaded;
+    const childUrl = new URL('/child', url).href;
+    const target = browser.waitForTarget(candidate => candidate.url() === childUrl);
+    if (gesture === 'Ctrl-click') {
+      const modifier = process.platform === 'darwin' ? 'Meta' : 'Control';
+      await fixture.keyboard.down(modifier);
+      await fixture.click('#child');
+      await fixture.keyboard.up(modifier);
+    } else {
+      await fixture.click('#child', { button: 'middle' });
+    }
+    const child = await (await target).page();
+    await recordingStep(panel, 'open_tab', 0);
+    await fixture.click('#back');
+    await child.bringToFront();
+    await recordingStep(panel, 'switch_tab', 1);
+    await child.click('#child-action');
+    await recordingStep(panel, 'click', 1);
+    assert.deepEqual(await panel.evaluate(() => chrome.runtime.sendMessage({ kind: 'recorder.stop' })), { ok: true });
+    const route = await saveAndSelectRoute(panel);
+    const afterLink = route.steps.slice(route.steps.findIndex(step => step.type === 'open_tab') + 1);
+    assert.deepEqual(afterLink.filter(step => step.type !== 'key').map(step => [step.type, step.tab]),
+      [['click', 0], ['switch_tab', 1], ['click', 1]]);
+    await child.bringToFront();
+    await panelPress(panel, 'run-start');
+    await waitPanelText(panel, '#run-status', 'Finished');
+    const pages = await browser.pages();
+    const replayChild = pages.find(page => page !== child && page.url() === childUrl);
+    assert.equal(await replayChild.$eval('#child-action', button => button.textContent), 'Child clicked');
+    assert.equal(pages.filter(page => page.url() === childUrl).length, 2);
+  });
+}
+
+test('stops local replay while a linked child is loading and leaves both tabs open', { timeout: 45_000 }, async t => {
+  let childRequests = 0;
+  let finishChild;
+  const secondRequest = new Promise(resolve => { finishChild = resolve; });
+  const loaded = await startLocalRecording(t, (request, response) => {
+    if (request.url !== '/child') return response.end(routeStartPage);
+    if (++childRequests === 1) return response.end(routeChildPage);
+    finishChild(() => response.end(routeChildPage));
+  });
+  if (!loaded) return;
+  const { browser, fixture, panel, url } = loaded;
+  const childUrl = new URL('/child', url).href;
+  const target = browser.waitForTarget(candidate => candidate.url() === childUrl);
+  await fixture.click('#child');
+  const child = await (await target).page();
+  await recordingStep(panel, 'switch_tab', 1);
+  await child.click('#child-action');
+  await recordingStep(panel, 'click', 1);
+  assert.deepEqual(await panel.evaluate(() => chrome.runtime.sendMessage({ kind: 'recorder.stop' })), { ok: true });
+  await saveAndSelectRoute(panel);
+  await child.bringToFront();
+  const previous = await browser.pages();
+  await panelPress(panel, 'run-start');
+  const complete = await secondRequest;
+  try {
+    await panelPress(panel, 'run-stop');
+    await waitPanelText(panel, '#run-status', 'Stopped');
+  } finally {
+    complete();
+  }
+  const replayTarget = await browser.waitForTarget(async candidate => candidate.url() === childUrl &&
+    !(previous.includes(await candidate.page())));
+  const replayChild = await replayTarget.page();
+  await replayChild.waitForSelector('#child-action');
+  assert.equal(await replayChild.$eval('#child-action', button => button.textContent), 'Child action');
+  assert.equal((await browser.pages()).filter(page => !previous.includes(page)).length, 2);
+});
+
+test('Stop recording during child navigation prevents a late recorder attachment', { timeout: 45_000 }, async t => {
+  let release;
+  const requested = new Promise(resolve => { release = resolve; });
+  const loaded = await startLocalRecording(t, (request, response) => {
+    if (request.url === '/child') release(() => response.end(routeChildPage));
+    else response.end(routeStartPage);
+  });
+  if (!loaded) return;
+  const { browser, fixture, panel, url } = loaded;
+  await fixture.click('#child');
+  const complete = await requested;
+  try {
+    await recordingStep(panel, 'open_tab', 0);
+    const stopped = await stopWithinTwoSeconds(panel);
+    assert.deepEqual(stopped.reply, { ok: true });
+    assert.equal(stopped.active, false);
+  } finally {
+    complete();
+  }
+  const childUrl = new URL('/child', url).href;
+  const target = await browser.waitForTarget(candidate => candidate.url() === childUrl);
+  const child = await target.page();
+  await child.click('#child-action');
+  const result = await panel.evaluate(async childUrl => {
+    const [tab] = await chrome.tabs.query({ url: childUrl });
+    const [inspection] = await chrome.scripting.executeScript({
+      target: { tabId: tab.id }, func: () => Boolean(globalThis.miaRecorderInstalled)
+    });
+    const { recording } = await chrome.storage.session.get('recording');
+    return { installed: inspection.result, steps: recording.steps.map(step => step.type) };
+  }, childUrl);
+  assert.equal(result.installed, false);
+  assert.deepEqual(result.steps, ['navigate', 'open_tab', 'switch_tab']);
+});
+
 async function replayLocal(browser, playbook, env = {}) {
   const context = await browser.createBrowserContext();
   const replay = await context.newPage();
@@ -1260,6 +1458,11 @@ test('Refresh agents loads once, retains the Run selection, and recovers after f
   await ready();
   await panel.click('#run-refresh');
   await requests(4);
+  await panel.evaluate(() => chrome.storage.local.set({ apiKey: 'new-fixture-key' }));
+  await finish(['stale'], 'Stale');
+  await requests(5);
+  assert.equal(await panel.$eval('#run-refresh', button => button.disabled), true);
+  assert.equal(await selected(), 'keep');
   await finish(['new'], 'Recovered');
   await ready();
   assert.equal(await selected(), 'Choose a playbook');

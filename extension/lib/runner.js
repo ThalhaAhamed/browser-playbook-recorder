@@ -1,4 +1,5 @@
 import { webUrl } from '../core/playbook.js';
+import { makeStep } from './recorder.js';
 
 const timeout = 5_000;
 const targetTimeout = 15_000;
@@ -41,6 +42,8 @@ export function isMeetingPage(value) {
 function stepLabel(step) {
   switch (step.type) {
     case 'open': return 'Open ' + step.url;
+    case 'open_tab': return 'Follow link to tab ' + (step.child + 1);
+    case 'switch_tab': return 'Switch to tab ' + (step.tab + 1);
     case 'click': return 'Click ' + (step.text ?? step.selector);
     case 'type': return 'Type in ' + (step.target ?? step.selector);
     case 'scroll': return 'Scroll ' + step.direction;
@@ -52,7 +55,7 @@ function stepLabel(step) {
 }
 
 export async function replay(run, signal, publish) {
-  const { tabId, playbook, say, pacing } = run;
+  const { tabId, tabs, windowId, playbook, say, pacing } = run;
   const total = playbook.steps.length;
   let progress = run.progress;
   try {
@@ -63,9 +66,17 @@ export async function replay(run, signal, publish) {
       await publish({ status: 'running', message: progress, say });
       signal.throwIfAborted();
       const next = step.type === 'login' ? playbook.steps[index + 1] ?? null : null;
+      const targetId = tabs ? tabs[step.tab] : tabId;
       if (step.type === 'say') {
         say.push(step.text);
-      } else if (await replayStep(tabId, step, next, signal, pacing.enabled) === 'pause') {
+      } else if (step.type === 'open_tab') {
+        tabs[step.child] = await followLink(targetId, step, signal, pacing.enabled, windowId);
+        if (step.modified && playbook.steps[index + 1]?.type !== 'switch_tab') {
+          await switchTab(targetId, windowId, signal);
+        }
+      } else if (step.type === 'switch_tab') {
+        await switchTab(targetId, windowId, signal);
+      } else if (await replayStep(targetId, step, next, signal, pacing.enabled, windowId) === 'pause') {
         signal.throwIfAborted();
         return { status: 'paused', message: loginPrompt, say, resume: { tabId, playbook, index: index + 1, progress, pacing } };
       }
@@ -100,30 +111,65 @@ async function poll(deadline, signal, attempt) {
   return 'pending';
 }
 
-async function replayTab(tabId) {
+async function replayTab(tabId, windowId) {
   const tab = await chrome.tabs.get(tabId).catch(() => {
-    throw new Error('The replay tab closed.');
+    throw new Error(windowId === undefined ? 'The replay tab closed.' : 'The walkthrough tab closed or is missing.');
   });
+  if (windowId !== undefined && tab.windowId !== windowId) {
+    throw new Error('The walkthrough tab moved to another window.');
+  }
   assertOutsideMeeting(tab.url, tab.pendingUrl);
   return tab;
 }
 
-async function replayStep(tabId, step, next, signal, paced) {
+async function switchTab(tabId, windowId, signal) {
+  await replayTab(tabId, windowId);
+  signal.throwIfAborted();
+  await chrome.tabs.update(tabId, { active: true });
+}
+
+async function followLink(tabId, step, signal, paced, windowId) {
+  const candidates = new Set();
+  const created = details => {
+    if (details.sourceTabId === tabId && details.sourceFrameId === 0 &&
+        makeStep({ type: 'navigate', url: details.url })?.url === step.url) candidates.add(details.tabId);
+  };
+  chrome.webNavigation.onCreatedNavigationTarget.addListener(created);
+  try {
+    await replayStep(tabId, step, null, signal, paced, windowId);
+    const childId = await poll(Date.now() + timeout, signal, async () => {
+      if (candidates.size > 1) throw new Error('The link opened multiple matching tabs.');
+      const [id] = candidates;
+      if (id === undefined) return 'pending';
+      await replayTab(id, windowId);
+      if (candidates.size > 1) throw new Error('The link opened multiple matching tabs.');
+      return id;
+    });
+    signal.throwIfAborted();
+    if (childId === 'pending') throw new Error('The link did not open the expected walkthrough tab.');
+    return childId;
+  } finally {
+    chrome.webNavigation.onCreatedNavigationTarget.removeListener(created);
+  }
+}
+
+async function replayStep(tabId, step, next, signal, paced, windowId) {
   const stepTimeout = step.type === 'wait_for' ? step.timeout_ms ?? targetTimeout
     : stepTimeouts[step.type] ?? timeout;
   const deadline = Date.now() + stepTimeout;
   const frameOptions = { tabId, frameId: 0 };
   let before;
   if (step.type === 'open') {
-    await replayTab(tabId);
+    await replayTab(tabId, windowId);
     before = await chrome.webNavigation.getFrame(frameOptions);
     assertOutsideMeeting(before?.url, step.url);
     signal.throwIfAborted();
     await chrome.tabs.update(tabId, { url: step.url });
   }
   const result = await poll(deadline, signal, async () => {
-    const tab = await replayTab(tabId);
+    const tab = await replayTab(tabId, windowId);
     if (tab.pendingUrl) return 'pending';
+    if (windowId !== undefined && tab.url === 'about:blank') return 'pending';
     if (!webUrl(tab.url)) throw new Error('The tab is no longer on an HTTP or HTTPS page.');
     const frame = await chrome.webNavigation.getFrame(frameOptions);
     if (!frame || (before?.documentId === frame.documentId && before?.url === frame.url)) return 'pending';
@@ -131,7 +177,7 @@ async function replayStep(tabId, step, next, signal, paced) {
     if (frame.errorOccurred) throw new Error('The page could not be opened.');
     signal.throwIfAborted();
     const target = { tabId, documentIds: [frame.documentId] };
-    const presentation = paced && ['click', 'type'].includes(step.type) ? crypto.randomUUID() : null;
+    const presentation = paced && ['click', 'open_tab', 'type'].includes(step.type) ? crypto.randomUUID() : null;
     const cancel = () => {
       void chrome.scripting.executeScript({
         target, func: cancelPresentation, args: [presentation], injectImmediately: true
@@ -157,6 +203,7 @@ async function replayStep(tabId, step, next, signal, paced) {
     signal.throwIfAborted();
     if (injection?.result === 'http-error') throw new Error('The page returned an HTTP error.');
     if (injection?.result === 'invalid-selector') throw new Error('Invalid selector: ' + step.selector);
+    if (injection?.result === 'invalid-link') throw new Error('The link to the next walkthrough tab changed.');
     if (!injection?.result) throw new Error('The page could not complete the action.');
     return injection.result;
   });
@@ -350,7 +397,7 @@ function actOnPage(step, next, presentation) {
   }
 
   let target;
-  if (['click', 'type', 'wait_for'].includes(step.type)) {
+  if (['click', 'open_tab', 'type', 'wait_for'].includes(step.type)) {
     try {
       target = visibleTarget(step);
     } catch (error) {
@@ -366,6 +413,7 @@ function actOnPage(step, next, presentation) {
       if (status && (status < 200 || status >= 300)) return 'http-error';
       break;
     }
+    case 'open_tab':
     case 'click':
     case 'wait_for': {
       if (step.type === 'wait_for') break;
@@ -374,7 +422,28 @@ function actOnPage(step, next, presentation) {
       const click = () => {
         target.focus?.({ preventScroll: true });
         if (!visible(target) || target.matches(':disabled')) return 'pending';
-        if (typeof target.click === 'function') target.click();
+        if (step.type === 'open_tab') {
+          if (!(target instanceof HTMLAnchorElement) || !target.hasAttribute('href') || target.hasAttribute('download')) {
+            return 'invalid-link';
+          }
+          if (document.querySelectorAll(step.selector).length !== 1) return 'invalid-link';
+          const live = new URL(target.href);
+          const expected = new URL(step.url);
+          if (live.origin !== expected.origin || live.pathname !== expected.pathname) return 'invalid-link';
+          const original = target.getAttribute('target');
+          if (!step.modified && (target.target || document.querySelector('base[target]')?.target)?.toLowerCase() !== '_blank') {
+            return 'invalid-link';
+          }
+          if (step.modified) target.target = '_blank';
+          try {
+            target.click();
+          } finally {
+            if (step.modified && target.target === '_blank') {
+              if (original === null) target.removeAttribute('target');
+              else target.setAttribute('target', original);
+            }
+          }
+        } else if (typeof target.click === 'function') target.click();
         else target.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, composed: true }));
         return 'done';
       };

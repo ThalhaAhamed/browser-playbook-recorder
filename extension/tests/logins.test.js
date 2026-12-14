@@ -113,13 +113,14 @@ globalThis.chrome = {
   sidePanel: { setPanelBehavior: async () => {} },
   scripting: { executeScript: async () => [] },
   tabs: {
-    query: async () => [{ id: 7, url: 'https://app.example.com/sign-in', title: 'Sign in', status: 'complete' }],
+    query: async () => [{ id: 7, windowId: 1, url: 'https://app.example.com/sign-in', title: 'Sign in', status: 'complete' }],
     sendMessage: async (_, message) => message.kind === 'recorder.activate' ? true : [],
     create: async () => ({ id: 9 }),
-    get: async id => ({ id, status: 'complete' }),
-    onUpdated: on('updated'), onRemoved: on('removed')
+    get: async id => ({ id, windowId: 1, status: 'complete' }),
+    onUpdated: on('updated'), onRemoved: on('removed'), onActivated: on('activated'), onDetached: on('detached')
   },
-  webNavigation: { onCommitted: on('committed'), onHistoryStateUpdated: on('history'), onReferenceFragmentUpdated: on('fragment') },
+  webNavigation: { onCommitted: on('committed'), onHistoryStateUpdated: on('history'),
+    onReferenceFragmentUpdated: on('fragment'), onCreatedNavigationTarget: on('createdTarget') },
   alarms: { create: async name => { alarms.add(name); }, clear: async name => alarms.delete(name), onAlarm: on('alarm') }
 };
 await import('../background.js');
@@ -129,7 +130,7 @@ const send = (message, sender) => new Promise(resolve => {
   if (result !== true) resolve(undefined);
 });
 const fromPanel = { url: 'chrome-extension://test/panel.html' };
-const fromTab = { tab: { id: 7 }, frameId: 0, url: 'https://app.example.com/sign-in' };
+const fromTab = { tab: { id: 7, windowId: 1 }, frameId: 0, url: 'https://app.example.com/sign-in' };
 const fromDashboard = { tab: { id: 9 }, frameId: 0, url: 'https://app.meetstream.ai/agents?agent=new-agent&tab=logins' };
 const requestId = 'fixture-request';
 const openPasswordSave = (name = 'app-example-com', manual = false) => {
@@ -224,7 +225,7 @@ test('revokes a failed recorder start and reports a timed-out final flush', asyn
   assert.equal(session.values.recording, undefined);
   assert.equal(sent[0].kind, 'recorder.activate');
   assert(Number.isFinite(sent[0].expiresAt));
-  assert.deepEqual(sent[1], { kind: 'recorder.deactivate', id: sent[0].id });
+  assert.deepEqual(sent[1], { kind: 'recorder.deactivate', id: sent[0].id, flush: false });
 
   chrome.tabs.sendMessage = (tabId, message, options) => message.kind === 'recorder.deactivate'
     ? delayedReply([{ step: signIn.steps[2], passwordField: signInField }]) : sendToTab(tabId, message, options);

@@ -100,6 +100,7 @@
     const flushed = new WeakSet();
     const appeared = new WeakMap();
     let lastClick = performance.now();
+    let afterSecret = false;
     // A field once seen as a password stays secret after a show-password toggle unmasks it.
     const passwords = new WeakSet();
     const secretFields = new WeakSet();
@@ -204,8 +205,8 @@
       }
       return field;
     };
-    const emit = (step, passwordField) => {
-      if (step) chrome.runtime.sendMessage({ kind: 'recorder.step', id, step, passwordField }).catch(() => {});
+    const emit = (step, passwordField, link) => {
+      if (step) chrome.runtime.sendMessage({ kind: 'recorder.step', id, step, passwordField, link }).catch(() => {});
     };
     const add = (type, handle) => document.addEventListener(type, event => {
       if (event.isTrusted) handle(event, event.composedPath()[0]);
@@ -216,6 +217,7 @@
       const field = describeField(element);
       if (field.type !== 'password') credentialExcluded.add(element);
       if (isSecret(field)) {
+        afterSecret = true;
         // Only the background worker receives sign-in values, for the dashboard prefill.
         // A port reaches only the background worker; sendMessage would also reach the side panel.
         if (field.type === 'password' && username && element.value) {
@@ -237,10 +239,20 @@
       flushed.add(field);
     };
 
-    add('click', (event, node) => {
+    const click = (event, node) => {
       if (!(node instanceof Element)) return;
+      if (event.button > 1) return;
       if (event.detail === 0 && pressed.has('Enter')) return;
       const target = node.closest(`button, a, input, label, select, textarea, [role=button], [role=link], [role=option], ${editable}`) ?? node;
+      const modified = event.button === 1 || event.ctrlKey || event.metaKey;
+      const anchor = target.closest('a[href]:not([download])');
+      if (anchor && (event.shiftKey || event.altKey)) return;
+      const newTab = anchor &&
+        (modified || (anchor.target || document.querySelector('base[target]')?.target)?.toLowerCase() === '_blank');
+      if (event.type === 'auxclick' && !newTab) return;
+      if (newTab) {
+        for (const field of dirty) flush(field);
+      }
       // A label triggers a second click on its associated form control.
       if (target.control) return;
       const field = describeField(target);
@@ -261,13 +273,19 @@
         }
       }
       lastClick = performance.now();
-      emit(makeStep({ type: 'click', field, textEntry, preferCss: needsClickSelector(target, field), waitForTarget }));
-    });
+      const link = newTab && { url: makeStep({ type: 'navigate', url: anchor.href, afterSecret })?.url,
+        modified, selector: shortSelector(anchor) };
+      emit(makeStep({ type: 'click', field, textEntry, preferCss: needsClickSelector(target, field), waitForTarget }),
+        undefined, link || undefined);
+    };
+    add('click', click);
+    add('auxclick', click);
     add('input', (_, node) => {
       const field = fieldFor(node);
       if (field) flushed.delete(field);
       if (field && !field.matches('input[type=checkbox], input[type=radio], select')) {
         if (!dirty.has(field) && isSecret(describeField(field))) {
+          afterSecret = true;
           chrome.runtime.sendMessage({ kind: 'recorder.secret', id }).catch(() => {});
         }
         if (!passwords.has(field)) credentialExcluded.add(field);
@@ -284,6 +302,9 @@
       const field = fieldFor(node);
       if (dirty.has(field)) flush(field);
     });
+    window.addEventListener('blur', () => {
+      for (const field of dirty) flush(field);
+    }, { signal: listeners.signal });
     add('keydown', (event, node) => {
       if (event.repeat || event.isComposing) return;
       const element = fieldFor(node);
@@ -333,7 +354,8 @@
     if (message.kind === 'recorder.deactivate' && message.id === recordingId) {
       recordingId = undefined;
       activeRecordingId = undefined;
-      const pending = finish?.() ?? [];
+      listeners?.abort();
+      const pending = message.flush === false ? [] : finish?.() ?? [];
       finish = undefined;
       reply(pending);
     }
