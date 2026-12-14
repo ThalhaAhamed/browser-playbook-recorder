@@ -205,7 +205,7 @@ test('Chrome loads the unpacked extension and records a single tab across naviga
   await panel.click('#show-run');
   await panel.select('#run-agent', 'fixture-agent');
   await panel.click('#run-from-meet');
-  await panel.select('#run-location', 'local');
+  await chooseLocation(panel, 'local');
   await panel.waitForSelector('#setup-run-agent:enabled', { ...poll, visible: true });
   assert.equal(await panel.evaluate(selector => {
     document.querySelector('#setup-run-agent').click();
@@ -511,6 +511,9 @@ async function startLocalRecording(t, respond, path = '/') {
 }
 
 const storedStep = { polling: 50, timeout: 5_000 };
+function chooseLocation(panel, value) {
+  return panel.$eval(`input[name="run-location"][value="${value}"]`, input => input.click());
+}
 
 async function stopWithinTwoSeconds(panel) {
   return panel.evaluate(async () => {
@@ -1762,7 +1765,7 @@ async function setupMeetListener(t, { prepare, routes, checkSetup = false, waitF
   await setMeetingFixtureAgent(run, fixtureAgent);
   await run.tab.bringToFront();
   await run.press('meet-listen');
-  await waitPanelText(run.panel, '#meet-status', 'Listening on Demo fixture. Share this tab in the meeting, then ask Mia.');
+  await waitPanelText(run.panel, '#meet-status', 'Listening on Demo fixture.');
   assert.equal(await run.panel.$eval('#meet-status', node => getComputedStyle(node, '::before').content), '""');
   await meet.bringToFront();
   return { ...run, meet, fixtureAgent };
@@ -1861,7 +1864,7 @@ async function mockBotRequests(run, creates, statuses = []) {
 
 const botCalls = run => launchWorker(run, () => globalThis.botCalls);
 const mockCreated = { code: 201, body: { bot_id: 'fixture-bot', status: 'Active' } };
-const sentMessage = 'Request sent. Refresh status to check whether Mia has joined.';
+const sentMessage = 'Request sent. Checking whether Mia has joined…';
 const submitMeet = async panel => {
   await panel.bringToFront();
   await panel.click('#confirm-action');
@@ -1964,10 +1967,10 @@ test('Record and Run tabs isolate controls, preserve state, and keep the open Me
     assert.deepEqual(await panel.evaluate(() => globalThis.modeWrites), []);
     assert.equal(await panel.$eval('#confirm', dialog => dialog.open), false);
     await panel.select('#meet-source', 'open');
-    await panel.select('#run-location', 'meeting');
+    await chooseLocation(panel, 'meeting');
     assert.equal(await panel.$eval('#run-meeting', node => node.hidden), false);
     assert.equal(await panel.$eval('#meet-listen', node => node.hidden), true);
-    await panel.select('#run-location', 'local');
+    await chooseLocation(panel, 'local');
     assert.equal(await panel.$eval('#meet-share', node => node.hidden), false);
     await panel.waitForSelector('#meet-send:enabled', storedStep);
     await run.press('meet-send');
@@ -2065,7 +2068,8 @@ test('pasted Meet source is explicit, prevents concurrent create, and retries an
     await otherPanel.click('#run-from-meet');
     await otherPanel.select('#meet-source', 'link');
     await changeMeetLink(otherPanel, pasted);
-    await otherPanel.click('#meet-send:enabled');
+    await otherPanel.waitForSelector('#meet-send:enabled', storedStep);
+    await otherPanel.$eval('#meet-send', button => button.click());
     await otherPanel.waitForSelector('#confirm[open]', storedStep);
     await run.press('meet-send');
     await panel.waitForSelector('#confirm[open]', storedStep);
@@ -2248,6 +2252,57 @@ for (const { title, change, notice } of [
   });
 }
 
+test('Meet flow opens one step at a time and checks admission automatically', { timeout: 45_000 }, async t => {
+  const run = await setupRunner(t, [{ type: 'click', selector: '#ready' }],
+    () => '<title>Demo fixture</title><button id="ready">Ready</button>', { allowSetup: true });
+  if (!run) return;
+  const { panel } = run;
+  const meet = await run.browser.newPage();
+  await openMeetingFixture(meet);
+  await run.tab.bringToFront();
+  await run.press('run-from-meet');
+  await waitPanelText(panel, '#meet-target', meetingUrl);
+  const states = () => panel.$$eval('.meet-step', steps => steps.map(step => step.dataset.state));
+  const open = () => panel.$$eval('.meet-step', steps => steps.map(step => !step.querySelector('.step-content').hidden));
+  const summary = index => panel.$$eval('.meet-step .step-summary', nodes => nodes.map(node => node.textContent)).then(list => list[index]);
+  const change = index => panel.$$eval('.meet-step', (steps, index) => steps[index].querySelector('.step-change').click(), index);
+  assert.deepEqual(await states(), ['current', 'locked', 'locked', 'locked']);
+  assert.deepEqual(await open(), [true, false, false, false]);
+  assert.equal(await summary(3), 'After Mia is in the meeting');
+
+  await run.press('setup-run-agent');
+  await panel.waitForSelector('#confirm[open]', storedStep);
+  await panel.bringToFront();
+  await panel.click('#confirm-action');
+  await waitPanelText(panel, '#setup-run-status', 'Agent set up for my browser.');
+  assert.deepEqual(await states(), ['done', 'done', 'current', 'locked']);
+  assert.equal(await summary(0), 'My browser · agent set up');
+  assert.equal(await summary(1), meetingUrl.replace('https://', '') + ' (open tab)');
+  await change(0);
+  assert.deepEqual(await open(), [true, false, true, false]);
+  await change(0);
+  assert.deepEqual(await open(), [false, false, true, false]);
+
+  await run.press('meet-here');
+  assert.deepEqual(await states(), ['done', 'done', 'done', 'current']);
+  assert.equal(await summary(2), 'Mia is already in the meeting');
+  assert.equal(await panel.$eval('#check-share', node => node.textContent), 'In Meet: Share screen, choose Tab, then the demo tab.');
+
+  await mockBotRequests(run, [mockCreated], [{ code: 200, body: { bot_id: 'fixture-bot', status: 'InMeeting' } }]);
+  await change(2);
+  assert.deepEqual(await open(), [false, false, true, true]);
+  await run.press('meet-send');
+  await panel.waitForSelector('#confirm[open]', storedStep);
+  await submitMeet(panel);
+  await waitPanelText(panel, '#meet-launch-status', sentMessage);
+  // No Refresh status click: the panel checks again on its own.
+  await panel.waitForFunction(() => document.querySelector('#meet-launch-status').textContent === 'In meeting',
+    { polling: 100, timeout: 10_000 });
+  assert.equal((await botCalls(run)).length, 2);
+  assert.equal(await summary(2), 'Mia is in the meeting');
+  assert.equal(await panel.$eval('#meet-here', node => node.hidden), true);
+});
+
 test('Stop listening disarms the Meet tab and allows setup for MIA’s browser', { timeout: 45_000 }, async t => {
   const run = await setupMeetListener(t);
   if (!run) return;
@@ -2256,7 +2311,7 @@ test('Stop listening disarms the Meet tab and allows setup for MIA’s browser',
   await popup(run.meet, 'run local-runner');
   await settleMeet();
   assert.equal(await clickCount(run), 0);
-  await run.panel.select('#run-location', 'meeting');
+  await chooseLocation(run.panel, 'meeting');
   assert.equal(await run.panel.$eval('#setup-run-agent', node => node.textContent), "Set up agent for MIA's browser");
   await run.press('setup-run-agent');
   await run.panel.waitForSelector('#confirm[open]');
@@ -2305,7 +2360,7 @@ test('stops listening when the Meet tab leaves the meeting or a paired tab close
   await run.meet.goto(meetingUrl);
   await run.tab.bringToFront();
   await run.press('meet-listen');
-  await waitPanelText(run.panel, '#meet-status', 'Listening on Demo fixture. Share this tab in the meeting, then ask Mia.');
+  await waitPanelText(run.panel, '#meet-status', 'Listening on Demo fixture.');
   await run.tab.close();
   await waitPanelText(run.panel, '#meet-notice', 'Stopped listening because a paired tab closed.');
 });
@@ -2318,7 +2373,7 @@ test('stops listening when the demo tab opens Meet or recording starts', { timeo
   await run.tab.goto(run.base);
   await run.tab.bringToFront();
   await run.press('meet-listen');
-  await waitPanelText(run.panel, '#meet-status', 'Listening on Demo fixture. Share this tab in the meeting, then ask Mia.');
+  await waitPanelText(run.panel, '#meet-status', 'Listening on Demo fixture.');
   assert.deepEqual(await run.message('recorder.start'), { ok: true });
   await waitPanelText(run.panel, '#meet-notice', 'Stopped listening because recording started.');
   await popup(run.meet, 'run local-runner');
@@ -2522,10 +2577,10 @@ test('runs a saved playbook across two page loads in the originally active tab',
   });
   if (!run) return;
   const { browser, panel, tab, base, press, status } = run;
-  await panel.select('#run-location', 'meeting');
+  await chooseLocation(panel, 'meeting');
   assert.equal(await panel.$eval('#run-meeting', node => node.textContent), 'In the meeting, ask Mia to show it.');
   assert.equal(await panel.$eval('#run-actions', node => node.hidden), true);
-  await panel.select('#run-location', 'local');
+  await chooseLocation(panel, 'local');
   const unrelated = await browser.newPage();
   await unrelated.goto(base + '/other');
   await tab.bringToFront();

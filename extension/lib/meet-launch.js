@@ -39,7 +39,7 @@ const statusByName = {
 
 export const launchStatus = {
   unknown: 'Send could not be confirmed. You can retry the same request.',
-  sent: 'Request sent. Refresh status to check whether Mia has joined.',
+  sent: 'Request sent. Checking whether Mia has joined…',
   joining: 'Joining', waiting: 'Waiting for admission', admitted: 'In meeting', leaving: 'Leaving',
   ended: 'Mia has left the meeting.', failed: 'MeetStream reported that Mia could not join or stay in the meeting.',
   rejected: 'MeetStream rejected the send request.'

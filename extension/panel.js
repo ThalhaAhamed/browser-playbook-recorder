@@ -6,7 +6,7 @@ import { launchIsTerminal, launchKey, launchStatus, meetingTabsQuery, resolveMee
 import { convertForReview, privateWarning } from './lib/review.js';
 import { normalizePacing, pacingSetting } from './lib/runner.js';
 import { availablePlaybookName, createAgentWithPlaybook, descriptionLength, descriptionLimit, descriptionTooLong,
-  fitDescription, formatPlaybookName, hasMyBrowserBlock, keySetting, miaClient, restoreLastBackup, savePlaybook,
+  fitDescription, formatPlaybookName, hasCurrentMyBrowserSetup, hasMyBrowserBlock, keySetting, miaClient, restoreLastBackup, savePlaybook,
   setAgentRunMode, toolCredentialsWarning } from './lib/save-browser.js';
 import { shouldWarnAboutVision } from './lib/vision.js';
 import { followFocusOutline } from './lib/focus-outline.js';
@@ -20,7 +20,12 @@ const selectAgent = byId('agent');
 const selectLogin = byId('login');
 const runAgent = byId('run-agent');
 const runPlaybook = byId('run-playbook');
-const runLocation = byId('run-location');
+const locationInputs = [...document.querySelectorAll('input[name="run-location"]')];
+const runLocation = {
+  get value() { return locationInputs.find(input => input.checked).value; },
+  set disabled(value) { for (const input of locationInputs) input.disabled = value; }
+};
+const meetSteps = [...document.querySelectorAll('.meet-step')];
 const meetFlow = byId('meet-flow');
 const meetSource = byId('meet-source');
 const meetLinkInput = byId('meet-link');
@@ -61,6 +66,12 @@ let openMeetTabs = [];
 let meetLink = '';
 let meetEntry = null;
 let launchAction = '';
+let openStep = -1;
+let miaHere = '';
+let statusTimer;
+let statusChecks = 0;
+const statusCheckMs = 5_000;
+const maxStatusChecks = 120;
 let pacingWrite = Promise.resolve();
 
 const node = (tag, text) => {
@@ -182,7 +193,7 @@ function updateControls() {
   byId('meet-listen').disabled = listenAction || acting;
   byId('meet-status').hidden = !local;
   byId('meet-notice').hidden = !local;
-  byId('meet-step-listen').textContent = local ? 'Share your demo tab and listen' : 'Ask Mia in the meeting';
+  byId('meet-step-listen').textContent = local ? 'Share and listen' : 'Ask Mia';
   const setup = byId('setup-run-agent');
   setup.textContent = local ? 'Set up agent for my browser' : "Set up agent for MIA's browser";
   setup.hidden = !local && !hasMyBrowserBlock(agent);
@@ -212,6 +223,66 @@ function renderMeetLaunch() {
   const text = busy || message || '';
   byId('meet-launch-agent').textContent = meetEntry && text ? `${agent ? agentLabel(agent) : shortId(meetEntry.agentId)}: ` : '';
   setStatus('meet-launch-status', text, state);
+  byId('meet-here').hidden = meetEntry?.status === 'admitted' || Boolean(launchAction);
+  // Check admission automatically while a request is in flight, instead of waiting for Refresh status.
+  const checking = !meetFlow.hidden && Boolean(meetEntry?.botId) && ['sent', 'joining', 'waiting', 'leaving'].includes(meetEntry?.status);
+  if (!checking || launchAction) {
+    clearTimeout(statusTimer);
+    statusTimer = undefined;
+  } else if (!statusTimer && statusChecks < maxStatusChecks) {
+    statusTimer = setTimeout(() => {
+      statusTimer = undefined;
+      statusChecks++;
+      void controlMeetLaunch(true, true);
+    }, statusCheckMs);
+  }
+  renderMeetSteps();
+}
+
+const lockedHints = ['', 'After Mia is set up', 'After the meeting is picked', 'After Mia is in the meeting'];
+
+function renderMeetSteps() {
+  const local = runLocation.value === 'local';
+  const agent = selectedRunAgent();
+  const admitted = meetEntry?.status === 'admitted';
+  const done = [
+    Boolean(agent) && (local ? hasCurrentMyBrowserSetup(agent, localRoutes) : !hasMyBrowserBlock(agent)),
+    Boolean(meetLink),
+    admitted || Boolean(meetLink && miaHere === meetLink) || Boolean(listening?.active)
+  ];
+  const current = [...done, false].indexOf(false);
+  const summaries = [
+    local ? 'My browser · agent set up' : "MIA's browser · agent ready",
+    meetLink.replace(/^https:\/\//, '') + (meetSource.value === 'open' ? ' (open tab)' : ''),
+    admitted ? 'Mia is in the meeting' : 'Mia is already in the meeting'
+  ];
+  if (meetSteps[openStep] && openStep >= current) openStep = -1;
+  meetSteps.forEach((step, index) => {
+    const state = index < current ? 'done' : index === current ? 'current' : 'locked';
+    const open = state === 'current' || openStep === index;
+    step.dataset.state = state;
+    step.querySelector('.step-dot').textContent = state === 'done' ? '✓' : String(index + 1);
+    step.querySelector('.step-content').hidden = !open;
+    step.querySelector('.step-summary').textContent = state === 'done' ? summaries[index] : state === 'locked' ? lockedHints[index] : '';
+    const change = step.querySelector('.step-change');
+    if (!change) return;
+    change.hidden = state !== 'done';
+    change.textContent = open ? 'Done' : 'Change';
+    change.setAttribute('aria-expanded', String(open));
+    change.disabled = Boolean(listening?.active || listenAction);
+  });
+  const active = Boolean(listening?.active);
+  byId('check-tab').textContent = active ? `Demo tab: ${listening.demoTitle}` : 'Switch to the tab you want to show.';
+  byId('check-listen').textContent = active ? 'Listening for Mia' : 'Click Listen.';
+  for (const id of ['check-tab', 'check-listen']) byId(id).dataset.done = String(active);
+  byId('check-share').textContent = localRun()
+    ? 'In Meet: Share screen, choose Window, then this Chrome window. Keep the meeting in another window.'
+    : 'In Meet: Share screen, choose Tab, then the demo tab.';
+  const names = [...new Set([...(Array.isArray(agent?.Agent?.playbooks) ? agent.Agent.playbooks : []),
+    ...(local ? localRoutes : [])].map(item => item?.name).filter(Boolean))];
+  const ask = byId('meet-ask');
+  ask.hidden = !names.length || !(local ? active : current === 3);
+  ask.textContent = `Now ask Mia to show it. She can run: ${names.join(', ')}`;
 }
 
 async function updateMeetingTarget() {
@@ -227,6 +298,7 @@ async function updateMeetingTarget() {
   if (target.textContent !== hint) target.textContent = hint;
   if (link === meetLink) return;
   meetLink = link;
+  statusChecks = 0;
   meetEntry = link ? undefined : null;
   setStatus('meet-launch-error', '', 'error');
   renderMeetLaunch();
@@ -249,6 +321,7 @@ function setMeetFlowVisible(visible) {
   meetFlow.hidden = !visible;
   byId('run-from-meet').setAttribute('aria-expanded', String(visible));
   if (visible) void refreshMeetingTabs();
+  updateControls();
 }
 
 function renderRunner(value) {
@@ -291,7 +364,7 @@ function renderListening(value) {
     setMeetFlowVisible(true);
   }
   byId('meet-listen').textContent = value?.active ? 'Stop listening' : 'Listen for Mia in Google Meet';
-  byId('meet-status').textContent = value?.active ? `Listening on ${value.demoTitle}. Share this tab in the meeting, then ask Mia.` : '';
+  byId('meet-status').textContent = value?.active ? `Listening on ${value.demoTitle}.` : '';
   const notice = value?.notice;
   const state = listenError || (notice && !notice.startsWith('Ignored:')) ? 'error'
     : value?.active ? 'waiting' : 'neutral';
@@ -801,7 +874,7 @@ async function toggleListening() {
   }
 }
 
-async function controlMeetLaunch(refresh = false) {
+async function controlMeetLaunch(refresh = false, auto = false) {
   const link = meetLink;
   const agent = selectedRunAgent();
   if (launchAction || !link || (!refresh && !agent)) return;
@@ -822,12 +895,13 @@ async function controlMeetLaunch(refresh = false) {
     const result = await chrome.runtime.sendMessage(refresh ? { kind: 'meet.launchStatus', link } :
       { kind: 'meet.launch', source, link, agentId: agent.AgentConfigID, confirmedIntent, retry });
     if (!result?.ok) setStatus('meet-launch-error', result?.error || 'Could not contact the extension.', 'error');
+    else if (!refresh) statusChecks = 0;
   } catch {
     setStatus('meet-launch-error', 'Could not contact the extension. Check the current status before sending again.', 'error');
   } finally {
     launchAction = '';
     updateControls();
-    (trigger.disabled || trigger.hidden ? byId('run-from-meet') : trigger).focus();
+    if (!auto) (trigger.disabled || trigger.hidden ? byId('run-from-meet') : trigger).focus();
   }
 }
 
@@ -880,11 +954,16 @@ runAgent.addEventListener('change', () => {
   clearListenSetupWarning();
   renderSavedPlaybooks();
 });
-runPlaybook.addEventListener('change', () => {
-  if (localRun() && !listening?.active) setMeetFlowVisible(false);
-  updateControls();
+runPlaybook.addEventListener('change', updateControls);
+for (const input of locationInputs) input.addEventListener('change', updateControls);
+meetSteps.forEach((step, index) => step.querySelector('.step-change')?.addEventListener('click', () => {
+  openStep = openStep === index ? -1 : index;
+  renderMeetSteps();
+}));
+byId('meet-here').addEventListener('click', () => {
+  miaHere = meetLink;
+  renderMeetSteps();
 });
-runLocation.addEventListener('change', updateControls);
 pacingEnabled.addEventListener('change', savePacing);
 pacingSeconds.addEventListener('change', savePacing);
 byId('run-start').addEventListener('click', () => {

@@ -90,12 +90,12 @@ If you signed in while recording, choose a **Login** before saving. After the sa
 
 ### Let Mia start it from Google Meet
 
-Click **Run a playbook**, choose an agent, and open **Run from Google Meet**. It shows four numbered steps. Each step has its own status line, and the numbers are a guide: every button stays usable in any order.
+Click **Run a playbook**, choose an agent, and open **Run from Google Meet**. It guides you through four steps. Only the current step is open; finished steps collapse to one line with **Change**, and later steps unlock in order.
 
-1. **Where Mia runs:** set **Run from Meet in** to **My browser (share a tab)** and confirm **Set up agent for my browser**.
-2. **Pick the meeting:** use the open meeting tab or paste the meeting link. If several rooms are open, paste the link for your room. Keep one tab open for the selected room.
-3. **Send Mia:** if Mia needs to join, click **Send Mia to Google Meet** and confirm the agent and meeting link. The status line starts with the agent's name; use **Refresh status** to check for admission. The request disables saved meeting audio and video. If Mia is already present, skip this step.
-4. **Share your demo tab and listen:** switch to the demo tab, click **Listen for Mia in Google Meet**, and share that tab in Meet yourself. The status reads "Listening on *your demo tab*".
+1. **Where Mia runs:** choose **My browser** and confirm **Set up agent for my browser**.
+2. **Meeting:** the open meeting tab is picked up on its own, or paste the meeting link. If several rooms are open, paste the link for your room. Keep one tab open for the selected room.
+3. **Bring Mia in:** click **Send Mia to Google Meet** and confirm the agent and meeting link, then admit her in Meet. The panel checks every few seconds until she is in; **Refresh status** checks right away. The request disables saved meeting audio and video. If Mia is already in the call, click **Mia is already here**.
+4. **Share and listen:** switch to the demo tab, click **Listen for Mia in Google Meet**, and share it in Meet yourself. A checklist shows the demo tab, the listening state and what to share, and the panel lists the playbook names Mia can run.
 
 Then ask Mia for the walkthrough. Mia posts `run <name>` in the chat and the extension runs it in the shared tab. Click **Stop listening** when you are done.
 
@@ -109,7 +109,7 @@ Then ask Mia for the walkthrough. Mia posts `run <name>` in the chat and the ext
 
 ### Let Mia run it in her own browser
 
-1. Under **Run from Google Meet**, step 1, set **Run from Meet in** to **MIA's browser (in a meeting)**. Step 4 then reads **Ask Mia in the meeting**.
+1. Under **Run from Google Meet**, step 1, choose **MIA's browser**. Step 4 then reads **Ask Mia**.
 2. If you set the agent up for your browser before, click **Set up agent for MIA's browser** and confirm.
 3. In the Google Meet call, ask Mia to show the playbook. [MeetStream screen tools](https://docs.meetstream.ai/guides/features/mia-screen-sharing-and-custom-agents)
 

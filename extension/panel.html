@@ -61,46 +61,70 @@
       <ul id="run-say" aria-live="polite" hidden></ul>
       <section class="meet-controls" id="meet-flow" aria-label="Run from Google Meet" hidden>
         <ol class="meet-steps">
-          <li aria-labelledby="meet-step-where">
-            <h3 id="meet-step-where">Where Mia runs</h3>
-            <label>Run from Meet in
-              <select class="select" id="run-location">
-                <option value="local" selected>My browser (share a tab)</option>
-                <option value="meeting">MIA's browser (in a meeting)</option>
-              </select>
-            </label>
-            <button class="btn" id="setup-run-agent" type="button" disabled>Set up agent for my browser</button>
-            <p id="setup-run-status" role="status" data-state="neutral"></p>
-          </li>
-          <li aria-labelledby="meet-step-meeting">
-            <h3 id="meet-step-meeting">Pick the meeting</h3>
-            <label>Meeting source
-              <select class="select" id="meet-source" aria-describedby="meet-target">
-                <option value="open">Use an open Meet tab</option>
-                <option value="link">Paste a Google Meet link</option>
-              </select>
-            </label>
-            <label id="meet-link-label" hidden>Google Meet link
-              <input class="input" id="meet-link" type="url" autocomplete="off" spellcheck="false" aria-describedby="meet-target">
-            </label>
-            <p id="meet-target" class="helper" role="status"></p>
-          </li>
-          <li aria-labelledby="meet-step-send">
-            <h3 id="meet-step-send">Send Mia</h3>
-            <div class="actions">
-              <button class="btn btn-primary" id="meet-send" type="button" disabled>Send Mia to Google Meet</button>
-              <button class="btn" id="meet-refresh" type="button" hidden>Refresh status</button>
+          <li class="meet-step" aria-labelledby="meet-step-where">
+            <span class="step-dot" aria-hidden="true">1</span>
+            <div class="step-head"><h3 id="meet-step-where">Where Mia runs</h3><button class="btn-link step-change" type="button" aria-expanded="false">Change</button></div>
+            <p class="step-summary helper"></p>
+            <div class="step-content">
+              <fieldset class="choices">
+                <legend>Run from Meet in</legend>
+                <label class="choice"><input type="radio" name="run-location" value="local" checked>
+                  <span><strong>My browser</strong><small>Replays here and you share it in Meet. Works with sign-ins and multi-tab playbooks.</small></span></label>
+                <label class="choice"><input type="radio" name="run-location" value="meeting">
+                  <span><strong>MIA's browser</strong><small>Mia opens her own cloud browser and shares it. Nothing to share from your side.</small></span></label>
+              </fieldset>
+              <button class="btn btn-primary" id="setup-run-agent" type="button" disabled>Set up agent for my browser</button>
+              <p id="setup-run-status" role="status" data-state="neutral"></p>
             </div>
-            <p id="meet-launch-line"><span id="meet-launch-agent"></span><span id="meet-launch-status" role="status" data-state="neutral"></span></p>
-            <p id="meet-launch-error" role="alert" data-state="error"></p>
           </li>
-          <li aria-labelledby="meet-step-listen">
-            <h3 id="meet-step-listen">Share your demo tab and listen</h3>
-            <p class="helper" id="meet-share">Open the demo tab you want to share, click Listen, then share that tab in Meet. For a My Browser playbook, share the whole window instead, with the meeting in another window.</p>
-            <p class="helper" id="run-meeting" hidden>In the meeting, ask Mia to show it.</p>
-            <button class="btn" id="meet-listen" type="button">Listen for Mia in Google Meet</button>
-            <p id="meet-status" role="status"></p>
-            <p id="meet-notice" role="status" data-state="neutral"></p>
+          <li class="meet-step" aria-labelledby="meet-step-meeting">
+            <span class="step-dot" aria-hidden="true">2</span>
+            <div class="step-head"><h3 id="meet-step-meeting">Meeting</h3><button class="btn-link step-change" type="button" aria-expanded="false">Change</button></div>
+            <p class="step-summary helper"></p>
+            <div class="step-content">
+              <label>Meeting source
+                <select class="select" id="meet-source" aria-describedby="meet-target">
+                  <option value="open">Use an open Meet tab</option>
+                  <option value="link">Paste a Google Meet link</option>
+                </select>
+              </label>
+              <label id="meet-link-label" hidden>Google Meet link
+                <input class="input" id="meet-link" type="url" autocomplete="off" spellcheck="false" aria-describedby="meet-target">
+              </label>
+              <p id="meet-target" class="helper" role="status"></p>
+            </div>
+          </li>
+          <li class="meet-step" aria-labelledby="meet-step-send">
+            <span class="step-dot" aria-hidden="true">3</span>
+            <div class="step-head"><h3 id="meet-step-send">Bring Mia in</h3><button class="btn-link step-change" type="button" aria-expanded="false">Change</button></div>
+            <p class="step-summary helper"></p>
+            <div class="step-content">
+              <p class="helper">Mia joins as a guest. Admit her in Meet.</p>
+              <div class="actions">
+                <button class="btn btn-primary" id="meet-send" type="button" disabled>Send Mia to Google Meet</button>
+                <button class="btn" id="meet-here" type="button">Mia is already here</button>
+                <button class="btn" id="meet-refresh" type="button" hidden>Refresh status</button>
+              </div>
+              <p id="meet-launch-line"><span id="meet-launch-agent"></span><span id="meet-launch-status" role="status" data-state="neutral"></span></p>
+              <p id="meet-launch-error" role="alert" data-state="error"></p>
+            </div>
+          </li>
+          <li class="meet-step" aria-labelledby="meet-step-listen">
+            <span class="step-dot" aria-hidden="true">4</span>
+            <div class="step-head"><h3 id="meet-step-listen">Share and listen</h3></div>
+            <p class="step-summary helper"></p>
+            <div class="step-content">
+              <ul class="checklist" id="meet-share">
+                <li id="check-tab"></li>
+                <li id="check-listen"></li>
+                <li id="check-share"></li>
+              </ul>
+              <p class="helper" id="run-meeting" hidden>In the meeting, ask Mia to show it.</p>
+              <button class="btn" id="meet-listen" type="button">Listen for Mia in Google Meet</button>
+              <p id="meet-status" role="status"></p>
+              <p id="meet-notice" role="status" data-state="neutral"></p>
+              <p class="say-box" id="meet-ask" hidden></p>
+            </div>
           </li>
         </ol>
       </section>
