@@ -1,6 +1,6 @@
 import { makeStep } from './lib/recorder.js';
 import { allowsHost, clearCredential, credentialKey, keepCredential, loginNamePattern, logInsUrl, singleSignIn, takeCredential } from './lib/logins.js';
-import { launchKey, meetingCode, meetingTabCode, meetingTabsQuery, refreshMeetingStatus, resolveMeeting, sendToMeeting } from './lib/meet-launch.js';
+import { launchKey, inMeeting, meetingCode, meetingTabsQuery, refreshMeetingStatus, resolveMeeting, sendToMeeting } from './lib/meet-launch.js';
 import { validatePlaybook, webUrl } from './core/playbook.js';
 import { assertOutsideMeeting, cancelledOrFailed, isMeetingPage, navigationStop, normalizePacing, pacingSetting,
   replay } from './lib/runner.js';
@@ -36,11 +36,11 @@ async function attachToMeeting(listener) {
   const [injection] = await chrome.scripting.executeScript({
     target: { tabId, documentIds: [documentId] }, files: ['lib/meet.js'], world: 'ISOLATED', injectImmediately: true
   });
-  if (injection?.frameId !== 0) throw new Error('Could not listen in the Google Meet tab.');
+  if (injection?.frameId !== 0) throw new Error('Could not listen in the meeting tab.');
   const attached = await chrome.tabs.sendMessage(tabId, {
     kind: 'meet.attach', listenerId: listener.id, names: listener.playbookNames
   }, { documentId });
-  if (!attached) throw new Error('Could not listen in the Google Meet tab.');
+  if (!attached) throw new Error('Could not listen in the meeting tab.');
 }
 
 async function startListening(agent, source) {
@@ -58,17 +58,17 @@ async function startListening(agent, source) {
   const tabs = await chrome.tabs.query(meetingTabsQuery);
   const link = resolveMeeting(source, tabs);
   const code = meetingCode(link);
-  const meetings = tabs.filter(tab => meetingTabCode(tab) === code);
-  if (!meetings.length) throw new Error('Open the selected Google Meet room in a tab before listening.');
-  if (meetings.length !== 1) throw new Error('Leave exactly one Google Meet meeting tab open.');
+  const meetings = tabs.filter(tab => [tab.url, tab.pendingUrl].filter(Boolean).every(url => inMeeting(url, code)));
+  if (!meetings.length) throw new Error('Open the selected meeting in a tab before listening.');
+  if (meetings.length !== 1) throw new Error('Leave exactly one tab open for this meeting.');
   const [meeting] = meetings;
   const frame = await chrome.webNavigation.getFrame({ tabId: meeting.id, frameId: 0 });
-  if (!frame?.documentId || meetingCode(frame.url) !== code) {
-    throw new Error('Wait for the Google Meet tab to finish opening.');
+  if (!frame?.documentId || !inMeeting(frame.url, code)) {
+    throw new Error('Wait for the meeting tab to finish opening.');
   }
   const listener = {
     active: true, id: crypto.randomUUID(), demoTabId: demo.id, demoTitle: demo.title || 'Untitled tab', meetTabId: meeting.id,
-    code, documentId: frame.documentId, agentId: agent.AgentConfigID,
+    code, link, documentId: frame.documentId, agentId: agent.AgentConfigID,
     playbookNames: [...new Set([...agent.Agent.playbooks, ...routes].map(playbook => playbook.name))], recent: {}
   };
   await attachToMeeting(listener);
@@ -106,11 +106,11 @@ async function onListeningNavigation(details, reinject) {
   const listener = await getListening();
   if (!listener?.active) return;
   if (details.tabId === listener.demoTabId && isMeetingPage(details.url)) {
-    return stopListening(listener, 'Stopped listening because the demo tab opened Google Meet.');
+    return stopListening(listener, 'Stopped listening because the demo tab opened a meeting.');
   }
   if (details.tabId !== listener.meetTabId) return;
-  if (meetingCode(details.url) !== listener.code) {
-    return stopListening(listener, 'Stopped listening because the Meet tab left the meeting.');
+  if (!inMeeting(details.url, listener.code)) {
+    return stopListening(listener, 'Stopped listening because the meeting tab left the meeting.');
   }
   if (reinject && details.documentId !== listener.documentId) {
     const next = { ...listener, documentId: details.documentId };
@@ -120,7 +120,7 @@ async function onListeningNavigation(details, reinject) {
     } catch {
       const current = await chrome.webNavigation.getFrame({ tabId: listener.meetTabId, frameId: 0 }).catch(() => null);
       if (current?.documentId === details.documentId) {
-        await stopListening(listener, 'Stopped listening because the Meet page could not be observed.');
+        await stopListening(listener, 'Stopped listening because the meeting page could not be observed.');
       }
     }
   }
@@ -130,7 +130,7 @@ async function runFromMeeting({ name, listenerId }, sender) {
   const request = await enqueue(async () => {
     const listener = await getListening();
     if (!listener?.active || listener.id !== listenerId || sender.frameId !== 0 || sender.tab?.id !== listener.meetTabId ||
-        sender.documentId !== listener.documentId || meetingCode(sender.url) !== listener.code ||
+        sender.documentId !== listener.documentId || !inMeeting(sender.url, listener.code) ||
         !listener.playbookNames.includes(name)) return;
     if ((await getRecording())?.active) return stopListening(listener, 'Stopped listening because recording started.');
     const now = Date.now();
@@ -179,7 +179,7 @@ async function runFromMeeting({ name, listenerId }, sender) {
       }
       const demo = await chrome.tabs.get(listener.demoTabId);
       if ([demo.url, demo.pendingUrl].some(isMeetingPage)) {
-        return stopListening(listener, 'Stopped listening because the demo tab opened Google Meet.');
+        return stopListening(listener, 'Stopped listening because the demo tab opened a meeting.');
       }
       if (!webUrl(demo.url)) {
         return publishListening({ ...listener, notice: 'Open an HTTP or HTTPS page in the demo tab to run a walkthrough.' });
@@ -743,7 +743,7 @@ chrome.webNavigation.onCreatedNavigationTarget.addListener(details => {
     const index = recording.steps.findIndex(step => step.gestureId === link.gestureId);
     if (index < 0) return;
     if (isMeetingPage(link.url)) {
-      recording.routeError = 'Google Meet tabs cannot be recorded as part of a walkthrough.';
+      recording.routeError = 'Meeting tabs cannot be recorded as part of a walkthrough.';
       return stop(recording, recording.routeError);
     }
     if (recording.tabCount === 1) {

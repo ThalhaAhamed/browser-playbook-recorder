@@ -106,28 +106,40 @@ In **Options**, choose Anthropic (Claude), OpenAI, Google (Gemini), or xAI (Grok
 
 The selected provider receives the recorded target description, page title and URL without its query or fragment, and short labels and attributes for the candidates. Password fields, current field values, and text from type steps are excluded. Use the option only on pages whose visible labels you can share with the selected provider. A missing target usually costs one API call billed to your own key with that provider. A Claude compatibility retry can add a request. Each provider's key and model stay in this browser when you switch providers. Turn the checkbox off to stop future calls, or select **Clear key** to remove the selected provider's local key.
 
-### Let Mia start it from Google Meet
+### Let Mia start it from a meeting
 
-Click **Run a playbook**, choose an agent, and open **Run from Google Meet**. It guides you through four steps. Only the current step is open; finished steps collapse to one line with **Change**, and later steps unlock in order.
+Supported meetings, in their browser clients only (the extension cannot run in the Zoom or Teams desktop apps):
+
+| Platform | Links and tabs | Share the demo |
+|---|---|---|
+| Google Meet | `https://meet.google.com/abc-defg-hij` | **Present now** → **A tab** (or **A window** for multi-tab playbooks) |
+| Zoom | `https://<name>.zoom.us/j/<id>?pwd=…`, or the web client tab `https://app.zoom.us/wc/<id>/join` | **Share Screen** in the web client → Chrome **Tab** (or **Window**) |
+| Microsoft Teams | `https://teams.microsoft.com/l/meetup-join/…`, `https://teams.microsoft.com/meet/<id>?p=…`, `https://teams.live.com/meet/<id>?p=…` | **Share** in the web client → Chrome **Tab** (or **Window**) |
+
+The extension sends MeetStream the invite link with only the parts needed to join: Zoom's `pwd`, Teams' `p` passcode, or the organizer `context`. The panel shows the link without them. Zoom needs your Zoom Meeting SDK app saved in MeetStream, and some Teams organizations block guest bots. See MeetStream's [Zoom](https://docs.meetstream.ai/guides/platforms/zoom) and [Teams](https://docs.meetstream.ai/guides/platforms/microsoft-teams) guides. After joining, the Teams web app can change its address, so a listening Teams tab only has to stay on Teams.
+
+Click **Run a playbook**, choose an agent, and open **Run from a meeting**. It guides you through four steps. Only the current step is open; finished steps collapse to one line with **Change**, and later steps unlock in order.
 
 1. **Where Mia runs:** choose **My browser** and confirm **Set up agent for my browser**.
-2. **Meeting:** the open meeting tab is picked up on its own, or paste the meeting link. If several rooms are open, paste the link for your room. Keep one tab open for the selected room.
-3. **Bring Mia in:** click **Send Mia to Google Meet** and confirm the agent and meeting link, then admit her in Meet. The panel checks every few seconds until she is in; **Refresh status** checks right away. The request disables saved meeting audio and video. If Mia is already in the call, click **Mia is already here**.
-4. **Share and listen:** switch to the demo tab, click **Listen for Mia in Google Meet**, and share it in Meet yourself. A checklist shows the demo tab, the listening state and what to share, and the panel lists the playbook names Mia can run.
+2. **Meeting:** the open meeting tab is picked up on its own, or paste the meeting link. The panel names the detected platform. If several meetings are open, paste the link for yours. Keep one tab open for the selected meeting.
+3. **Bring Mia in:** click **Send Mia to the meeting** and confirm the agent and meeting link, then admit her from the lobby or waiting room. The panel checks every few seconds until she is in; **Refresh status** checks right away. The request disables saved meeting audio and video. If Mia is already in the call, click **Mia is already here**.
+4. **Share and listen:** switch to the demo tab, click **Listen for Mia in the meeting**, and share it in the meeting yourself. A checklist shows the demo tab, the listening state and what to share, and the panel lists the playbook names Mia can run.
 
 Then ask Mia for the walkthrough. Mia posts `run <name>` in the chat and the extension runs it in the shared tab. Click **Stop listening** when you are done.
 
-**Multi-tab (My Browser) playbooks from Meet:** Mia can run these too. **Set up agent for my browser** adds your My Browser playbook names to Mia's list, so click it again after saving a new one. The playbook starts in the demo tab and opens its other tabs in the same window. Participants see only what you share, so:
+**Multi-tab (My Browser) playbooks from a meeting:** Mia can run these too. **Set up agent for my browser** adds your My Browser playbook names to Mia's list, so click it again after saving a new one. The playbook starts in the demo tab and opens its other tabs in the same window. Participants see only what you share, so:
 
-- Move the Meet call to its own Chrome window first (drag its tab out).
-- In Meet's share dialog, choose **Window** and pick the demo window, not a single tab.
+- Move the meeting to its own Chrome window first (drag its tab out).
+- In the meeting's share dialog, choose **Window** and pick the demo window, not a single tab.
 - Everything in that window is visible while you share, so keep only the demo tabs in it.
 
 > **Warning:** while listening is on, anyone in the meeting who types `run <name>` in the chat can start that saved playbook. Turn listening off when you don't need it.
 
 ### Let Mia run it in her own browser
 
-1. Under **Run from Google Meet**, step 1, choose **MIA's browser**. Step 4 then reads **Ask Mia**.
+This mode is Google Meet only: MeetStream's built-in screen tool supports only Google Meet.
+
+1. Under **Run from a meeting**, step 1, choose **MIA's browser**. Step 4 then reads **Ask Mia**.
 2. If you set the agent up for your browser before, click **Set up agent for MIA's browser** and confirm.
 3. In the Google Meet call, ask Mia to show the playbook. [MeetStream screen tools](https://docs.meetstream.ai/guides/features/mia-screen-sharing-and-custom-agents)
 
@@ -252,7 +264,7 @@ The tests are offline. They use mocked API responses and a local page for Chrome
 | A site ignores clicks during a run | Some sites ignore clicks that a script makes. Edit or delete that step, or run it in **MIA's browser**. |
 | The playbook name is rejected | Use 1–40 lowercase letters, digits, `-` or `_`, starting with a letter or digit, for example `billing-demo`. |
 | "Filled in, but the save could not be confirmed" | Open the agent's Logins tab. If the login does not show a saved password, click **Save password**. |
-| Run is refused in a Meet tab | Switch to the tab you want to show. The extension never runs inside the Google Meet tab. |
+| Run is refused in a meeting tab | Switch to the tab you want to show. The extension never runs inside a Google Meet, Zoom, or Teams meeting tab. |
 | Something broke after you updated the code | Run `node extension/build.mjs`, click the reload icon on the extension in `chrome://extensions`, and reload your open tabs. |
 
 ## Contributing

@@ -20,7 +20,7 @@ async function launchExtension(t) {
     pipe: true,
     timeout: 15_000,
     enableExtensions: true,
-    args: ['--host-resolver-rules=MAP meetstream.ai ~NOTFOUND,MAP *.meetstream.ai ~NOTFOUND,MAP meet.google.com ~NOTFOUND',
+    args: ['--host-resolver-rules=MAP meetstream.ai ~NOTFOUND,MAP *.meetstream.ai ~NOTFOUND,MAP meet.google.com ~NOTFOUND,MAP *.zoom.us ~NOTFOUND,MAP zoom.us ~NOTFOUND,MAP teams.microsoft.com ~NOTFOUND,MAP teams.live.com ~NOTFOUND',
       '--no-proxy-server',
       ...(branded ? [] : [`--load-extension=${extension}`])]
   });
@@ -867,7 +867,7 @@ async function saveAndSelectRoute(panel) {
   await panel.waitForFunction(() => !document.getElementById('save').disabled, storedStep);
   assert.equal(await panel.$eval('#save', button => button.textContent), 'Save to My Browser');
   await panelPress(panel, 'save');
-  await waitPanelText(panel, '#save-status', 'Playbook saved to My Browser. Find it in the Run picker. To run it from Google Meet, set up the agent for my browser again.');
+  await waitPanelText(panel, '#save-status', 'Playbook saved to My Browser. Find it in the Run picker. To run it from a meeting, set up the agent for my browser again.');
   await panel.reload();
   await panel.waitForSelector('#run-playbook option[value="local:local-route"]');
   await panel.select('#run-playbook', 'local:local-route');
@@ -1782,16 +1782,17 @@ test('can restore an agent backup without a recording', { timeout: 45_000 }, asy
 async function interceptMeetingFixture(tab, body = '<h1>Meeting fixture</h1>') {
   await tab.setRequestInterception(true);
   tab.on('request', request => {
-    if (new URL(request.url()).hostname === 'meet.google.com') {
+    const { hostname } = new URL(request.url());
+    if (['meet.google.com', 'teams.microsoft.com', 'teams.live.com'].includes(hostname) || hostname.endsWith('.zoom.us')) {
       return request.respond({ status: 200, contentType: 'text/html', body });
     }
     return request.continue();
   });
 }
 
-async function openMeetingFixture(tab) {
+async function openMeetingFixture(tab, url = meetingUrl) {
   await interceptMeetingFixture(tab);
-  await tab.goto(meetingUrl);
+  await tab.goto(url);
 }
 
 test('refuses to start a playbook in a Google Meet tab', { timeout: 45_000 }, async t => {
@@ -1822,7 +1823,7 @@ test('refuses to continue a paused playbook in a Google Meet tab', { timeout: 45
   assert.equal(await run.tab.$eval('h1', node => node.textContent), 'Meeting fixture');
 });
 
-async function setupMeetListener(t, { prepare, routes, checkSetup = false, waitForTarget = false } = {}) {
+async function setupMeetListener(t, { prepare, routes, checkSetup = false, waitForTarget = false, url } = {}) {
   const steps = [{ type: 'click', selector: '#ready' }];
   if (waitForTarget) steps.unshift({ type: 'wait_for', selector: '#unblock' });
   const run = await setupRunner(t, steps, () => `
@@ -1839,7 +1840,7 @@ async function setupMeetListener(t, { prepare, routes, checkSetup = false, waitF
       presenterPacing: { enabled: false, seconds: 0 } }), localPlaybookRoutes);
   }
   const meet = await run.browser.newPage();
-  await openMeetingFixture(meet);
+  await openMeetingFixture(meet, url);
   await prepare?.(meet);
   await run.tab.bringToFront();
   await run.press('run-from-meet');
@@ -2044,7 +2045,7 @@ test('Record and Run tabs isolate controls, preserve state, and keep the open Me
     const meeting = await run.browser.newPage();
     await openMeetingFixture(meeting);
     await run.press('run-from-meet');
-    await waitPanelText(panel, '#meet-target', meetingUrl);
+    await waitPanelText(panel, '#meet-target', 'Google Meet: ' + meetingUrl);
     await panel.select('#meet-source', 'link');
     await changeMeetLink(panel, meetingUrl + '?authuser=2');
     await panel.bringToFront();
@@ -2082,12 +2083,12 @@ test('Record and Run tabs isolate controls, preserve state, and keep the open Me
     await run.press('meet-send');
     await panel.waitForSelector('#confirm[open]', storedStep);
     await meeting.goto('https://meet.google.com/xyz-abcd-efg');
-    await waitPanelText(panel, '#meet-target', 'https://meet.google.com/xyz-abcd-efg');
+    await waitPanelText(panel, '#meet-target', 'Google Meet: https://meet.google.com/xyz-abcd-efg');
     await submitMeet(panel);
     await waitPanelText(panel, '#meet-launch-error', 'The meeting changed. Review the new link before sending.');
     assert.deepEqual(await botCalls(run), []);
     await meeting.goto(meetingUrl);
-    await waitPanelText(panel, '#meet-target', meetingUrl);
+    await waitPanelText(panel, '#meet-target', 'Google Meet: ' + meetingUrl);
 
     await run.press('meet-send');
     await panel.waitForSelector('#confirm[open]', storedStep);
@@ -2142,15 +2143,15 @@ test('pasted Meet source is explicit, prevents concurrent create, and retries an
     await interceptMeetingFixture(second);
     await second.goto('https://meet.google.com/xyz-abcd-efg');
     await run.press('run-from-meet');
-    await waitPanelText(panel, '#meet-target', 'Multiple Google Meet rooms are open. Paste the link for the room you want.');
+    await waitPanelText(panel, '#meet-target', 'Multiple meetings are open. Paste the link for the meeting you want.');
     assert.equal(await panel.$eval('#meet-send', button => button.disabled), true);
     await panel.select('#meet-source', 'link');
     await changeMeetLink(panel, 'https://meet.google.com/landing');
-    await waitPanelText(panel, '#meet-target', 'Enter a Google Meet link with a meeting code.');
+    await waitPanelText(panel, '#meet-target', 'Enter a Google Meet, Zoom, or Microsoft Teams link with a meeting code.');
     assert.equal(await panel.$eval('#meet-send', button => button.disabled), true);
     const pasted = room.toUpperCase() + '/?authuser=2#fragment';
     await changeMeetLink(panel, pasted);
-    await waitPanelText(panel, '#meet-target', room);
+    await waitPanelText(panel, '#meet-target', 'Google Meet: ' + room);
 
     const otherPanel = await browser.newPage();
     await otherPanel.evaluateOnNewDocument(() => {
@@ -2231,6 +2232,44 @@ test('clears the listening setup warning after selecting another agent', { timeo
   assert.equal(await run.panel.$eval('#meet-notice', node => node.textContent), '');
 });
 
+const teamsLink = 'https://teams.microsoft.com/l/meetup-join/19%3ameeting_NjQ4ZGQ3YTEtZmFrZS1maXh0dXJl%40thread.v2/0' +
+  '?context=' + encodeURIComponent(JSON.stringify({ Tid: '11111111-2222-3333-4444-555555555555' }));
+for (const { platform, url, target, inApp } of [
+  { platform: 'Zoom', url: 'https://app.zoom.us/wc/87150426398/join?pwd=fixturepass&fromPWA=1',
+    target: 'Zoom: https://zoom.us/j/87150426398', inApp: '/wc/87150426398/join?pwd=fixturepass' },
+  { platform: 'Microsoft Teams', url: teamsLink,
+    target: 'Microsoft Teams: https://teams.microsoft.com/l/meetup-join/19%3Ameeting_NjQ4ZGQ3YTEtZmFrZS1maXh0dXJl%40thread.v2/0',
+    inApp: '/v2/?meetingjoin=true' }
+]) {
+  test(`${platform} web client chat starts the demo and its tab is never used as the demo`, { timeout: 45_000 }, async t => {
+    const run = await setupMeetListener(t, { url });
+    if (!run) return;
+    // The passcode is sent to MeetStream but never shown in the panel.
+    await waitPanelText(run.panel, '#meet-target', target);
+    assert.equal(await run.panel.$eval('#check-share', node => node.textContent),
+      `In ${platform}: Share screen, choose Tab, then the demo tab.`);
+    assert.equal(await run.panel.$eval('#run-from-meet', node => node.textContent), 'Run from a meeting');
+    await openChat(run.meet, ['run other']);
+    await settleMeet(400);
+    await chatRow(run.meet, 'run local-runner');
+    await run.status('Finished');
+    assert.equal(await clickCount(run), 1);
+    assert.equal(await clickCount(run, '#other'), 0);
+    // The web client changes its URL in place after joining. The listener stays attached to the same meeting.
+    await run.meet.evaluate(path => history.pushState(null, '', path), inApp);
+    await settleMeet();
+    await chatRow(run.meet, 'run other');
+    await run.status('Finished');
+    assert.equal(await clickCount(run, '#other'), 1);
+    assert.equal(await run.panel.$eval('#meet-status', node => node.textContent), 'Listening on Demo fixture.');
+    await run.meet.bringToFront();
+    await run.press('meet-listen');
+    await waitPanelText(run.panel, '#meet-notice', 'Stopped listening.');
+    await run.press('meet-listen');
+    await waitPanelText(run.panel, '#meet-notice', meetingWarning);
+  });
+}
+
 test('listening for a pasted room requires that room to be open', { timeout: 45_000 }, async t => {
   const run = await setupMeetListener(t);
   if (!run) return;
@@ -2240,7 +2279,7 @@ test('listening for a pasted room requires that room to be open', { timeout: 45_
   await changeMeetLink(run.panel, 'https://meet.google.com/qwe-rtyu-iop');
   await run.tab.bringToFront();
   await run.press('meet-listen');
-  await waitPanelText(run.panel, '#meet-notice', 'Open the selected Google Meet room in a tab before listening.');
+  await waitPanelText(run.panel, '#meet-notice', 'Open the selected meeting in a tab before listening.');
   await popup(run.meet, 'run local-runner');
   await settleMeet();
   assert.equal(await clickCount(run), 0);
@@ -2358,7 +2397,7 @@ test('Meet flow opens one step at a time and checks admission automatically', { 
   await openMeetingFixture(meet);
   await run.tab.bringToFront();
   await run.press('run-from-meet');
-  await waitPanelText(panel, '#meet-target', meetingUrl);
+  await waitPanelText(panel, '#meet-target', 'Google Meet: ' + meetingUrl);
   const states = () => panel.$$eval('.meet-step', steps => steps.map(step => step.dataset.state));
   const open = () => panel.$$eval('.meet-step', steps => steps.map(step => !step.querySelector('.step-content').hidden));
   const summary = index => panel.$$eval('.meet-step .step-summary', nodes => nodes.map(node => node.textContent)).then(list => list[index]);
@@ -2383,7 +2422,7 @@ test('Meet flow opens one step at a time and checks admission automatically', { 
   await run.press('meet-here');
   assert.deepEqual(await states(), ['done', 'done', 'done', 'current']);
   assert.equal(await summary(2), 'Mia is already in the meeting');
-  assert.equal(await panel.$eval('#check-share', node => node.textContent), 'In Meet: Share screen, choose Tab, then the demo tab.');
+  assert.equal(await panel.$eval('#check-share', node => node.textContent), 'In Google Meet: Share screen, choose Tab, then the demo tab.');
 
   await mockBotRequests(run, [mockCreated], [{ code: 200, body: { bot_id: 'fixture-bot', status: 'InMeeting' } }]);
   await change(2);
@@ -2530,7 +2569,7 @@ test('stops listening when the Meet tab leaves the meeting or a paired tab close
   const run = await setupMeetListener(t);
   if (!run) return;
   await run.meet.goto(run.base + '/away');
-  await waitPanelText(run.panel, '#meet-notice', 'Stopped listening because the Meet tab left the meeting.');
+  await waitPanelText(run.panel, '#meet-notice', 'Stopped listening because the meeting tab left the meeting.');
   await run.meet.goto(meetingUrl);
   await run.tab.bringToFront();
   await run.press('meet-listen');
@@ -2543,7 +2582,7 @@ test('stops listening when the demo tab opens Meet or recording starts', { timeo
   const run = await setupMeetListener(t);
   if (!run) return;
   await openMeetingFixture(run.tab);
-  await waitPanelText(run.panel, '#meet-notice', 'Stopped listening because the demo tab opened Google Meet.');
+  await waitPanelText(run.panel, '#meet-notice', 'Stopped listening because the demo tab opened a meeting.');
   await run.tab.goto(run.base);
   await run.tab.bringToFront();
   await run.press('meet-listen');

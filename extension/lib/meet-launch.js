@@ -1,9 +1,72 @@
 const botsEndpoint = 'https://api.meetstream.ai/api/v1/bots';
-const meetOrigin = 'https://meet.google.com';
 const roomPattern = /^https:\/\/meet\.google\.com(?::443)?\/([a-z]{3}-[a-z]{4}-[a-z]{3})\/?(?:[?#][^\r\n]*)?$/i;
+const zoomPattern = /^https:\/\/(?:[a-z0-9-]+\.)?zoom\.us(?::443)?\/(?:j\/(\d{9,11})|wc\/(\d{9,11})\/join|wc\/join\/(\d{9,11}))\/?(?:\?([^#\r\n]*))?(?:#[^\r\n]*)?$/i;
+const teamsJoinPattern = /^https:\/\/teams\.microsoft\.com(?::443)?\/l\/meetup-join\/(19(?:%3a|:)meeting_[a-z0-9_-]{10,200}(?:%40|@)thread\.v2)\/(\d{1,3})\/?(?:\?([^#\r\n]*))?(?:#[^\r\n]*)?$/i;
+const teamsMeetPattern = /^https:\/\/(teams\.microsoft\.com|teams\.live\.com)(?::443)?\/meet\/(\d{9,20})\/?(?:\?([^#\r\n]*))?(?:#[^\r\n]*)?$/i;
+const teamsHosts = new Set(['teams.microsoft.com', 'teams.live.com']);
+const guid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+export const platformNames = { meet: 'Google Meet', zoom: 'Zoom', teams: 'Microsoft Teams' };
+
+function teamsContext(value) {
+  if (value === null) return '';
+  try {
+    const { Tid, Oid } = JSON.parse(value);
+    if (!guid.test(Tid) || (Oid !== undefined && !guid.test(Oid))) return;
+    return '?context=' + encodeURIComponent(JSON.stringify(Oid ? { Tid, Oid } : { Tid }));
+  } catch {
+    return undefined;
+  }
+}
+
+// Returns the platform, a meeting identity unique across platforms, and the link MeetStream needs to join.
+export function parseMeeting(value) {
+  if (typeof value !== 'string') return;
+  value = value.trim();
+  let match = roomPattern.exec(value);
+  if (match) {
+    const code = match[1].toLowerCase();
+    return { platform: 'meet', code, link: `https://meet.google.com/${code}` };
+  }
+  if ((match = zoomPattern.exec(value))) {
+    const id = match[1] ?? match[2] ?? match[3];
+    const pwd = new URLSearchParams(match[4] ?? '').get('pwd');
+    if (pwd !== null && !/^[A-Za-z0-9._-]{1,128}$/.test(pwd)) return;
+    // MeetStream asks for the /j/ invite link, also for web client links.
+    return { platform: 'zoom', code: 'zoom:' + id, link: `https://zoom.us/j/${id}` + (pwd ? `?pwd=${pwd}` : '') };
+  }
+  if ((match = teamsJoinPattern.exec(value))) {
+    const thread = decodeURIComponent(match[1]);
+    const context = teamsContext(new URLSearchParams(match[3] ?? '').get('context'));
+    if (context === undefined) return;
+    return { platform: 'teams', code: 'teams:' + thread,
+      link: `https://teams.microsoft.com/l/meetup-join/${encodeURIComponent(thread)}/${match[2]}${context}` };
+  }
+  if ((match = teamsMeetPattern.exec(value))) {
+    const passcode = new URLSearchParams(match[3] ?? '').get('p');
+    if (passcode !== null && !/^[A-Za-z0-9]{1,64}$/.test(passcode)) return;
+    return { platform: 'teams', code: 'teams:' + match[2],
+      link: `https://${match[1].toLowerCase()}/meet/${match[2]}` + (passcode ? `?p=${passcode}` : '') };
+  }
+}
 
 export function meetingCode(value) {
-  return typeof value === 'string' ? roomPattern.exec(value.trim())?.[1].toLowerCase() : undefined;
+  return parseMeeting(value)?.code;
+}
+
+export function meetingPlatform(value) {
+  return platformNames[parseMeeting(value)?.platform];
+}
+
+// The Teams web app can drop the meeting id from its URL after joining, so a Teams tab only has to stay on Teams.
+export function inMeeting(value, code) {
+  if (!code?.startsWith('teams:')) return meetingCode(value) === code;
+  if (meetingCode(value) === code) return true;
+  try {
+    const url = new URL(value);
+    return url.protocol === 'https:' && !url.port && !url.username && !url.password && teamsHosts.has(url.hostname);
+  } catch {
+    return false;
+  }
 }
 
 export function meetingTabCode(tab) {
@@ -13,18 +76,23 @@ export function meetingTabCode(tab) {
 
 export function resolveMeeting(source, tabs) {
   if (source?.kind === 'link') {
-    const code = meetingCode(source.value);
-    if (code) return `${meetOrigin}/${code}`;
-    throw new Error('Enter a Google Meet link with a meeting code.');
+    const meeting = parseMeeting(source.value);
+    if (meeting) return meeting.link;
+    throw new Error('Enter a Google Meet, Zoom, or Microsoft Teams link with a meeting code.');
   }
   if (source?.kind !== 'open') throw new Error('Choose a meeting source.');
-  const codes = new Set(tabs.map(meetingTabCode).filter(Boolean));
-  if (!codes.size) throw new Error('Open a Google Meet meeting tab or paste its link.');
-  if (codes.size > 1) throw new Error('Multiple Google Meet rooms are open. Paste the link for the room you want.');
-  return `${meetOrigin}/${[...codes][0]}`;
+  const links = new Map();
+  for (const tab of tabs) {
+    const code = meetingTabCode(tab);
+    if (code && !links.has(code)) links.set(code, parseMeeting(tab.url).link);
+  }
+  if (!links.size) throw new Error('Open a Google Meet, Zoom, or Microsoft Teams meeting tab or paste its link.');
+  if (links.size > 1) throw new Error('Multiple meetings are open. Paste the link for the meeting you want.');
+  return [...links.values()][0];
 }
 
-export const meetingTabsQuery = { url: `${meetOrigin}/*` };
+export const meetingTabsQuery = { url: ['https://meet.google.com/*', 'https://*.zoom.us/*',
+  'https://teams.microsoft.com/*', 'https://teams.live.com/*'] };
 export const launchKey = link => 'miaMeetLaunch:' + meetingCode(link);
 
 const statusByName = {

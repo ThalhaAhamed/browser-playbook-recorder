@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Run from a meeting** (was **Run from Google Meet**) also works with Zoom and Microsoft Teams meetings in their browser clients. The panel names the detected platform and hides meeting passcodes. Zoom and Teams tabs are never used as the demo tab.
+
 - Manual My Browser runs can opt in to **AI fallback** using their own key and model for Claude, OpenAI, Gemini, or Grok. A replacement for a missing target is used automatically, with confirmation before potentially destructive actions.
 - **Run from Google Meet** keeps checking Mia’s status after she joins. When she leaves or is removed, **Bring Mia in** becomes available again.
 - **Remember passwords in this browser** is an opt-in encrypted vault for My Browser sign-ins, restricted to each login's allowed domains. Turning it off clears the vault and its encryption key.

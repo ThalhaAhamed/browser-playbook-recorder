@@ -2,7 +2,10 @@ import { validatePlaybook } from './core/playbook.js';
 import { addPageSays, draftDescription, nextDescription } from './lib/describe.js';
 import { hasSignIn, loginNamePattern, newLoginFor, referencedLogins, singleSignIn } from './lib/logins.js';
 import { flattenRecording, localRoutesKey, reviewRoute, validateRoute } from './lib/local-routes.js';
-import { launchIsTerminal, launchKey, launchStatus, meetingTabsQuery, resolveMeeting } from './lib/meet-launch.js';
+import { launchIsTerminal, launchKey, launchStatus, meetingPlatform, meetingTabsQuery, resolveMeeting } from './lib/meet-launch.js';
+
+// Passcodes stay out of the panel, which may be visible in a shared window.
+const shownLink = link => link.split('?')[0];
 import { convertForReview, privateWarning } from './lib/review.js';
 import { normalizePacing, pacingSetting } from './lib/runner.js';
 import { availablePlaybookName, createAgentWithPlaybook, descriptionLength, descriptionLimit, descriptionTooLong,
@@ -286,7 +289,7 @@ function renderMeetLaunch() {
   const send = byId('meet-send');
   send.disabled = !meetLink || meetEntry === undefined || !selectedRunAgent() || Boolean(launchAction || acting || passwordSavePending()) ||
     Boolean(meetEntry && !terminal && !(retry && sameAgent));
-  send.textContent = retry && sameAgent ? 'Retry sending Mia' : 'Send Mia to Google Meet';
+  send.textContent = retry && sameAgent ? 'Retry sending Mia' : 'Send Mia to the meeting';
   const refresh = byId('meet-refresh');
   refresh.hidden = !meetEntry?.botId || terminal;
   refresh.disabled = Boolean(launchAction);
@@ -319,7 +322,7 @@ function renderMeetSteps() {
   const current = [...done, false].indexOf(false);
   const summaries = [
     local ? 'My browser · agent set up' : "MIA's browser · agent ready",
-    meetLink.replace(/^https:\/\//, '') + (meetSource.value === 'open' ? ' (open tab)' : ''),
+    shownLink(meetLink).replace(/^https:\/\//, '') + (meetSource.value === 'open' ? ' (open tab)' : ''),
     admitted ? 'Mia is in the meeting' : 'Mia is already in the meeting'
   ];
   if (meetSteps[openStep] && openStep >= current) openStep = -1;
@@ -341,9 +344,10 @@ function renderMeetSteps() {
   byId('check-tab').textContent = active ? `Demo tab: ${listening.demoTitle}` : 'Switch to the tab you want to show.';
   byId('check-listen').textContent = active ? 'Listening for Mia' : 'Click Listen.';
   for (const id of ['check-tab', 'check-listen']) byId(id).dataset.done = String(active);
+  const platform = meetingPlatform(meetLink) ?? 'the meeting';
   byId('check-share').textContent = localRun()
-    ? 'In Meet: Share screen, choose Window, then this Chrome window. Keep the meeting in another window.'
-    : 'In Meet: Share screen, choose Tab, then the demo tab.';
+    ? `In ${platform}: Share screen, choose Window, then this Chrome window. Keep the meeting in another window.`
+    : `In ${platform}: Share screen, choose Tab, then the demo tab.`;
   const names = [...new Set([...(Array.isArray(agent?.Agent?.playbooks) ? agent.Agent.playbooks : []),
     ...(local ? localRoutes : [])].map(item => item?.name).filter(Boolean))];
   const ask = byId('meet-ask');
@@ -356,7 +360,7 @@ async function updateMeetingTarget() {
   let hint;
   try {
     link = resolveMeeting(meetingSource(), openMeetTabs);
-    hint = link;
+    hint = `${meetingPlatform(link)}: ${shownLink(link)}`;
   } catch (error) {
     hint = error.message;
   }
@@ -429,7 +433,7 @@ function renderSavedPlaybooks(previous = savedPlaybooks[runPlaybook.value]?.name
 function renderListening(value) {
   listening = value;
   if (value?.active) {
-    const room = `https://meet.google.com/${value.code}`;
+    const room = value.link;
     if (meetLink !== room) {
       meetSource.value = 'link';
       meetLinkInput.value = room;
@@ -437,7 +441,7 @@ function renderListening(value) {
     }
     setMeetFlowVisible(true);
   }
-  byId('meet-listen').textContent = value?.active ? 'Stop listening' : 'Listen for Mia in Google Meet';
+  byId('meet-listen').textContent = value?.active ? 'Stop listening' : 'Listen for Mia in the meeting';
   byId('meet-status').textContent = value?.active ? `Listening on ${value.demoTitle}.` : '';
   const notice = value?.notice;
   const state = listenError || (notice && !notice.startsWith('Ignored:')) ? 'error'
@@ -759,7 +763,7 @@ function confirmChange(action, { config, before, after, template, name, addScree
   if (dialog.open) return Promise.resolve(false);
   const title = { new: 'Create a new agent?', existing: 'Add playbook to this agent?', restore: 'Restore last backup?',
     'setup-local': 'Set up agent for my browser?', 'setup-meeting': "Set up agent for MIA's browser?",
-    launch: 'Send Mia to Google Meet?', retry: 'Retry sending Mia to Google Meet?',
+    launch: `Send Mia to ${meetingPlatform(meetingLink)}?`, retry: `Retry sending Mia to ${meetingPlatform(meetingLink)}?`,
     password: `Save the password for "${loginName}" to ${agentName}'s Logins on the MeetStream dashboard?` };
   const label = { new: 'Create agent', existing: 'Add playbook', restore: 'Restore',
     'setup-local': 'Set up agent', 'setup-meeting': 'Set up agent', launch: 'Send Mia', retry: 'Retry send', password: 'Save' };
@@ -767,7 +771,7 @@ function confirmChange(action, { config, before, after, template, name, addScree
     'setup-local': 'Update the system prompt to send walkthrough commands in chat and enable chat input.' +
       (addScreen ? ' Add the screen tools for sending chat messages.' : ''),
     'setup-meeting': 'Remove the local walkthrough instructions from the system prompt and keep chat input enabled.',
-    launch: meetingLink, retry: meetingLink, password: ''
+    launch: shownLink(meetingLink ?? ''), retry: shownLink(meetingLink ?? ''), password: ''
   };
   byId('confirm-title').textContent = replacing ? 'Replace playbook on this agent?' : title[action];
   byId('confirm-agent').textContent = action === 'new' ? `Create ${name} using ${agentLabel(template)} as the template.` :
@@ -875,7 +879,7 @@ async function saveLocalRoute() {
       await storage.set({ [localRoutesKey]: [...routes, route] });
     });
     await forgetCredential();
-    setStatus('save-status', 'Playbook saved to My Browser. Find it in the Run picker. To run it from Google Meet, set up the agent for my browser again.', 'success');
+    setStatus('save-status', 'Playbook saved to My Browser. Find it in the Run picker. To run it from a meeting, set up the agent for my browser again.', 'success');
   } catch (error) {
     setStatus('save-status', error.message, 'error');
   } finally {
@@ -929,7 +933,7 @@ async function runMutation(action, trigger) {
       await rememberLogin(recordingId, rememberedLogin);
       const rearm = listening?.active && listening.agentId === id;
       setStatus('save-status', 'Playbook saved and verified.' +
-        (rearm ? ' Stop and restart Google Meet listening to use this playbook from chat.' : ''), 'success');
+        (rearm ? ' Stop and restart meeting listening to use this playbook from chat.' : ''), 'success');
       const agentName = agents.find(agent => agent.AgentConfigID === id)?.AgentName || 'Unnamed agent';
       renderPasswordReminders(id, agentName, referencedLogins(playbook), recordingId, recordedLogin);
       if (!referencedLogins(playbook).length) forgetCredential();

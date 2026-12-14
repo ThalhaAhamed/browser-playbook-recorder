@@ -39,7 +39,9 @@ export function assertOutsideMeeting(...urls) {
 
 export function isMeetingPage(value) {
   const url = webUrl(value);
-  return url?.protocol === 'https:' && url.hostname === 'meet.google.com';
+  if (url?.protocol !== 'https:') return false;
+  return ['meet.google.com', 'teams.microsoft.com', 'teams.live.com'].includes(url.hostname) ||
+    /^(?:[a-z0-9-]+\.)?zoom\.us$/.test(url.hostname) && /^\/(?:j|wc)\//.test(url.pathname);
 }
 
 function stepLabel(step) {
