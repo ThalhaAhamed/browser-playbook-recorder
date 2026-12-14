@@ -85,6 +85,12 @@ If you signed in while recording, choose a **Login** before saving. After the sa
 | Filled in, but the save could not be confirmed. Check the Logins tab. | Check that the login card shows the password as saved. If not, click **Save password**. |
 | Type the password on the Logins tab. | The extension could not fill the fields. Type the password and click **Save password**. |
 
+### Remember passwords in this browser
+
+This option in **Options** is off by default. Turn it on before recording, then choose a named login when reviewing the recording. Chrome keeps the credentials encrypted on this computer. A Run, Preview, or Google Meet walkthrough in **My Browser** fills a sign-in form only when the page and the form's POST destination are on the login's allowed hosts or their subdomains. Other sign-in flows pause for you to sign in.
+
+Anyone who can use this Chrome profile can run a remembered login. Turning the option off deletes the encrypted passwords and their key. The vault stays in the profile, separate from playbooks, exports, and the agent's saved password used by MIA's browser.
+
 ### Run it in your browser
 
 1. Open the tab where the walkthrough should run.
@@ -124,7 +130,7 @@ Then ask Mia for the walkthrough. Mia posts `run <name>` in the chat and the ext
 - **Records:** clicks, typing, page navigation, scrolling and a few keys (Enter, Tab, Escape and shortcuts), in the starting tab and in tabs opened from its links.
 - **Menus opened by hover:** a playbook cannot hover. A click on a link that can only be found by its position (for example inside a dropdown menu) is saved as **Open page** with that link's address.
 - **Saves blank:** passwords, one-time codes, PINs and card codes, when the recorder recognises the field from its type, name, label or autocomplete hint. Other fields keep typed values, so review a recording for secrets before saving.
-- **Sign-in password:** held in Chrome's memory for at most 10 minutes, only to fill the Logins tab. It never enters the recording.
+- **Sign-in password:** held in Chrome's memory for at most 10 minutes for the Logins tab and, if opted in, the local vault. It never enters the recording.
 - **Works only inside web pages** (HTTP and HTTPS), not on the desktop or in other apps.
 
 ## How it works

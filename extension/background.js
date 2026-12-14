@@ -1,11 +1,12 @@
 import { makeStep } from './lib/recorder.js';
-import { clearCredential, credentialKey, keepCredential, loginNamePattern, logInsUrl, singleSignIn, takeCredential } from './lib/logins.js';
+import { allowsHost, clearCredential, credentialKey, keepCredential, loginNamePattern, logInsUrl, singleSignIn, takeCredential } from './lib/logins.js';
 import { launchKey, meetingCode, meetingTabCode, meetingTabsQuery, refreshMeetingStatus, resolveMeeting, sendToMeeting } from './lib/meet-launch.js';
 import { validatePlaybook, webUrl } from './core/playbook.js';
 import { assertOutsideMeeting, cancelledOrFailed, isMeetingPage, navigationStop, normalizePacing, pacingSetting,
   replay } from './lib/runner.js';
 import { hasCurrentMyBrowserSetup, keySetting, miaClient } from './lib/save-browser.js';
 import { localRoutesKey, validateRoute } from './lib/local-routes.js';
+import { loginDomains, rememberGeneration, save as savePassword } from './lib/vault.js';
 
 const panel = chrome.runtime.getURL('panel.html');
 const storage = chrome.storage.session;
@@ -376,6 +377,19 @@ async function forgetCredential() {
   await chrome.alarms.clear(expiryAlarm).catch(() => {});
 }
 
+async function rememberRecordingLogin({ recordingId, login }) {
+  const recording = await getRecording();
+  if (!recording || recording.id !== recordingId || recording.active || recording.tabCount > 1 || recording.routeError ||
+      !singleSignIn(recording) || !loginNamePattern.test(login?.name ?? '')) return;
+  const { [credentialKey]: pending } = await storage.get(credentialKey);
+  if (!pending?.paired || !pending.vaultCapture || pending.recordingId !== recordingId ||
+      pending.field !== recording.passwordFields[0] || pending.expiresAt <= Date.now()) return;
+  const domains = loginDomains(login.allowed_domains);
+  if (!allowsHost(pending.vaultCapture.hostname, domains)) return;
+  await savePassword(login.name, { username: pending.username, password: pending.password, allowed_domains: domains },
+    pending.vaultCapture.generation);
+}
+
 async function discard() {
   const recording = await getRecording();
   if (recording?.active) await stop(recording);
@@ -490,6 +504,11 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
     }).then(() => reply({ ok: true }), error => reply({ error: error.message }));
     return true;
   }
+  if (fromPanel && message.kind === 'vault.remember') {
+    enqueue(() => rememberRecordingLogin(message)).then(() => reply({ ok: true }),
+      () => reply({ error: 'The password could not be remembered in this browser.' }));
+    return true;
+  }
   if (fromTab && sender.url?.startsWith(dashboard) && ['login.target', 'login.prefill', 'login.submit', 'login.prefilled'].includes(message.kind)) {
     enqueue(async () => {
       const target = (await storage.get(prefillTarget))[prefillTarget];
@@ -577,8 +596,11 @@ chrome.runtime.onConnect.addListener(port => {
       const recording = await getRecording();
       if (!recording?.active || recording.tabCount > 1 || !recordedTab(recording, sender.tab.id) ||
           sender.tab.windowId !== recording.windowId || message?.id !== recording.id) return;
-      // Held only for the dashboard prefill: never in the recording, local storage or logs.
-      await keepCredential(storage, message);
+      // The capture stays in session storage until it expires. Only the vault may persist it,
+      // encrypted after the user chooses a login.
+      const hostname = webUrl(sender.url)?.hostname;
+      const generation = hostname && message.paired === true ? await rememberGeneration().catch(() => null) : null;
+      await keepCredential(storage, { ...message, vaultCapture: generation ? { hostname, generation } : undefined });
       await chrome.alarms.create(expiryAlarm, { delayInMinutes: 10 });
     }).catch(() => {});
   });

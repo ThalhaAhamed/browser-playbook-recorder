@@ -2658,6 +2658,184 @@ const signInPage = url => url.split('?')[0] === '/signed-in'
   ? '<button id="continue-here" onclick="this.textContent = \'Clicked\'">Continue here</button>'
   : '<form action="/signed-in"><input type="password" required><button>Sign in</button></form>';
 
+async function recordVaultLogin(t, enabled) {
+  const username = 'vault-fixture@example.test';
+  const password = crypto.randomUUID();
+  let successfulSignIns = 0;
+  const recording = await startLocalRecording(t, (request, response) => {
+    if (request.method === 'POST') {
+      let body = '';
+      request.setEncoding('utf8');
+      request.on('data', chunk => { body += chunk; });
+      request.on('end', () => {
+        const fields = new URLSearchParams(body);
+        if (fields.get('username') !== username || fields.get('password') !== password) {
+          return response.writeHead(400).end('Sign-in failed');
+        }
+        successfulSignIns++;
+        response.writeHead(303, { Location: '/signed-in' }).end();
+      });
+      return;
+    }
+    if (request.url === '/signed-in') return response.end('<h1>Signed in</h1>');
+    const action = request.url === '/foreign-form' ? 'http://localhost:' + request.socket.localPort + '/signed-in' : '/signed-in';
+    response.end(`<form method="post" action="${action}">
+      <label>Username <input id="username" name="username" autocomplete="username"></label>
+      <label>Password <input id="password" name="password" type="password" autocomplete="current-password"></label>
+      <button>Sign in</button>
+    </form>`);
+  }, '/sign-in');
+  if (!recording) return;
+  const { browser, fixture, panel, url } = recording;
+  const options = await browser.newPage();
+  await options.goto(new URL('options.html', panel.url()).href);
+  const setOption = async value => {
+    await options.waitForSelector('#remember-passwords:enabled', storedStep);
+    if (await options.$eval('#remember-passwords', input => input.checked) !== value) {
+      await options.$eval('#remember-passwords', input => input.click());
+      await options.waitForFunction(async value => {
+        const input = document.getElementById('remember-passwords');
+        return !input.disabled && (await chrome.storage.local.get('rememberPasswords')).rememberPasswords === value;
+      }, storedStep, value);
+    }
+  };
+  await setOption(enabled);
+  await panel.evaluate(() => chrome.storage.local.set({ presenterPacing: { enabled: false, seconds: 0 } }));
+  await fixture.bringToFront();
+  await fixture.focus('#username');
+  await fixture.type('#username', username);
+  await fixture.keyboard.press('Tab');
+  await fixture.type('#password', password);
+  await Promise.all([fixture.waitForNavigation(), fixture.click('button')]);
+  assert.equal(successfulSignIns, 1);
+  await panel.waitForFunction(async () => (await chrome.storage.session.get('recording')).recording.steps
+    .some(step => step.type === 'navigate' && new URL(step.url).pathname === '/signed-in'), storedStep);
+  assert.deepEqual(await panel.evaluate(() => chrome.runtime.sendMessage({ kind: 'recorder.stop' })), { ok: true });
+  await panelPress(panel, 'show-record');
+  await panel.select('#login', '__new__');
+  await panel.$eval('#new-login', name => {
+    name.value = 'vault-login';
+    name.dispatchEvent(new Event('input', { bubbles: true }));
+    name.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  await panel.waitForSelector('#preview:enabled', storedStep);
+  assert.deepEqual(await panel.$$eval('#steps strong', titles => titles.map(title => title.textContent)), ['Open page', 'Log in']);
+  const preview = async status => {
+    const previous = await browser.pages();
+    await fixture.bringToFront();
+    await panelPress(panel, 'preview');
+    await waitPanelText(panel, '#preview-status', status);
+    return (await browser.pages()).find(page => !previous.includes(page));
+  };
+  return { panel, fixture, options, url, password, preview, setOption, signIns: () => successfulSignIns };
+}
+
+const passwordPause = 'Sign in on the page, then choose Continue';
+
+test('remembered passwords default off and recording leaves preview sign-in manual', { timeout: 45_000 }, async t => {
+  const run = await recordVaultLogin(t, false);
+  if (!run) return;
+  const preview = await run.preview(passwordPause);
+  assert.equal(await preview.$eval('#password', field => field.value.length), 0);
+  assert.equal(run.signIns(), 1);
+  assert.deepEqual(await run.panel.evaluate(() => chrome.storage.local.get(['rememberPasswords', 'passwordVault'])),
+    { rememberPasswords: false });
+});
+
+test('a recorded password is encrypted, fills only allowed sites, stays out of agent saves, and clears on opt-out',
+  { timeout: 45_000 }, async t => {
+    const run = await recordVaultLogin(t, true);
+    if (!run) return;
+    const { panel, fixture, password, url } = run;
+    await panel.waitForFunction(async () => Boolean((await chrome.storage.local.get('passwordVault')).passwordVault?.['vault-login']),
+      storedStep);
+    const encrypted = await panel.evaluate(async password => {
+      const stored = await chrome.storage.local.get(null);
+      const entry = stored.passwordVault['vault-login'];
+      const key = await new Promise((resolve, reject) => {
+        const request = indexedDB.open('playbook-password-vault');
+        request.onerror = () => reject(request.error);
+        request.onsuccess = () => {
+          const db = request.result;
+          const transaction = db.transaction('keys', 'readonly');
+          const key = transaction.objectStore('keys').get('aes-gcm');
+          transaction.oncomplete = () => { db.close(); resolve(key.result); };
+          transaction.onabort = () => { db.close(); reject(transaction.error); };
+        };
+      });
+      return { plaintext: JSON.stringify(stored).includes(password), ivLength: entry.iv.length,
+        encrypted: entry.ciphertext.length > 0, domains: entry.allowed_domains,
+        extractable: key.extractable, algorithm: key.algorithm.name };
+    }, password);
+    assert.deepEqual(encrypted, { plaintext: false, ivLength: 12, encrypted: true, domains: ['127.0.0.1'],
+      extractable: false, algorithm: 'AES-GCM' });
+
+    const preview = await run.preview('Finished');
+    assert.equal(new URL(preview.url()).pathname, '/signed-in');
+    assert.equal(run.signIns(), 2);
+
+    await panel.evaluate(() => {
+      const agents = [{ AgentConfigID: 'vault-template', AgentName: 'Fixture', Mode: 'pipeline',
+        Model: { provider: 'openai', model: 'fixture' }, Agent: {} }];
+      window.fixtureWrites = [];
+      globalThis.fetch = async (url, request) => {
+        if (url !== 'https://api.meetstream.ai/api/v1/mia') throw new Error('Unexpected fixture request');
+        if (request.method === 'GET') return Response.json({ agent_configs: agents });
+        if (request.method !== 'POST') throw new Error('Unexpected fixture method');
+        const payload = JSON.parse(request.body);
+        window.fixtureWrites.push(payload);
+        agents.push({ AgentConfigID: 'vault-created', AgentName: payload.agent_name, Agent: payload.agent });
+        return Response.json({ agent_config_id: 'vault-created' });
+      };
+      return chrome.storage.local.set({ apiKey: 'fixture-key' });
+    });
+    await panel.waitForSelector('#agent option[value="vault-template"]', storedStep);
+    await panel.select('#agent', 'vault-template');
+    await panel.type('#name', 'vault-playbook');
+    await panel.bringToFront();
+    await panelPress(panel, 'save');
+    await panel.waitForSelector('#confirm[open]', storedStep);
+    await panel.click('#confirm-action');
+    await panel.waitForFunction(() => ['error', 'success'].includes(document.getElementById('save-status').dataset.state),
+      storedStep);
+    const saveStatus = await panel.$eval('#save-status', status => status.textContent);
+    assert.match(saveStatus, /^Playbook saved and verified on /);
+    assert.equal(await panel.evaluate(() => window.fixtureWrites.length), 1);
+    assert.equal(await panel.evaluate(async password => {
+      const { recording } = await chrome.storage.session.get('recording');
+      const { convertForReview } = await import(chrome.runtime.getURL('lib/review.js'));
+      const exportData = convertForReview(recording, 'vault-login');
+      return JSON.stringify({ writes: window.fixtureWrites, recording, exportData }).includes(password);
+    }, password), false);
+
+    await panelPress(panel, 'show-run');
+    const mismatch = new URL(url);
+    mismatch.hostname = 'localhost';
+    for (const page of [mismatch.href, new URL('/foreign-form', url).href]) {
+      await fixture.goto(page);
+      await fixture.bringToFront();
+      assert.deepEqual(await panel.evaluate(() => chrome.runtime.sendMessage({
+        kind: 'runner.start', playbook: { name: 'mismatch', description: '', steps: [{ type: 'login', name: 'vault-login' }] }
+      })), { ok: true });
+      await waitPanelText(panel, '#run-status', passwordPause);
+      assert.equal(await fixture.$eval('#password', field => field.value.length), 0);
+      assert.equal(await fixture.$eval('#username', field => field.value.length), 0);
+      await panelPress(panel, 'run-stop');
+      await waitPanelText(panel, '#run-status', 'Stopped');
+    }
+    assert.equal(run.signIns(), 2);
+
+    await run.setOption(false);
+    assert.deepEqual(await panel.evaluate(async () => ({
+      stored: await chrome.storage.local.get(['rememberPasswords', 'passwordVault']),
+      keyExists: (await indexedDB.databases()).some(db => db.name === 'playbook-password-vault')
+    })), { stored: { rememberPasswords: false }, keyExists: false });
+    await panelPress(panel, 'show-record');
+    const manual = await run.preview(passwordPause);
+    assert.equal(await manual.$eval('#password', field => field.value.length), 0);
+    assert.equal(run.signIns(), 2);
+  });
+
 test('pauses on a sign-in page and continues after the user signs in', { timeout: 45_000 }, async t => {
   const run = await setupRunner(t, [
     { type: 'login', name: 'fixture-login' },

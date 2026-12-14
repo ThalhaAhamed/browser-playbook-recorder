@@ -770,6 +770,22 @@ function finishPasswordSave(item, status, message) {
 // A playbook saved without a login step needs no password prefill.
 const forgetCredential = () => chrome.runtime.sendMessage({ kind: 'login.forget' }).catch(() => {});
 
+function reviewedLoginMetadata() {
+  if (!singleSignIn(recording) || !reviewedLogin ||
+      !steps.some(step => step.type === 'login' && step.name === reviewedLogin)) return;
+  return selectLogin.value === newLoginValue ? newLoginFor(recording, reviewedLogin)
+    : agents.find(config => config.AgentConfigID === selectAgent.value)?.Agent?.logins
+      ?.find(candidate => candidate.name === reviewedLogin);
+}
+
+function rememberLogin(recordingId, login) {
+  if (!login) return;
+  return chrome.runtime.sendMessage({ kind: 'vault.remember', recordingId,
+    login: { name: login.name, allowed_domains: login.allowed_domains } }).catch(() => {});
+}
+
+const rememberReviewedLogin = () => rememberLogin(recording?.id, reviewedLoginMetadata());
+
 async function saveLocalRoute() {
   if (acting || byId('save').disabled) return;
   acting = true;
@@ -820,8 +836,10 @@ async function runMutation(action, trigger) {
         if (!loginNamePattern.test(newLoginName.value.trim())) throw new Error('Enter a valid new login name.');
         newLogin = newLoginFor(recording, newLoginName.value.trim());
       }
+      const rememberedLogin = reviewedLoginMetadata();
       if (action === 'new') {
         const result = await createAgentWithPlaybook(playbook, { ...args, newLogin, templateId: id, name: newAgentName.value.trim() || playbook.name });
+        await rememberLogin(recordingId, rememberedLogin);
         const toolWarning = toolCredentialsWarning(result.missingToolHeaders, { created: true });
         const savedMessage = `Playbook saved and verified on ${result.name} (${shortId(result.id)}).`;
         setStatus('save-status', toolWarning ? `${savedMessage} ${toolWarning}` : savedMessage, 'success');
@@ -830,6 +848,7 @@ async function runMutation(action, trigger) {
         return;
       }
       await savePlaybook(playbook, { ...args, newLogin, routes: localRoutes, replace: replacesPlaybook() });
+      await rememberLogin(recordingId, rememberedLogin);
       const rearm = listening?.active && listening.agentId === id;
       setStatus('save-status', 'Playbook saved and verified.' +
         (rearm ? ' Stop and restart Google Meet listening to use this playbook from chat.' : ''), 'success');
@@ -867,6 +886,7 @@ async function controlRunner(action, start) {
   renderRunner(runner);
   try {
     if (action === 'start') await pacingWrite;
+    if (start?.preview) await rememberReviewedLogin();
     const result = await chrome.runtime.sendMessage({
       kind: `runner.${action}`,
       ...(action === 'start' ? start ?? (localRun() ? { routeName: localRun().name } : { playbook: savedPlaybooks[runPlaybook.value] }) : {})
@@ -1030,8 +1050,14 @@ byId('redraft').addEventListener('click', () => {
   updateControls();
   descriptionWritten = false;
 });
-selectLogin.addEventListener('change', () => { renderNewLogin(); renderReview(); updateControls(); });
+selectLogin.addEventListener('change', () => {
+  renderNewLogin();
+  renderReview();
+  updateControls();
+  if (selectLogin.value !== newLoginValue) void rememberReviewedLogin();
+});
 newLoginName.addEventListener('input', () => { renderReview(); updateControls(); });
+newLoginName.addEventListener('change', () => void rememberReviewedLogin());
 // The Logins tab reports whether the password was saved, filled only, or not filled.
 chrome.runtime.onMessage.addListener(message => {
   if (message?.kind !== 'login.prefilled' || !message.requestId) return;

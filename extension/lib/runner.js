@@ -1,5 +1,7 @@
 import { webUrl } from '../core/playbook.js';
 import { makeStep } from './recorder.js';
+import { allowsHost } from './logins.js';
+import { load as loadPassword, rememberGeneration } from './vault.js';
 
 const timeout = 5_000;
 const targetTimeout = 15_000;
@@ -162,6 +164,9 @@ async function replayStep(tabId, step, next, signal, paced, windowId) {
     : stepTimeouts[step.type] ?? timeout;
   const deadline = Date.now() + stepTimeout;
   const frameOptions = { tabId, frameId: 0 };
+  const login = step.type === 'login';
+  const remembered = login ? await loadPassword(step.name) : null;
+  let loginSubmitted = false;
   let before;
   if (step.type === 'open') {
     await replayTab(tabId, windowId);
@@ -171,7 +176,7 @@ async function replayStep(tabId, step, next, signal, paced, windowId) {
     await chrome.tabs.update(tabId, { url: step.url });
   }
   let framesTried = 0;
-  const result = await poll(deadline, signal, async () => {
+  const attempt = async () => {
     const tab = await replayTab(tabId, windowId);
     if (tab.pendingUrl) return 'pending';
     if (windowId !== undefined && tab.url === 'about:blank') return 'pending';
@@ -179,7 +184,14 @@ async function replayStep(tabId, step, next, signal, paced, windowId) {
     const frame = await chrome.webNavigation.getFrame(frameOptions);
     if (!frame || (before?.documentId === frame.documentId && before?.url === frame.url)) return 'pending';
     assertOutsideMeeting(frame.url);
-    if (frame.errorOccurred) throw new Error('The page could not be opened.');
+    if (frame.errorOccurred) {
+      if (loginSubmitted) return 'pause';
+      throw new Error('The page could not be opened.');
+    }
+    const frameUrl = webUrl(frame.url);
+    const authorized = remembered && !loginSubmitted && allowsHost(new URL(tab.url).hostname, remembered.allowed_domains) &&
+      frameUrl && allowsHost(frameUrl.hostname, remembered.allowed_domains) &&
+      await rememberGeneration().catch(() => null) === remembered.generation;
     signal.throwIfAborted();
     const target = { tabId, documentIds: [frame.documentId] };
     const presentation = paced && ['click', 'open_tab', 'type'].includes(step.type) ? crypto.randomUUID() : null;
@@ -190,12 +202,15 @@ async function replayStep(tabId, step, next, signal, paced, windowId) {
     };
     if (presentation) signal.addEventListener('abort', cancel, { once: true });
     let injection;
+    const loginFields = authorized ? { username: remembered.username, password: remembered.password,
+      allowed_domains: remembered.allowed_domains, origin: frameUrl.origin } : null;
     try {
       [injection] = await chrome.scripting.executeScript({
-        target, func: actOnPage, args: [step, next, presentation], injectImmediately: true
+        target, func: actOnPage, args: [step, next, presentation, loginFields, loginSubmitted], injectImmediately: true
       });
     } catch (error) {
       signal.throwIfAborted();
+      if (authorized) return 'pause';
       const current = await chrome.webNavigation.getFrame(frameOptions);
       // If the browser never injected into this document, it is safe to try the next one.
       if (current?.documentId !== frame.documentId && /No (?:document|frame) with id/i.test(error.message)) {
@@ -225,11 +240,19 @@ async function replayStep(tabId, step, next, signal, paced, windowId) {
     if (injection?.result === 'http-error') throw new Error('The page returned an HTTP error.');
     if (injection?.result === 'invalid-selector') throw new Error('Invalid selector: ' + step.selector);
     if (injection?.result === 'invalid-link') throw new Error('The link to the next walkthrough tab changed.');
-    if (!injection?.result) throw new Error('The page could not complete the action.');
+    if (!injection?.result) {
+      if (login) return 'pause';
+      throw new Error('The page could not complete the action.');
+    }
     return injection.result;
-  });
+  };
+  let result = await poll(deadline, signal, attempt);
+  if (result === 'submitted') {
+    loginSubmitted = true;
+    result = await poll(Date.now() + timeout, signal, attempt);
+  }
   if (result !== 'pending') return result;
-  if (step.type === 'login') return 'pause';
+  if (login) return 'pause';
   throw new Error(await explainTimeout(tabId, step, stepTimeout));
 }
 
@@ -306,7 +329,7 @@ function cancelPresentation(id) {
 }
 
 // Runs in the main frame's isolated world. Return pending only before delivering an action.
-function actOnPage(step, next, presentation) {
+function actOnPage(step, next, presentation, remembered, loginSubmitted) {
   if (document.readyState === 'loading') return 'pending';
   function visible(node) {
     const { width, height } = node.getBoundingClientRect();
@@ -425,6 +448,38 @@ function actOnPage(step, next, presentation) {
       Object.getOwnPropertyDescriptor(prototype, 'value').set.call(field, value);
     }
     field.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+  }
+  function submitRememberedLogin(passwords) {
+    const [password] = passwords;
+    const form = password?.form;
+    if (passwords.length !== 1 || !form || password.matches(':disabled, [readonly], [autocomplete=new-password i]')) return 'pause';
+    const allowedForm = () => {
+      const destination = new URL(form.action);
+      const hostname = destination.hostname.toLowerCase().replace(/\.$/, '');
+      const target = form.getAttribute('target') ?? document.querySelector('base[target]')?.target ?? '';
+      // GET would expose the password in the URL. Do not submit into another tab or a different site.
+      return location.origin === remembered.origin && form.isConnected && password.form === form &&
+        form.method === 'post' && ['', '_self'].includes(target.toLowerCase()) &&
+        ['https:', location.protocol].includes(destination.protocol) && !destination.username && !destination.password &&
+        remembered.allowed_domains.some(domain => hostname === domain || hostname.endsWith('.' + domain));
+    };
+    if (!allowedForm()) return 'pause';
+    if (remembered.username) {
+      const fields = Array.from(form.elements).filter(field => field instanceof HTMLInputElement &&
+        field.matches('input:is([type=text], [type=email], [type=tel], :not([type])):not(:disabled, [readonly])') && visible(field));
+      const named = fields.filter(field => /user(?:name|.?id)?|e.?mail|login|account/i.test(
+        [field.autocomplete, field.name, field.id, ...accessibleNames(field)].join(' ')));
+      const candidates = named.length ? named : fields;
+      if (candidates.length !== 1) return 'pause';
+      typeValue(candidates[0], remembered.username);
+      candidates[0].dispatchEvent(new Event('change', { bubbles: true }));
+    }
+    if (!allowedForm() || !visible(password) || password.matches(':disabled, [readonly]')) return 'pause';
+    typeValue(password, remembered.password);
+    password.dispatchEvent(new Event('change', { bubbles: true }));
+    if (!allowedForm()) return 'pause';
+    HTMLFormElement.prototype.requestSubmit.call(form);
+    return 'submitted';
   }
   function finishTyping(field) {
     field.dispatchEvent(new Event('change', { bubbles: true }));
@@ -594,7 +649,19 @@ function actOnPage(step, next, presentation) {
     }
     case 'key': pressKeys(step.keys); break;
     case 'login': {
-      if ([...document.querySelectorAll('input[type=password]')].some(visible)) return 'pause';
+      const passwords = (remembered || loginSubmitted ? deepAll('input[type=password]')
+        : Array.from(document.querySelectorAll('input[type=password]'))).filter(visible);
+      if (loginSubmitted) {
+        if (performance.getEntriesByType('navigation')[0]?.responseStatus >= 400) return 'pause';
+        return passwords.length ? 'pending' : 'done';
+      }
+      if (passwords.length) {
+        try {
+          return remembered ? submitRememberedLogin(passwords) : 'pause';
+        } catch {
+          return 'pause';
+        }
+      }
       try {
         if (['click', 'type', 'wait_for'].includes(next?.type) && visibleTarget(next)) return 'done';
       } catch {

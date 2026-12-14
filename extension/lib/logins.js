@@ -5,6 +5,13 @@ export const loginNamePattern = /^[a-z0-9][a-z0-9_-]{0,39}$/;
 export const credentialKey = 'pendingCredential';
 const credentialLifetime = 10 * 60_000;
 
+export const normalizeHostname = hostname => hostname.toLowerCase().replace(/\.$/, '');
+
+export function allowsHost(hostname, domains) {
+  const host = normalizeHostname(hostname);
+  return domains.some(domain => host === domain || host.endsWith('.' + domain));
+}
+
 export const loginMetadata = login => Object.fromEntries(fields.filter(key => login?.[key] !== undefined).map(key => [key, login[key]]));
 
 export const referencedLogins = playbook =>
@@ -31,10 +38,11 @@ export function newLoginFor(recording, name) {
 export const logInsUrl = id => `https://app.meetstream.ai/agents?agent=${encodeURIComponent(id)}&tab=logins`;
 
 // Captured sign-in values stay in chrome.storage.session (memory only) under one key.
-export async function keepCredential(storage, { id, username, password, paired, field }, now = Date.now()) {
+export async function keepCredential(storage, { id, username, password, paired, field, vaultCapture }, now = Date.now()) {
   if (typeof password !== 'string' || !password) return;
   await storage.set({ [credentialKey]: { username: typeof username === 'string' ? username : '', password,
     paired: paired === true, recordingId: id, field: typeof field === 'string' ? field : undefined,
+    ...(vaultCapture ? { vaultCapture } : {}),
     expiresAt: now + credentialLifetime } });
 }
 

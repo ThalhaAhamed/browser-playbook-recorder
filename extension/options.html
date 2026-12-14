@@ -28,6 +28,12 @@
       <label><input id="focus-outline" type="checkbox"> Show focus outline</label>
       <p class="helper">Draws an orange ring around the button or field you clicked or tabbed to.</p>
     </section>
+    <section class="card" aria-labelledby="passwords-title">
+      <h2 id="passwords-title">Passwords</h2>
+      <label><input id="remember-passwords" type="checkbox" aria-describedby="remember-passwords-help" disabled> Remember passwords in this browser</label>
+      <p class="helper" id="remember-passwords-help">Off: runs in this browser pause for you to sign in. On: passwords you record are kept encrypted on this computer and filled only on that login's allowed sites. Anyone using this Chrome profile can still run them. Never saved to agents or exports. MIA's browser always uses the agent's saved password.</p>
+      <p id="remember-passwords-status" role="status" data-state="neutral" hidden></p>
+    </section>
   </main>
 </body>
 </html>
