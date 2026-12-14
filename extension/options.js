@@ -1,4 +1,7 @@
+import { focusOutlineSetting, followFocusOutline } from './lib/focus-outline.js';
 import { keySetting, miaClient } from './lib/save-browser.js';
+
+followFocusOutline();
 
 const storage = chrome.storage.local;
 const form = document.querySelector('#settings');
@@ -48,3 +51,7 @@ test.addEventListener('click', async () => {
 });
 
 render().catch(() => setStatus('Could not read the saved key.', 'error'));
+
+const outline = document.querySelector('#focus-outline');
+storage.get(focusOutlineSetting).then(stored => { outline.checked = stored[focusOutlineSetting] === true; });
+outline.addEventListener('change', () => storage.set({ [focusOutlineSetting]: outline.checked }));

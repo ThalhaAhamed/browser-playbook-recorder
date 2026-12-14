@@ -1385,6 +1385,25 @@ async function waitPanelText(panel, selector, expected) {
   }
 }
 
+test('the focus outline is off by default and an Options checkbox turns it on live', { timeout: 45_000 }, async t => {
+  const loaded = await launchExtension(t);
+  if (!loaded) return;
+  const { browser, extensionId } = loaded;
+  const panel = await browser.newPage();
+  await panel.goto(`chrome-extension://${extensionId}/panel.html`);
+  const outline = async () => {
+    await panel.bringToFront();
+    await panel.keyboard.press('Tab');
+    return panel.evaluate(() => document.activeElement !== document.body && getComputedStyle(document.activeElement).outlineStyle);
+  };
+  assert.equal(await outline(), 'none');
+  const options = await browser.newPage();
+  await options.goto(`chrome-extension://${extensionId}/options.html`);
+  await options.click('#focus-outline');
+  await panel.waitForFunction(() => document.documentElement.hasAttribute('data-focus-outline'));
+  assert.equal(await outline(), 'solid');
+});
+
 test('the dark-only theme meets contrast targets and fits a 320px viewport', { timeout: 45_000 }, async t => {
   const loaded = await launchExtension(t);
   if (!loaded) return;

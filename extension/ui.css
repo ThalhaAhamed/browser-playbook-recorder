@@ -147,7 +147,8 @@ p:empty { display: none; }
 .btn:disabled { background: var(--color-base-200); border-color: var(--color-base-300); color: var(--color-muted); cursor: default; }
 .input:hover, .textarea:hover, .select:hover { border-color: var(--color-muted); }
 a { color: var(--color-link); }
-:focus-visible { outline: 2px solid var(--color-link); outline-offset: 2px; }
+:focus-visible { outline: none; }
+[data-focus-outline] :focus-visible { outline: 2px solid var(--color-link); outline-offset: 2px; }
 
 @media (prefers-reduced-motion: reduce) {
   .btn, .input, .textarea, .select, #run-progress::-webkit-progress-value { transition: none; }

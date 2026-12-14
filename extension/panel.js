@@ -9,6 +9,9 @@ import { availablePlaybookName, createAgentWithPlaybook, descriptionLength, desc
   fitDescription, formatPlaybookName, hasMyBrowserBlock, keySetting, miaClient, restoreLastBackup, savePlaybook,
   setAgentRunMode, toolCredentialsWarning } from './lib/save-browser.js';
 import { shouldWarnAboutVision } from './lib/vision.js';
+import { followFocusOutline } from './lib/focus-outline.js';
+
+followFocusOutline();
 
 const byId = id => document.getElementById(id);
 const modeTabs = [...byId('playbook-mode').querySelectorAll('[role="tab"]')];
