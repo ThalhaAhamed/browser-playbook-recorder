@@ -3,6 +3,7 @@ import { hasSignIn } from './logins.js';
 import { convertForReview } from './review.js';
 
 export const localRoutesKey = 'localPlaybookRoutes';
+const tabSteps = ['open_tab', 'switch_tab', 'close_tab'];
 
 export function reviewRoute(recording) {
   if (recording.routeError) throw new Error(recording.routeError);
@@ -12,14 +13,14 @@ export function reviewRoute(recording) {
   let start = 0;
   while (start < recording.steps.length) {
     const first = recording.steps[start];
-    if (first.type === 'open_tab' || first.type === 'switch_tab') {
+    if (tabSteps.includes(first.type)) {
       steps.push(first);
       start++;
       continue;
     }
     let end = start + 1;
     while (end < recording.steps.length && recording.steps[end].tab === first.tab &&
-        !['open_tab', 'switch_tab'].includes(recording.steps[end].type)) end++;
+        !tabSteps.includes(recording.steps[end].type)) end++;
     // The provider converter requires at least one output. A final wait keeps a
     // segment containing only dropped actions valid and is removed from the route.
     const sentinel = { type: 'waitForElement', selectors: [['html']] };
@@ -39,12 +40,16 @@ export function validateRoute(route) {
     throw new Error('A local route must start in tab 1 and have at most 50 steps.');
   }
   const actions = [];
+  const closed = new Set();
   let nextTab = 1;
   for (const step of route.steps) {
     if (!Number.isSafeInteger(step?.tab) || step.tab < 0 || step.tab >= nextTab) {
       throw new Error('A local route references a tab before it opens.');
     }
-    if (step.type === 'open_tab') {
+    if (closed.has(step.tab)) throw new Error('A local route uses a tab after closing it.');
+    if (step.type === 'close_tab') {
+      closed.add(step.tab);
+    } else if (step.type === 'open_tab') {
       if (step.child !== nextTab || !webUrl(step.url) || typeof step.selector !== 'string' || !step.selector.trim()) {
         throw new Error('A local route has an invalid link to a new tab.');
       }

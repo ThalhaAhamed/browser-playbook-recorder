@@ -44,6 +44,7 @@ function stepLabel(step) {
     case 'open': return 'Open ' + step.url;
     case 'open_tab': return 'Follow link to tab ' + (step.child + 1);
     case 'switch_tab': return 'Switch to tab ' + (step.tab + 1);
+    case 'close_tab': return 'Close tab ' + (step.tab + 1);
     case 'click': return 'Click ' + (step.text ?? step.selector);
     case 'type': return 'Type in ' + (step.target ?? step.selector);
     case 'scroll': return 'Scroll ' + step.direction;
@@ -76,6 +77,9 @@ export async function replay(run, signal, publish) {
         }
       } else if (step.type === 'switch_tab') {
         await switchTab(targetId, windowId, signal);
+      } else if (step.type === 'close_tab') {
+        delete tabs[step.tab];
+        await chrome.tabs.remove(targetId);
       } else if (await replayStep(targetId, step, next, signal, pacing.enabled, windowId) === 'pause') {
         signal.throwIfAborted();
         return { status: 'paused', message: loginPrompt, say, resume: { tabId, playbook, index: index + 1, progress, pacing } };

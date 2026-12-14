@@ -836,6 +836,42 @@ async function saveAndSelectRoute(panel) {
   return panel.evaluate(async () => (await chrome.storage.local.get('localPlaybookRoutes')).localPlaybookRoutes[0]);
 }
 
+test('records closing a walkthrough tab, keeps recording, and closes it again on replay',
+  { timeout: 45_000 }, async t => {
+    const loaded = await startLocalRecording(t, (request, response) => response.end(request.url === '/child'
+      ? routeChildPage : routeStartPage));
+    if (!loaded) return;
+    const { browser, fixture, panel, url } = loaded;
+    const childUrl = new URL('/child', url).href;
+    const target = browser.waitForTarget(candidate => candidate.url() === childUrl);
+    await fixture.click('#child');
+    const child = await (await target).page();
+    await recordingStep(panel, 'switch_tab', 1);
+    await child.waitForSelector('#child-action');
+    await child.click('#child-action');
+    await recordingStep(panel, 'click', 1);
+    await child.close();
+    await recordingStep(panel, 'close_tab', 1);
+    await fixture.bringToFront();
+    await recordingStep(panel, 'switch_tab', 0);
+    await fixture.click('#back');
+    await recordingStep(panel, 'click', 0);
+    assert.equal(await panel.evaluate(async () => (await chrome.storage.session.get('recording')).recording.active), true);
+    assert.deepEqual(await panel.evaluate(() => chrome.runtime.sendMessage({ kind: 'recorder.stop' })), { ok: true });
+
+    const saved = await saveAndSelectRoute(panel);
+    const kinds = saved.steps.map(({ type, tab }) => type + ':' + tab);
+    assert.ok(kinds.includes('close_tab:1'), kinds.join(' '));
+    assert.equal(kinds.at(-1), 'click:0');
+
+    const previous = await browser.pages();
+    await panelPress(panel, 'run-start');
+    await waitPanelText(panel, '#run-status', 'Finished');
+    const fresh = (await browser.pages()).filter(page => !previous.includes(page));
+    assert.deepEqual(fresh.map(page => page.url()), [url]);
+    assert.equal(await fresh[0].$eval('#back', button => button.textContent), 'Returned');
+  });
+
 test('records, saves, reloads and replays an A → B → A route, excluding unrelated tabs',
   { timeout: 45_000 }, async t => {
     const loaded = await startLocalRecording(t, (request, response) => response.end(request.url === '/child'

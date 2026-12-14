@@ -257,7 +257,8 @@ async function stopRun(reason, tabId) {
   await publishRun(cancelledOrFailed(controller.signal, state.resume.progress, '', state.say));
 }
 
-const runIncludesTab = (run, tabId) => run && (run.tabId === tabId || Object.values(run.tabs ?? {}).includes(tabId));
+// A route's tabs map drops tabs the route closes itself, so only tabs it still needs stop the run.
+const runIncludesTab = (run, tabId) => run && (run.tabs ? Object.values(run.tabs).includes(tabId) : run.tabId === tabId);
 
 const recorderAttachTimeout = 10_000;
 const recorderFlushTimeout = 750;
@@ -735,8 +736,15 @@ chrome.tabs.onRemoved.addListener(tabId => {
     }
     await stopRun('The replay tab closed.', tabId);
     const recording = await getRecording();
-    if (recording?.active && recordedTab(recording, tabId)) {
-      if (recording.tabCount > 1) recording.routeError = 'Closing a walkthrough tab while recording is unsupported.';
+    const tab = recording?.active && recordedTab(recording, tabId);
+    if (!tab) return;
+    if (Object.keys(recording.tabs).length > 1) {
+      // Keep recording in the remaining tabs; the tab Chrome activates next records its own switch.
+      delete recording.tabs[tabId];
+      append(recording, { type: 'close_tab' }, tab);
+      if (recording.activeRef === tab.ref) recording.activeRef = undefined;
+      await store(recording);
+    } else {
       await stop(recording, 'Recording tab closed.');
     }
   }).catch(() => {});

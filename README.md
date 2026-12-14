@@ -48,7 +48,7 @@ Use the **Run a playbook** and **Record a playbook** tabs to switch workflows. Y
 1. Open the web page where the walkthrough starts.
 2. In the side panel, select **Record a playbook**, then click **Record**.
 3. Do the walkthrough in that tab: click, type, scroll and move between pages.
-   - **More than one tab:** open the next tab from a link in a recorded tab (Ctrl-click, middle-click, or a link that opens a new tab). The status shows "Recording 2 tabs", and switching between those tabs is recorded too. Tabs you open yourself (Ctrl+T, the **+** button, or the address bar) are not recorded.
+   - **More than one tab:** open the next tab from a link in a recorded tab (Ctrl-click, middle-click, or a link that opens a new tab). The status shows "Recording 2 tabs", and switching between those tabs is recorded too. Closing one of them is recorded as **Close tab**, and recording continues in the others. Tabs you open yourself (Ctrl+T, the **+** button, or the address bar) are not recorded.
 4. Click **Stop**. To throw the recording away instead, click **Discard recording**.
 5. Review **Playbook steps**. You can edit, delete or reorder steps, and **Add Say step** adds a line for Mia to say.
 6. Click **Preview** to replay the unsaved steps in a new tab. Progress shows under the button, and **Stop preview** ends it. Nothing is saved or sent to MeetStream, so you can fix a step and preview again.

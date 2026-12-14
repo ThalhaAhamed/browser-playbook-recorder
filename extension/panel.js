@@ -330,8 +330,9 @@ function renderSteps() {
   stepList.replaceChildren(...steps.map((step, index) => {
     const row = node('li');
     const title = step.type === 'open_tab' ? `Follow link to tab ${step.child + 1}`
-      : step.type === 'switch_tab' ? `Switch to tab ${step.tab + 1}` : titles[step.type];
-    row.append(node('strong', localRecording() && step.type !== 'switch_tab' ? `Tab ${step.tab + 1} · ${title}` : title));
+      : step.type === 'switch_tab' ? `Switch to tab ${step.tab + 1}`
+      : step.type === 'close_tab' ? `Close tab ${step.tab + 1}` : titles[step.type];
+    row.append(node('strong', localRecording() && !['switch_tab', 'close_tab'].includes(step.type) ? `Tab ${step.tab + 1} · ${title}` : title));
     const field = (labelText, input) => {
       const label = node('label', labelText);
       label.append(input);
