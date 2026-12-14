@@ -174,8 +174,8 @@ function updateControls() {
   byId('meet-listen').hidden = !local;
   byId('meet-listen').disabled = listenAction || acting;
   byId('meet-status').hidden = !local;
-  byId('meet-demo-title').hidden = !local;
   byId('meet-notice').hidden = !local;
+  byId('meet-step-listen').textContent = local ? 'Share your demo tab and listen' : 'Ask Mia in the meeting';
   const setup = byId('setup-run-agent');
   setup.textContent = local ? 'Set up agent for my browser' : "Set up agent for MIA's browser";
   setup.hidden = !local && !hasMyBrowserBlock(agent);
@@ -198,12 +198,13 @@ function renderMeetLaunch() {
   refresh.disabled = Boolean(launchAction);
   meetSource.disabled = meetLinkInput.disabled = Boolean(launchAction || listening?.active || listenAction);
   const agent = agents.find(config => config.AgentConfigID === meetEntry?.agentId);
-  byId('meet-launch-agent').textContent = meetEntry ? `Send request for ${agent ? agentLabel(agent) : shortId(meetEntry.agentId)}` : '';
   const busy = { send: 'Sending request…', refresh: 'Refreshing status…' }[launchAction];
   const message = retry && !sameAgent ? 'Send could not be confirmed. Select the original agent to retry.' : launchStatus[meetEntry?.status];
   const state = busy ? 'waiting' : meetEntry?.status === 'admitted' ? 'success'
     : ['rejected', 'failed', 'unknown'].includes(meetEntry?.status) ? 'error' : terminal ? 'neutral' : 'waiting';
-  setStatus('meet-launch-status', busy || message || '', state);
+  const text = busy || message || '';
+  byId('meet-launch-agent').textContent = meetEntry && text ? `${agent ? agentLabel(agent) : shortId(meetEntry.agentId)}: ` : '';
+  setStatus('meet-launch-status', text, state);
 }
 
 async function updateMeetingTarget() {
@@ -282,8 +283,7 @@ function renderListening(value) {
     setMeetFlowVisible(true);
   }
   byId('meet-listen').textContent = value?.active ? 'Stop listening' : 'Listen for Mia in Google Meet';
-  byId('meet-status').textContent = value?.active ? 'Listening. Share this tab in the meeting, then ask Mia.' : '';
-  byId('meet-demo-title').textContent = value?.active ? 'Demo tab: ' + value.demoTitle : '';
+  byId('meet-status').textContent = value?.active ? `Listening on ${value.demoTitle}. Share this tab in the meeting, then ask Mia.` : '';
   const notice = value?.notice;
   const state = listenError || (notice && !notice.startsWith('Ignored:')) ? 'error'
     : value?.active ? 'waiting' : 'neutral';

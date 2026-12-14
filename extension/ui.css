@@ -81,7 +81,11 @@ section, form, label, .recording-controls, .meet-controls, #pacing-controls, #sa
 .field-group:not(:has(> :not([hidden], p:empty))) { display: none; }
 label { min-width: 0; color: var(--color-muted); font-size: 12.5px; font-weight: 600; }
 #pacing-controls label:first-child { display: flex; align-items: center; }
-small, .helper, #meet-demo-title { color: var(--color-muted); }
+small, .helper, #meet-launch-agent { color: var(--color-muted); }
+.meet-steps { display: grid; gap: 16px; margin: 0; padding-inline-start: 20px; }
+.meet-steps > li { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; padding-inline-start: 4px; }
+.meet-steps > li::marker, .meet-steps h3 { color: var(--color-base-content); font-size: 13.5px; font-weight: 700; }
+#meet-launch-line:has(#meet-launch-status:empty) { display: none; }
 small, .helper { font-size: 12px; }
 h1, p, li, label, small { overflow-wrap: anywhere; }
 p:empty { display: none; }

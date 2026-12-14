@@ -1606,8 +1606,7 @@ async function setupMeetListener(t, { prepare, checkSetup = false, waitForTarget
   await setMeetingFixtureAgent(run, fixtureAgent);
   await run.tab.bringToFront();
   await run.press('meet-listen');
-  await waitPanelText(run.panel, '#meet-status', 'Listening. Share this tab in the meeting, then ask Mia.');
-  assert.equal(await run.panel.$eval('#meet-demo-title', node => node.textContent), 'Demo tab: Demo fixture');
+  await waitPanelText(run.panel, '#meet-status', 'Listening on Demo fixture. Share this tab in the meeting, then ask Mia.');
   assert.equal(await run.panel.$eval('#meet-status', node => getComputedStyle(node, '::before').content), '""');
   await meet.bringToFront();
   return { ...run, meet, fixtureAgent };
@@ -2130,7 +2129,7 @@ test('stops listening when the Meet tab leaves the meeting or a paired tab close
   await run.meet.goto(meetingUrl);
   await run.tab.bringToFront();
   await run.press('meet-listen');
-  await waitPanelText(run.panel, '#meet-status', 'Listening. Share this tab in the meeting, then ask Mia.');
+  await waitPanelText(run.panel, '#meet-status', 'Listening on Demo fixture. Share this tab in the meeting, then ask Mia.');
   await run.tab.close();
   await waitPanelText(run.panel, '#meet-notice', 'Stopped listening because a paired tab closed.');
 });
@@ -2143,7 +2142,7 @@ test('stops listening when the demo tab opens Meet or recording starts', { timeo
   await run.tab.goto(run.base);
   await run.tab.bringToFront();
   await run.press('meet-listen');
-  await waitPanelText(run.panel, '#meet-status', 'Listening. Share this tab in the meeting, then ask Mia.');
+  await waitPanelText(run.panel, '#meet-status', 'Listening on Demo fixture. Share this tab in the meeting, then ask Mia.');
   assert.deepEqual(await run.message('recorder.start'), { ok: true });
   await waitPanelText(run.panel, '#meet-notice', 'Stopped listening because recording started.');
   await popup(run.meet, 'run local-runner');
