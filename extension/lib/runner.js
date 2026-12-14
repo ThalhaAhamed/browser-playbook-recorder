@@ -252,27 +252,33 @@ function actOnPage(step, next, presentation) {
     }
     if (!hasMatch && scope instanceof Element && textOf(scope).includes(text)) yield scope;
   }
+  // Web components (video players, design systems) keep controls in open shadow roots.
+  function deepAll(selector, root = document, found = []) {
+    found.push(...root.querySelectorAll(selector));
+    for (const host of root.querySelectorAll('*')) if (host.shadowRoot) deepAll(selector, host.shadowRoot, found);
+    return found;
+  }
   const normalize = value => value?.trim().replace(/\s+/g, ' ').toLowerCase();
   function accessibleNames(element) {
     const named = element.getAttribute('aria-labelledby')?.split(/\s+/)
-      .map(id => document.getElementById(id)?.textContent ?? '').join(' ');
+      .map(id => element.getRootNode().getElementById?.(id)?.textContent ?? '').join(' ');
     return [element.getAttribute('aria-label'), named, ...Array.from(element.labels ?? [], label => label.textContent)];
   }
   function namedField(label) {
     const expected = normalize(label);
-    return [...document.querySelectorAll('input, textarea, [contenteditable="true"]')].find(field => {
+    return deepAll('input, textarea, [contenteditable="true"]').find(field => {
       if (!visible(field) || field.disabled) return false;
       return [...accessibleNames(field), field.getAttribute('placeholder')].some(value => normalize(value) === expected);
     });
   }
   function visibleTarget(action) {
     // Responsive sites often keep a hidden copy (e.g. desktop vs mobile nav); use the visible match.
-    if (action.selector) return [...document.querySelectorAll(action.selector)].find(visible);
+    if (action.selector) return deepAll(action.selector).find(visible);
     if (action.type === 'type') return namedField(action.target);
     for (const target of byText(document, action.text)) if (visible(target)) return target;
     const expected = normalize(action.text);
     const candidates = '[aria-label], [aria-labelledby], button, input:is([type=checkbox], [type=radio], [type=button], [type=submit], [type=reset])';
-    return [...document.querySelectorAll(candidates)].find(target => visible(target) &&
+    return deepAll(candidates).find(target => visible(target) &&
       (action.type === 'wait_for' || !target.matches(':disabled')) &&
       accessibleNames(target).some(value => normalize(value) === expected));
   }

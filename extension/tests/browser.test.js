@@ -1278,6 +1278,27 @@ async function setupRunner(t, playbook, respond, {
   return { browser, panel, tab, base, press, status, message };
 }
 
+test('text clicks reach a labelled control inside a web component shadow root', { timeout: 45_000 }, async t => {
+  // Mirrors Mux player: the Mute button lives in a shadow root and its only text is a hidden tooltip.
+  const run = await setupRunner(t, [{ type: 'click', text: 'Mute' }], () => `
+    <media-box></media-box>
+    <script>
+      customElements.define('media-box', class extends HTMLElement {
+        constructor() {
+          super();
+          const root = this.attachShadow({ mode: 'open' });
+          root.innerHTML = '<button aria-label="Mute" style="width:36px;height:36px">' +
+            '<span style="display:block;width:0;height:0;overflow:hidden">Mute</span></button>';
+          root.querySelector('button').onclick = () => { document.body.dataset.muted = 'yes'; };
+        }
+      });
+    </script>`);
+  if (!run) return;
+  await run.press('run-start');
+  await run.status('Finished');
+  assert.equal(await run.tab.evaluate(() => document.body.dataset.muted), 'yes');
+});
+
 test('selector clicks use the visible match when an earlier copy is hidden', { timeout: 45_000 }, async t => {
   const run = await setupRunner(t, [{ type: 'click', selector: 'nav a' }], () => `
     <nav><a href="#desktop" style="display:none" onclick="document.body.dataset.hit = 'hidden'">Home</a>
