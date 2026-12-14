@@ -186,8 +186,8 @@ async function runFromMeeting({ name, listenerId }, sender) {
       }
       // A My Browser playbook starts in the shared demo tab and opens its other tabs in the same window.
       await beginRun(route
-        ? { tabId: demo.id, windowId: demo.windowId, tabs: { 0: demo.id }, playbook: route, index: 0, say: [] }
-        : { tabId: demo.id, playbook, index: 0, say: [] });
+        ? { source: 'meet', tabId: demo.id, windowId: demo.windowId, tabs: { 0: demo.id }, playbook: route, index: 0, say: [] }
+        : { source: 'meet', tabId: demo.id, playbook, index: 0, say: [] });
     } finally {
       if (pendingMeetLookup === listenerId) pendingMeetLookup = undefined;
     }
@@ -198,14 +198,15 @@ async function runFromMeeting({ name, listenerId }, sender) {
 enqueue(async () => {
   const state = await runnerState();
   if (state?.status === 'running') {
-    await publishRun(cancelledOrFailed(null, state.message, 'The browser interrupted replay.', state.say));
+    await publishRun(cancelledOrFailed(null, state.message, 'The browser interrupted replay.', state.say, state.healingLog));
   }
 }).catch(() => {});
 
 async function beginRun(run) {
   run.pacing ??= normalizePacing((await chrome.storage.local.get(pacingSetting))[pacingSetting]);
   const task = { tabId: run.tabId, tabs: run.tabs, controller: new AbortController(), progress: run.progress };
-  await publishRun({ status: 'running', message: run.progress ?? 'Starting…', say: run.say });
+  await publishRun({ status: 'running', message: run.progress ?? 'Starting…', say: run.say,
+    ...(run.healingLog?.length ? { healingLog: run.healingLog } : {}) });
   activeRun = task;
   const { signal } = task.controller;
   void replay(run, signal, state => {
@@ -213,7 +214,7 @@ async function beginRun(run) {
     return publishRun(state);
   }).then(result => enqueue(async () => {
     try {
-      await publishRun(signal.aborted ? cancelledOrFailed(signal, task.progress, '', run.say) : result);
+      await publishRun(signal.aborted ? cancelledOrFailed(signal, task.progress, '', run.say, result.healingLog) : result);
     } finally {
       activeRun = undefined;
     }
@@ -235,15 +236,15 @@ async function startRun(playbook, routeName, preview) {
     }
     validateRoute(route);
     const fresh = await chrome.tabs.create({ windowId: tab?.windowId, url: 'about:blank' });
-    return beginRun({ tabId: fresh.id, windowId: fresh.windowId, tabs: { 0: fresh.id }, playbook: route, index: 0, say: [] });
+    return beginRun({ source: 'manual', tabId: fresh.id, windowId: fresh.windowId, tabs: { 0: fresh.id }, playbook: route, index: 0, say: [] });
   }
   validatePlaybook(playbook);
   if (preview === 'agent' && playbook.steps[0].type === 'open') {
     const fresh = await chrome.tabs.create({ windowId: tab?.windowId, url: 'about:blank' });
-    return beginRun({ tabId: fresh.id, playbook, index: 0, say: [] });
+    return beginRun({ source: 'manual', tabId: fresh.id, playbook, index: 0, say: [] });
   }
   if (!webUrl(tab?.url)) throw new Error('Open an HTTP or HTTPS page to run a playbook.');
-  await beginRun({ tabId: tab.id, playbook, index: 0, say: [] });
+  await beginRun({ source: 'manual', tabId: tab.id, playbook, index: 0, say: [] });
 }
 
 async function continueRun() {
@@ -263,7 +264,7 @@ async function stopRun(reason, tabId) {
   if (state?.status !== 'paused' || (tabId !== undefined && state.resume.tabId !== tabId)) return;
   const controller = new AbortController();
   controller.abort(reason);
-  await publishRun(cancelledOrFailed(controller.signal, state.resume.progress, '', state.say));
+  await publishRun(cancelledOrFailed(controller.signal, state.resume.progress, '', state.say, state.healingLog));
 }
 
 // A route's tabs map drops tabs the route closes itself, so only tabs it still needs stop the run.

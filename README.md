@@ -100,6 +100,12 @@ Anyone who can use this Chrome profile can run a remembered login. Turning the o
 5. If the run pauses at a sign-in page, sign in yourself and click **Continue**. Click **Stop** to end the run.
 6. Video player steps replay too: a click on the timeline (recorded as a time such as "0:39") jumps the video to that time. Chrome does not let a replayed click start playback with sound or enter fullscreen, so **Pause** with nothing playing and **Exit fullscreen** outside fullscreen count as done.
 
+### AI fallback
+
+In **Options**, save your own Anthropic API key and turn on **Ask Claude to find a step's target when it breaks**. This is off by default. For manual **My Browser** runs and previews, a missing click, type, or wait target can prompt Claude to choose among up to 150 visible interactive elements in the page's main frame. A potentially destructive action pauses for confirmation.
+
+Claude receives the recorded target description, page title and URL without its query or fragment, and short labels and attributes for the candidates. Password fields, current field values, and text from type steps are excluded. Use the option only on pages whose visible labels you can share with Anthropic. A missing target usually costs one API call billed to your key. A compatibility retry can add a request. Turn the checkbox off to stop future calls, or select **Clear key** to remove the local key.
+
 ### Let Mia start it from Google Meet
 
 Click **Run a playbook**, choose an agent, and open **Run from Google Meet**. It guides you through four steps. Only the current step is open; finished steps collapse to one line with **Change**, and later steps unlock in order.

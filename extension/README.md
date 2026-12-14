@@ -13,6 +13,10 @@ Multi-tab routes stay in this extension's local storage. They are available afte
 
 Single-tab playbooks keep the existing agent save and replay flow. In the Run picker, **Refresh agents** reloads the agent list and keeps the selected agent and playbook when they are still available.
 
+## AI fallback
+
+Manual My Browser runs and previews can use your Anthropic key to recover a missing target. See [AI fallback in the root README](../README.md#ai-fallback) for setup, data sent, and billing.
+
 ## Build
 
 `node extension/build.mjs` copies the shared converter and playbook code from `src/core/` into `extension/core/`. Run it after every change to `src/core/`, then reload the extension in `chrome://extensions`.

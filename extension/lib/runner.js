@@ -2,6 +2,7 @@ import { webUrl } from '../core/playbook.js';
 import { makeStep } from './recorder.js';
 import { allowsHost } from './logins.js';
 import { load as loadPassword, rememberGeneration } from './vault.js';
+import { aiFallbackSetting, aiModelSetting, anthropicKeySetting, healStep } from './ai-fallback.js';
 
 const timeout = 5_000;
 const targetTimeout = 15_000;
@@ -58,15 +59,25 @@ function stepLabel(step) {
 }
 
 export async function replay(run, signal, publish) {
-  const { tabId, tabs, windowId, playbook, say, pacing } = run;
+  const { source, tabId, tabs, windowId, playbook, say, pacing, healingLog = [] } = run;
   const total = playbook.steps.length;
   let progress = run.progress;
+  const state = (status, message) => ({ status, message, say, ...(healingLog.length ? { healingLog } : {}) });
+  const resume = (index, healing) => ({
+    source, tabId: healing?.tabId ?? tabId, tabs, windowId, playbook, index, progress, pacing, healingLog, healing
+  });
   try {
+    if (run.healing) {
+      const step = playbook.steps[run.index - 1];
+      if (source !== 'manual' || !await applyAiChoice(run.healing, step, signal, windowId)) throw new Error(run.healing.error);
+      healingLog.push(healedMessage(run.index, step, run.healing.label));
+      await publish(state('running', progress));
+    }
     for (let index = run.index; index < total; index++) {
       signal.throwIfAborted();
       const step = playbook.steps[index];
       progress = 'Step ' + (index + 1) + ' of ' + total + ': ' + stepLabel(step);
-      await publish({ status: 'running', message: progress, say });
+      await publish(state('running', progress));
       signal.throwIfAborted();
       const next = step.type === 'login' ? playbook.steps[index + 1] ?? null : null;
       const targetId = tabs ? tabs[step.tab] : tabId;
@@ -83,29 +94,41 @@ export async function replay(run, signal, publish) {
         delete tabs[step.tab];
         await chrome.tabs.remove(targetId);
       } else {
-        const result = await replayStep(targetId, step, next, signal, pacing.enabled, windowId);
+        const result = await replayStep(targetId, step, next, signal, pacing.enabled, windowId, source === 'manual');
         if (result?.pauseMessage) {
           signal.throwIfAborted();
-          return { status: 'paused', message: result.pauseMessage, say,
-            resume: { tabId, playbook, index: index + 1, progress, pacing } };
+          return { ...state('paused', result.pauseMessage), resume: resume(index + 1) };
+        }
+        if (result?.missingTarget) {
+          const healing = await suggestAiChoice(targetId, step, signal, windowId, result.missingTarget);
+          if (!healing) throw new Error(result.missingTarget);
+          if (healing.confirmation) {
+            const question = step.type === 'type' ? (step.submit ? 'type and submit?' : 'type into it?') : 'click it?';
+            return { ...state('paused', `AI suggests '${healing.label}' for step ${index + 1}. Continue to ${question}`),
+              resume: resume(index + 1, healing) };
+          }
+          if (!await applyAiChoice(healing, step, signal, windowId)) throw new Error(result.missingTarget);
+          healingLog.push(healedMessage(index + 1, step, healing.label));
+          await publish(state('running', progress));
         }
       }
       if (pacing.enabled && pacing.seconds > 0 && index + 1 < total) {
-        if (step.type === 'say') await publish({ status: 'running', message: progress, say });
+        if (step.type === 'say') await publish(state('running', progress));
         await wait(pacing.seconds * 1_000, signal);
       }
     }
-    return { status: 'finished', message: 'Finished', say };
+    return state('finished', 'Finished');
   } catch (error) {
-    return cancelledOrFailed(signal, progress, error.message, say);
+    return cancelledOrFailed(signal, progress, error.message, say, healingLog);
   }
 }
 
-export function cancelledOrFailed(signal, progress, reason, say) {
+export function cancelledOrFailed(signal, progress, reason, say, healingLog) {
+  const output = { say, ...(healingLog?.length ? { healingLog } : {}) };
   if (signal?.reason === 'Stopped' || signal?.reason === navigationStop) {
-    return { status: 'stopped', message: signal.reason, say };
+    return { status: 'stopped', message: signal.reason, ...output };
   }
-  return { status: 'failed', message: [progress, signal?.reason || reason].filter(Boolean).join(' — '), say };
+  return { status: 'failed', message: [progress, signal?.reason || reason].filter(Boolean).join(' — '), ...output };
 }
 
 async function poll(deadline, signal, attempt) {
@@ -163,7 +186,7 @@ async function followLink(tabId, step, signal, paced, windowId) {
   }
 }
 
-async function replayStep(tabId, step, next, signal, paced, windowId) {
+async function replayStep(tabId, step, next, signal, paced, windowId, allowAi = false) {
   const stepTimeout = step.type === 'wait_for' ? step.timeout_ms ?? targetTimeout
     : stepTimeouts[step.type] ?? timeout;
   const deadline = Date.now() + stepTimeout;
@@ -265,30 +288,90 @@ async function replayStep(tabId, step, next, signal, paced, windowId) {
     return { pauseMessage: reason + loginPrompt };
   }
   if (result !== 'pending') return result;
-  throw new Error(await explainTimeout(tabId, step, stepTimeout));
+  const issue = await explainTimeout(tabId, step, stepTimeout);
+  if (allowAi && frameSteps.has(step.type) && issue.missing) return { missingTarget: issue.message };
+  throw new Error(issue.message);
 }
 
 const frameSteps = new Set(['click', 'type', 'wait_for']);
 
+async function suggestAiChoice(tabId, step, signal, windowId, error) {
+  try {
+    const options = await chrome.storage.local.get([aiFallbackSetting, anthropicKeySetting, aiModelSetting]);
+    const apiKey = options[anthropicKeySetting]?.trim();
+    if (options[aiFallbackSetting] !== true || !apiKey) return;
+    const tab = await replayTab(tabId, windowId);
+    if (tab.pendingUrl) return;
+    // Playbook steps have no saved frame selector. A missing target uses the main document.
+    const frame = await chrome.webNavigation.getFrame({ tabId, frameId: 0 });
+    if (!frame || frame.errorOccurred || !webUrl(frame.url) || isMeetingPage(frame.url)) return;
+    const snapshot = crypto.randomUUID();
+    signal.throwIfAborted();
+    await chrome.scripting.executeScript({ target: { tabId, documentIds: [frame.documentId] }, files: ['content.js'] });
+    const collected = await chrome.tabs.sendMessage(tabId, { kind: 'runner.ai.collect', id: snapshot, action: step.type },
+      { documentId: frame.documentId });
+    signal.throwIfAborted();
+    if (!collected?.candidates?.length) return;
+    const result = await healStep({ step, ...collected, apiKey, model: options[aiModelSetting], signal });
+    signal.throwIfAborted();
+    if (result.error) return;
+    const candidate = collected.candidates[result.index];
+    const label = (candidate.ariaLabel || candidate.text || candidate.placeholder || candidate.title || candidate.id || candidate.tag)
+      .replaceAll(apiKey, '[redacted]');
+    const confirmation = step.type !== 'wait_for' && (Boolean(step.submit) || candidate.destructive);
+    return { tabId, documentId: frame.documentId, snapshot, index: result.index, label, confirmation, error };
+  } catch {
+    signal.throwIfAborted();
+    return undefined;
+  }
+}
+
+async function applyAiChoice(choice, step, signal, windowId) {
+  try {
+    const { [aiFallbackSetting]: enabled } = await chrome.storage.local.get(aiFallbackSetting);
+    if (enabled !== true) return false;
+    const tab = await replayTab(choice.tabId, windowId);
+    if (tab.pendingUrl || !webUrl(tab.url)) return false;
+    const frame = await chrome.webNavigation.getFrame({ tabId: choice.tabId, frameId: 0 });
+    if (frame?.documentId !== choice.documentId || frame.errorOccurred || !webUrl(frame.url) || isMeetingPage(frame.url)) return false;
+    signal.throwIfAborted();
+    const [injection] = await chrome.scripting.executeScript({
+      target: { tabId: choice.tabId, documentIds: [choice.documentId] }, func: actOnPage,
+      args: [step, null, null, null, false, { snapshot: choice.snapshot, index: choice.index }]
+    });
+    signal.throwIfAborted();
+    return injection?.result === 'done';
+  } catch {
+    signal.throwIfAborted();
+    return false;
+  }
+}
+
+function healedMessage(number, step, label) {
+  const action = { click: 'clicked', type: 'typed in', wait_for: 'found' }[step.type];
+  return `Step ${number} healed by AI: ${action} '${label}'. Update the playbook to fix it.`;
+}
+
 // Turns a timeout into the most useful reason found in any frame of the page.
 async function explainTimeout(tabId, step, ms) {
   const seconds = +(ms / 1000).toFixed(1);
-  if (step.type === 'open') return `The page did not finish loading within ${seconds} seconds.`;
+  if (step.type === 'open') return { message: `The page did not finish loading within ${seconds} seconds.` };
   if (!frameSteps.has(step.type) && step.type !== 'open_tab') {
-    return 'The page or target did not become ready before the timeout.';
+    return { message: 'The page or target did not become ready before the timeout.' };
   }
   const results = await chrome.scripting.executeScript({
     target: { tabId, allFrames: true }, func: diagnoseOnPage, args: [step]
   }).catch(() => []);
   const states = results.map(item => item?.result);
   const label = step.selector ? `the element "${step.selector}"` : `"${step.type === 'type' ? step.target : step.text}"`;
-  if (states.includes('loading')) return `The page was still loading after ${seconds} seconds.`;
-  if (states.includes('disabled')) return `Found ${label}, but it stayed disabled for ${seconds} seconds.`;
-  if (states.includes('visible')) return `Found ${label}, but the page did not accept the action.`;
+  if (states.includes('loading')) return { message: `The page was still loading after ${seconds} seconds.` };
+  if (states.includes('disabled')) return { message: `Found ${label}, but it stayed disabled for ${seconds} seconds.` };
+  if (states.includes('visible')) return { message: `Found ${label}, but the page did not accept the action.` };
   if (states.includes('hidden')) {
-    return `Found ${label}, but it stayed hidden. It may only appear after a hover, an open menu or more scrolling.`;
+    return { message: `Found ${label}, but it stayed hidden. It may only appear after a hover, an open menu or more scrolling.` };
   }
-  return `Could not find ${label} on this page after ${seconds} seconds. The page may have changed; edit or re-record this step.`;
+  return { missing: states.includes('missing'),
+    message: `Could not find ${label} on this page after ${seconds} seconds. The page may have changed; edit or re-record this step.` };
 }
 
 // Runs in each frame. Self-contained: classifies the step's target as missing, hidden, disabled or visible.
@@ -341,7 +424,7 @@ function cancelPresentation(id) {
 }
 
 // Runs in the main frame's isolated world. Return pending only before delivering an action.
-function actOnPage(step, next, presentation, remembered, loginSubmitted) {
+function actOnPage(step, next, presentation, remembered, loginSubmitted, healing) {
   if (document.readyState === 'loading') return 'pending';
   function visible(node) {
     const { width, height } = node.getBoundingClientRect();
@@ -556,11 +639,12 @@ function actOnPage(step, next, presentation, remembered, loginSubmitted) {
   let target;
   if (['click', 'open_tab', 'type', 'wait_for'].includes(step.type)) {
     try {
-      target = visibleTarget(step);
+      target = healing ? globalThis.playbookAiTarget?.(healing.snapshot, healing.index) : visibleTarget(step);
     } catch (error) {
       if (step.selector && error.name === 'SyntaxError') return 'invalid-selector';
       throw error;
     }
+    if (healing && (!target || !visible(target) || target.matches('input[type=password]'))) return 'pending';
     if (!target && step.type === 'click' && /^\d{1,2}(:\d{2}){1,2}$/.test(step.text?.trim() ?? '')) {
       // A click on a video timeline records only the hover time ("0:39"); seek the page's video there instead.
       const media = deepAll('video, audio');
@@ -593,7 +677,7 @@ function actOnPage(step, next, presentation, remembered, loginSubmitted) {
       if (target.matches(':disabled')) return 'pending';
       target.scrollIntoView({ block: 'center', inline: 'center' });
       const click = () => {
-        target.focus?.({ preventScroll: true });
+        if (!healing) target.focus?.({ preventScroll: true });
         if (!visible(target) || target.matches(':disabled')) return 'pending';
         if (step.type === 'open_tab') {
           if (!(target instanceof HTMLAnchorElement) || !target.hasAttribute('href') || target.hasAttribute('download')) {
@@ -646,6 +730,7 @@ function actOnPage(step, next, presentation, remembered, loginSubmitted) {
         return present(field, signal => typeForPresentation(field, signal));
       }
       if (!focusField(field)) return 'pending';
+      if (healing && field.matches('input[type=password], :disabled, [readonly]')) return 'pending';
       typeValue(field, step.text);
       return finishTyping(field);
     }

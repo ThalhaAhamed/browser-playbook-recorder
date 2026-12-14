@@ -339,8 +339,71 @@
     };
   }
 
+  function collectAiCandidates(id, action) {
+    const editableSelector = 'input:is(:not([type]), [type=text], [type=search], [type=email], [type=tel], [type=url], [type=number]), textarea, [contenteditable="true"]';
+    const interactive = 'button, a[href], input:not([type=hidden]), select, textarea, summary, [contenteditable="true"], ' +
+      '[role=button], [role=link], [role=option], [role=checkbox], [role=radio], [role=switch], [role=tab], [role=menuitem]';
+    const destructive = /delete|remove|pay|buy|purchase|send|submit order|transfer|unsubscribe|cancel subscription/i;
+    const visible = element => {
+      const box = element.getBoundingClientRect();
+      return element.isConnected && box.width > 0 && box.height > 0 &&
+        !['hidden', 'collapse'].includes(getComputedStyle(element).visibility);
+    };
+    const eligible = element => visible(element) && !element.matches('input[type=password]') &&
+      (action === 'wait_for' || !element.matches(':disabled, [aria-disabled=true]')) &&
+      (action !== 'type' || (element.matches(editableSelector) && !element.matches('[readonly]')));
+    const trim = value => (value ?? '').replace(/\s+/g, ' ').trim().slice(0, 80);
+    const visibleText = element => element.matches('input, textarea, select, [contenteditable]') ||
+      element.querySelector('input, textarea, select, [contenteditable]') ? '' : element.innerText ?? '';
+    function describe(element, text) {
+      const attr = name => trim(element.getAttribute(name));
+      let href;
+      if (element.matches('a[href]')) {
+        try {
+          const url = new URL(element.href);
+          if (['http:', 'https:'].includes(url.protocol)) href = url.pathname;
+        } catch {
+          // An invalid link still has a label but no usable destination.
+        }
+      }
+      return { tag: element.localName, role: attr('role'), text: trim(text),
+        ariaLabel: attr('aria-label'), title: attr('title'), placeholder: attr('placeholder'),
+        name: attr('name'), id: attr('id'), href,
+        destructive: destructive.test([text.replace(/\s+/g, ' '), element.getAttribute('aria-label'),
+          element.getAttribute('title'), element.id].join(' ')) || element.matches('input:is([type=submit], [type=image])') };
+    }
+    const signature = (element, metadata, text) => JSON.stringify([metadata, text, element.getAttribute('aria-label'),
+      element.getAttribute('href'), element.getAttribute('target'), element.getAttribute('type'),
+      element.getAttribute('formaction'), element.form?.getAttribute('action')]);
+    const entries = [];
+    function visit(root) {
+      for (const element of root.querySelectorAll('*')) {
+        if (entries.length >= 150) return;
+        if (element.matches(interactive) && eligible(element)) {
+          const text = visibleText(element);
+          const metadata = describe(element, text);
+          entries.push({ element, metadata, signature: signature(element, metadata, text) });
+        }
+        if (element.shadowRoot) visit(element.shadowRoot);
+      }
+    }
+    visit(document);
+    const href = location.href;
+    globalThis.playbookAiTarget = (snapshot, index) => {
+      if (snapshot !== id || href !== location.href) return;
+      globalThis.playbookAiTarget = undefined;
+      const entry = entries[index];
+      if (!entry || !eligible(entry.element)) return;
+      const text = visibleText(entry.element);
+      if (signature(entry.element, describe(entry.element, text), text) === entry.signature) return entry.element;
+    };
+    return { page: { title: document.title, url: location.origin + location.pathname },
+      candidates: entries.map(entry => entry.metadata) };
+  }
+
   chrome.runtime.onMessage.addListener((message, sender, reply) => {
     if (sender.id !== chrome.runtime.id) return;
+    if (message.kind === 'runner.ai.collect') return reply(collectAiCandidates(message.id, message.action));
     if (message.kind === 'recorder.activate') {
       if (Date.now() >= message.expiresAt) return reply(false);
       if (activeRecordingId === message.id) return reply(true);

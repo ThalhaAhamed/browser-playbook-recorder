@@ -1,6 +1,7 @@
 import { focusOutlineSetting, followFocusOutline } from './lib/focus-outline.js';
 import { keySetting, miaClient } from './lib/save-browser.js';
 import { initializePreference, rememberPasswordsSetting, setRememberPasswords } from './lib/vault.js';
+import { aiFallbackSetting, aiModelSetting, anthropicKeySetting, defaultAiModel } from './lib/ai-fallback.js';
 
 followFocusOutline();
 
@@ -89,5 +90,67 @@ rememberPasswords.addEventListener('change', async () => {
     const values = await storage.get(rememberPasswordsSetting).catch(() => ({}));
     rememberPasswords.checked = values[rememberPasswordsSetting] === true;
     rememberPasswords.disabled = false;
+  }
+});
+
+const aiForm = document.querySelector('#ai-settings');
+const aiFallback = document.querySelector('#ai-fallback');
+const aiKey = document.querySelector('#anthropic-api-key');
+const aiModel = document.querySelector('#ai-model');
+const aiStatus = document.querySelector('#ai-status');
+const aiKeyStatus = document.querySelector('#anthropic-key-status');
+
+function setAiStatus(message, state) {
+  aiStatus.textContent = message;
+  aiStatus.dataset.state = state;
+}
+
+async function renderAiKey() {
+  const values = await storage.get(anthropicKeySetting);
+  aiKeyStatus.textContent = values[anthropicKeySetting] ? 'Saved key ••••••••' : 'No Anthropic API key saved.';
+}
+
+storage.get([aiFallbackSetting, aiModelSetting]).then(values => {
+  aiFallback.checked = values[aiFallbackSetting] === true;
+  aiModel.value = values[aiModelSetting] ?? defaultAiModel;
+  aiFallback.disabled = false;
+  return renderAiKey();
+}).catch(() => setAiStatus('Could not read AI fallback settings.', 'error'));
+
+aiFallback.addEventListener('change', async () => {
+  const enabled = aiFallback.checked;
+  aiFallback.disabled = true;
+  try {
+    await storage.set({ [aiFallbackSetting]: enabled });
+  } catch {
+    aiFallback.checked = !enabled;
+    setAiStatus('Could not change AI fallback settings.', 'error');
+  } finally {
+    aiFallback.disabled = false;
+  }
+});
+
+aiForm.addEventListener('submit', async event => {
+  event.preventDefault();
+  const key = aiKey.value.trim();
+  try {
+    await storage.set({ [aiModelSetting]: aiModel.value.trim() || defaultAiModel,
+      ...(key ? { [anthropicKeySetting]: key } : {}) });
+    aiKey.value = '';
+    await renderAiKey();
+    setAiStatus('AI fallback settings saved.', 'success');
+  } catch {
+    setAiStatus('Could not save AI fallback settings.', 'error');
+  }
+});
+
+document.querySelector('#anthropic-clear').addEventListener('click', async () => {
+  try {
+    await storage.remove(anthropicKeySetting);
+    aiKey.value = '';
+    await renderAiKey();
+    setAiStatus('Anthropic API key cleared.', 'success');
+  } catch {
+    setAiStatus('Could not clear the Anthropic API key.', 'error');
   }
 });

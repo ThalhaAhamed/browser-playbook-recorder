@@ -86,6 +86,16 @@ const node = (tag, text) => {
   if (text !== undefined) element.textContent = text;
   return element;
 };
+const healingLogLists = ['run', 'preview'].map(mode => {
+  const list = node('ul');
+  list.id = mode + '-healing-log';
+  list.className = 'helper';
+  list.hidden = true;
+  list.setAttribute('aria-label', 'AI recovery log');
+  list.setAttribute('aria-live', 'polite');
+  byId(mode + '-status').after(list);
+  return list;
+});
 const option = (label, value) => new Option(label, value);
 const shortId = id => id.length > 8 ? `${id.slice(0, 8)}…` : id;
 const agentLabel = config => `${config.AgentName || 'Unnamed agent'} (${shortId(config.AgentConfigID)})`;
@@ -392,6 +402,14 @@ function renderRunner(value) {
   progress.max = Number(total) || 1;
   progress.value = status === 'finished' ? progress.max : Number(step) || 0;
   byId('run-say').replaceChildren(...(runner?.say ?? []).map(text => node('li', text)));
+  for (const list of healingLogLists) {
+    const log = list.id === 'preview-healing-log' && !previewing ? [] : runner?.healingLog ?? [];
+    list.hidden = !log.length;
+    if (list.children.length !== log.length ||
+        log.some((entry, index) => entry !== list.children[index].textContent)) {
+      list.replaceChildren(...log.map(entry => node('li', entry)));
+    }
+  }
   updateControls();
 }
 

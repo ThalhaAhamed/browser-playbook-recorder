@@ -34,6 +34,24 @@
       <p class="helper" id="remember-passwords-help">Off: runs in this browser pause for you to sign in. On: passwords you record are kept encrypted on this computer and filled only on that login's allowed sites. Anyone using this Chrome profile can still run them. Never saved to agents or exports. MIA's browser always uses the agent's saved password.</p>
       <p id="remember-passwords-status" role="status" data-state="neutral" hidden></p>
     </section>
+    <form class="card" id="ai-settings" aria-labelledby="ai-title">
+      <h2 id="ai-title">AI fallback</h2>
+      <label><input id="ai-fallback" type="checkbox" aria-describedby="ai-help" disabled> Ask Claude to find a step's target when it breaks</label>
+      <p class="helper" id="ai-help">Manual My Browser runs only. Claude receives the step’s target description, the page title and URL without query or fragment, and labels and attributes of visible candidate elements. Password fields and typed values are excluded. Each broken step normally uses one API call billed to your Anthropic key.</p>
+      <label>Anthropic API key
+        <input class="input" id="anthropic-api-key" type="password" autocomplete="off" spellcheck="false" aria-describedby="anthropic-key-status">
+      </label>
+      <p class="helper" id="anthropic-key-status"></p>
+      <label>Model
+        <input class="input" id="ai-model" value="claude-opus-5-5" maxlength="120" spellcheck="false" aria-describedby="ai-model-help">
+      </label>
+      <p class="helper" id="ai-model-help">Cheaper: claude-haiku-5-5</p>
+      <div class="actions">
+        <button class="btn btn-primary" type="submit">Save</button>
+        <button class="btn" id="anthropic-clear" type="button">Clear key</button>
+      </div>
+      <p id="ai-status" role="status" data-state="neutral"></p>
+    </form>
   </main>
 </body>
 </html>

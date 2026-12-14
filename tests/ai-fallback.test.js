@@ -1,0 +1,238 @@
+import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { createServer } from 'node:http';
+import { fileURLToPath } from 'node:url';
+import test from 'node:test';
+import { healStep } from '../extension/lib/ai-fallback.js';
+import { setAgentRunMode } from '../extension/lib/save-browser.js';
+import { findTestChrome } from './helpers/chrome.js';
+
+const fixtureKey = 'assistant-test-key';
+const meeting = 'https://meet.google.com/abc-defg-hij';
+const missingClick = { type: 'click', text: 'Original button' };
+const playbook = { name: 'fixture', description: 'Fixture', steps: [missingClick] };
+const failure = 'Step 1 of 1: Click Original button — Could not find "Original button" on this page after 15 seconds. The page may have changed; edit or re-record this step.';
+const response = (index, confidence = 0.9) => ({
+  stop_reason: 'end_turn', content: [{ type: 'text', text: JSON.stringify({ index, confidence, reason: 'Fixture match' }) }]
+});
+const promptData = body => JSON.parse(body.messages[0].content.split('\n').at(-1));
+
+test('Claude request retries an unsupported fallbacks parameter once and shares target metadata only', async () => {
+  const calls = [];
+  const step = { type: 'type', selector: '#filter[value="secret-value"]', text: 'private-typing', description: 'Filter items' };
+  const candidates = [
+    { tag: 'input', type: 'password', name: 'excluded-password', value: 'private-password' },
+    { tag: 'a', text: 'Lookup ' + fixtureKey, href: '/lookup?secret=private-query', value: 'private-value' }
+  ];
+  const result = await healStep({ step, candidates, page: { title: 'Fixture', url: 'https://example.test/page?a=private-query#private-fragment' },
+    apiKey: fixtureKey, model: 'claude-opus-5-5', fetchImpl: async (url, request) => {
+      assert.equal(url, 'https://api.anthropic.com/v1/messages');
+      calls.push(request);
+      return calls.length === 1 ? Response.json({ error: { message: 'fallbacks is unsupported' } }, { status: 400 })
+        : Response.json(response(1));
+    } });
+  assert.deepEqual(result, { index: 1, confidence: 0.9, reason: 'Fixture match' });
+  assert.equal(calls.length, 2);
+  const bodies = calls.map(call => JSON.parse(call.body));
+  assert.equal(bodies[0].fallbacks, 'default');
+  assert.equal(bodies[0].max_tokens, 2000);
+  assert.equal(bodies[0].model, 'claude-opus-5-5');
+  assert.equal(bodies[0].output_config.format.type, 'json_schema');
+  assert.equal(Object.hasOwn(bodies[0], 'thinking'), false);
+  const { fallbacks: _fallbacks, ...withoutFallbacks } = bodies[0];
+  assert.deepEqual(bodies[1], withoutFallbacks);
+  assert.equal(Object.hasOwn(bodies[1], 'fallbacks'), false);
+  assert.equal(calls[0].headers['anthropic-beta'], 'server-side-fallback-2026-07-01');
+  assert.equal(Object.hasOwn(calls[1].headers, 'anthropic-beta'), false);
+  for (const call of calls) {
+    assert.equal(call.method, 'POST');
+    assert.equal(call.headers['x-api-key'], fixtureKey);
+    assert.equal(call.headers['anthropic-version'], '2023-06-01');
+    assert.equal(call.headers['anthropic-dangerous-direct-browser-access'], 'true');
+    assert.doesNotMatch(call.body, /assistant-test-key|private-|secret-value|excluded-password/);
+  }
+  const data = promptData(bodies[0]);
+  assert.equal(data.page.url, 'https://example.test/page');
+  assert.deepEqual(data.candidates, [{ index: 1, tag: 'a', text: 'Lookup [redacted]', href: '/lookup' }]);
+});
+
+async function launchFixture(t) {
+  const chrome = await findTestChrome(t);
+  if (!chrome) return;
+  const extension = fileURLToPath(new URL('../extension/', import.meta.url));
+  const { puppeteer, executablePath, branded } = chrome;
+  const browser = await puppeteer.launch({
+    executablePath, headless: true, pipe: true, timeout: 15_000, enableExtensions: true,
+    args: ['--host-resolver-rules=MAP api.anthropic.com ~NOTFOUND,MAP *.meetstream.ai ~NOTFOUND,MAP meet.google.com ~NOTFOUND',
+      '--no-proxy-server', ...(branded ? [] : [`--load-extension=${extension}`])]
+  });
+  t.after(() => browser.close());
+  const installed = branded ? await browser.installExtension(extension) : null;
+  const worker = await browser.waitForTarget(target =>
+    target.type() === 'service_worker' && target.url().endsWith('/background.js') &&
+    (!installed || new URL(target.url()).host === installed.id));
+  const devtools = await worker.createCDPSession();
+  t.after(() => devtools.detach().catch(() => {}));
+  const workerEval = async (callback, ...args) => {
+    const expression = `(${callback})(${args.map(value => JSON.stringify(value)).join(',')})`;
+    const result = await devtools.send('Runtime.evaluate', { expression, returnByValue: true });
+    assert.equal(result.exceptionDetails, undefined);
+    return result.result.value;
+  };
+  const server = createServer((_, reply) => {
+    reply.setHeader('Content-Type', 'text/html; charset=utf-8');
+    reply.end(`<title>AI fixture</title>
+      <button id="target" onclick="this.dataset.hit = 'yes'">Open details</button>
+      <button id="danger" onclick="this.dataset.hit = 'yes'">Remove item</button>
+      <input id="replacement-field" value="private-input">
+      <textarea id="private-notes">private-textarea</textarea>
+      <input id="excluded-password" type="password" value="private-password">
+      <a href="/find?secret=private-query">Lookup</a>`);
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => { server.close(); server.closeAllConnections(); });
+  const pageUrl = `http://127.0.0.1:${server.address().port}/?token=private-page-query`;
+  const panel = await browser.newPage();
+  await panel.goto(new URL('panel.html', worker.url()).href);
+  const options = await browser.newPage();
+  await options.goto(new URL('options.html', worker.url()).href);
+  const demo = await browser.newPage();
+  await demo.goto(pageUrl);
+  let agent = { AgentConfigID: 'fixture-agent', AgentName: 'Fixture', UpdatedAt: 'fixture', Model: {}, Agent: { playbooks: [playbook] } };
+  agent = await setAgentRunMode({ id: agent.AgentConfigID, local: true,
+    api: { get: async () => agent, put: async (_id, Agent, Model) => { agent = { ...agent, Agent, Model }; } },
+    storage: { get: async () => ({}), set: async () => {} }, confirm: async () => true });
+
+  await workerEval((apiAgent, key) => {
+    const now = Date.now.bind(Date);
+    const timer = setTimeout.bind(globalThis);
+    let tick = 0;
+    // Exercise the real timeout branch without waiting 15 seconds for every mode.
+    Date.now = () => now() + tick++ * 20_000;
+    globalThis.setTimeout = (callback, delay, ...args) => timer(callback, delay === 20_000 ? 35 : delay, ...args);
+    globalThis.mockAi = { calls: 0, providerReads: 0, mode: '', safe: true };
+    globalThis.fetch = async (url, request) => {
+      if (url === 'https://api.meetstream.ai/api/v1/mia' && request.method === 'GET') {
+        mockAi.providerReads++;
+        return Response.json({ agent_configs: [apiAgent] });
+      }
+      if (url !== 'https://api.anthropic.com/v1/messages') throw new Error('Unexpected fixture request');
+      mockAi.calls++;
+      mockAi.safe &&= request.headers['x-api-key'] === key && !request.body.includes(key) &&
+        !/private-input|private-textarea|private-password|private-query|private-page-query|excluded-password|local-only-typing/.test(request.body);
+      if (mockAi.mode === 'timeout') return new Promise((_, reject) => {
+        request.signal.addEventListener('abort', () => reject(request.signal.reason), { once: true });
+      });
+      if (mockAi.mode === 'http') return Response.json({ error: 'fixture' }, { status: 401 });
+      const data = JSON.parse(JSON.parse(request.body).messages[0].content.split('\n').at(-1));
+      const id = { danger: 'danger', type: 'replacement-field' }[mockAi.mode] ?? 'target';
+      const index = mockAi.mode === 'out-of-range' ? 900 : data.candidates.find(item => item.id === id).index;
+      return Response.json({ stop_reason: mockAi.mode === 'refusal' ? 'refusal' : 'end_turn',
+        content: [{ type: 'text', text: JSON.stringify({ index, confidence: mockAi.mode === 'low-confidence' ? 0.4 : 0.9,
+          reason: 'Matched the fixture' }) }] });
+    };
+  }, agent, fixtureKey);
+  return { browser, panel, options, demo, pageUrl, workerEval };
+}
+
+test('manual Chrome recovery is opt-in, validates responses, logs actions, and keeps Meet runs local', { timeout: 60_000 }, async t => {
+  const fixture = await launchFixture(t);
+  if (!fixture) return;
+  const { browser, panel, options, demo, pageUrl, workerEval } = fixture;
+  const wait = { polling: 50, timeout: 5_000 };
+  const ai = () => workerEval(() => globalThis.mockAi);
+  const mode = value => workerEval(value => { mockAi.mode = value; }, value);
+  const status = value => panel.waitForFunction(value => document.getElementById('run-status').textContent === value, wait, value);
+  async function start(steps = playbook.steps) {
+    await demo.bringToFront();
+    assert.deepEqual(await panel.evaluate(steps => chrome.runtime.sendMessage({
+      kind: 'runner.start', playbook: { name: 'fixture', description: '', steps }
+    }), steps), { ok: true });
+  }
+  await options.waitForSelector('#ai-fallback:enabled', wait);
+  assert.equal(await options.$eval('#ai-fallback', field => field.checked), false);
+  assert.equal(await options.$eval('#ai-model', field => field.value), 'claude-opus-5-5');
+  await options.$eval('#anthropic-api-key', (field, key) => { field.value = key; }, fixtureKey);
+  await options.$eval('#ai-settings button[type=submit]', button => button.click());
+  await options.waitForFunction(() => document.getElementById('ai-status').dataset.state === 'success', wait);
+  await panel.evaluate(() => chrome.storage.local.set({ presenterPacing: { enabled: false, seconds: 0 } }));
+
+  await start();
+  await status(failure);
+  assert.equal((await ai()).calls, 0);
+  await options.$eval('#ai-fallback', field => field.click());
+  await options.waitForFunction(async () => (await chrome.storage.local.get('aiFallback')).aiFallback === true, wait);
+  for (const [index, outcome] of ['refusal', 'low-confidence', 'out-of-range', 'http', 'timeout'].entries()) {
+    await mode(outcome);
+    await start();
+    await status(failure);
+    assert.equal((await ai()).calls, index + 1);
+  }
+  assert.equal(await demo.$eval('#target', button => button.dataset.hit), undefined);
+  await mode('click');
+  await start();
+  await status('Finished');
+  assert.equal(await demo.$eval('#target', button => button.dataset.hit), 'yes');
+  assert.equal(await panel.$eval('#run-healing-log li', item => item.textContent),
+    "Step 1 healed by AI: clicked 'Open details'. Update the playbook to fix it.");
+  assert.equal(await panel.$eval('#run-say', list => list.hidden), true);
+  await panel.reload();
+  await status('Finished');
+  assert.equal(await panel.$eval('#run-healing-log li', item => item.textContent),
+    "Step 1 healed by AI: clicked 'Open details'. Update the playbook to fix it.");
+
+  await mode('type');
+  await start([{ type: 'type', target: 'Old field', text: 'local-only-typing' }]);
+  await status('Finished');
+  assert.equal(await demo.$eval('#replacement-field', input => input.value), 'local-only-typing');
+  assert.equal((await ai()).safe, true);
+
+  await mode('click');
+  await start([{ type: 'wait_for', text: 'Old target', timeout_ms: 1 }]);
+  await status('Finished');
+  assert.match(await panel.$eval('#run-healing-log', log => log.textContent), /found 'Open details'/);
+
+  await mode('danger');
+  await start();
+  await status("AI suggests 'Remove item' for step 1. Continue to click it?");
+  assert.equal(await demo.$eval('#danger', button => button.dataset.hit), undefined);
+  await panel.$eval('#run-stop', button => button.click());
+  await status('Stopped');
+  assert.equal(await demo.$eval('#danger', button => button.dataset.hit), undefined);
+  await start();
+  await status("AI suggests 'Remove item' for step 1. Continue to click it?");
+  await demo.$eval('#danger', button => button.replaceWith(button.cloneNode(true)));
+  await panel.$eval('#run-continue', button => button.click());
+  await status(failure);
+  assert.equal(await demo.$eval('#danger', button => button.dataset.hit), undefined);
+  await start();
+  await status("AI suggests 'Remove item' for step 1. Continue to click it?");
+  await panel.$eval('#run-continue', button => button.click());
+  await status('Finished');
+  assert.equal(await demo.$eval('#danger', button => button.dataset.hit), 'yes');
+  assert.match(await panel.$eval('#run-healing-log', log => log.textContent), /clicked 'Remove item'/);
+
+  const callsBeforeMeeting = (await ai()).calls;
+  const meetTab = await browser.newPage();
+  await meetTab.setRequestInterception(true);
+  meetTab.on('request', request => request.respond({ status: 200, contentType: 'text/html', body: '<title>Meet fixture</title>' }));
+  await meetTab.goto(meeting);
+  assert.deepEqual(await panel.evaluate(async (meeting, pageUrl) => {
+    const [meet] = await chrome.tabs.query({ url: meeting });
+    const demo = (await chrome.tabs.query({})).find(tab => tab.url === pageUrl);
+    const frame = await chrome.webNavigation.getFrame({ tabId: meet.id, frameId: 0 });
+    globalThis.fetch = async () => Response.json({ agent_configs: [] });
+    await chrome.storage.local.set({ apiKey: 'fixture-meet-key' });
+    await chrome.storage.session.set({ meetListening: { id: 'fixture-listener', active: true, code: 'abc-defg-hij',
+      agentId: 'fixture-agent', meetTabId: meet.id, documentId: frame.documentId, demoTabId: demo.id,
+      demoTitle: 'AI fixture', playbookNames: ['fixture'], recent: {} } });
+    const [injection] = await chrome.scripting.executeScript({ target: { tabId: meet.id }, func: () =>
+      chrome.runtime.sendMessage({ kind: 'meet.run', name: 'fixture', listenerId: 'fixture-listener' }) });
+    return injection.result;
+  }, meeting, pageUrl), { ok: true });
+  await status(failure);
+  assert.equal((await ai()).providerReads, 1);
+  assert.equal((await ai()).calls, callsBeforeMeeting);
+  assert.equal((await ai()).safe, true);
+});
