@@ -511,6 +511,43 @@ async function startLocalRecording(t, respond, path = '/') {
 }
 
 const storedStep = { polling: 50, timeout: 5_000 };
+
+test('recording ignores plain key events and continues recording real input', { timeout: 45_000 }, async t => {
+  const run = await startLocalRecording(t, (_request, response) => response.end(
+    '<label for="entry">Entry</label><input id="entry"><button>Finish</button>'));
+  if (!run) return;
+  const { fixture, panel, url } = run;
+  const errors = [];
+  fixture.on('pageerror', error => errors.push(error.message));
+  await fixture.$eval('#entry', input => {
+    input.dispatchEvent(new Event('keydown', { bubbles: true }));
+    input.dispatchEvent(new Event('keyup', { bubbles: true }));
+  });
+  await panel.evaluate(async url => {
+    const [tab] = await chrome.tabs.query({ url });
+    await chrome.scripting.executeScript({ target: { tabId: tab.id }, func: () => {
+      // The recorder listens in this same isolated world. Keep Chrome's trusted flag
+      // while removing KeyboardEvent methods to exercise its handler's type check.
+      for (const type of ['keydown', 'keyup']) {
+        window.addEventListener(type, event => {
+          if (event.isTrusted && event.key === 'Escape') Object.setPrototypeOf(event, Event.prototype);
+        }, { capture: true });
+      }
+    } });
+  }, url);
+  await fixture.focus('#entry');
+  await fixture.keyboard.press('Escape');
+  await fixture.type('#entry', 'recorded after plain keys');
+  await fixture.keyboard.press('Tab');
+  await fixture.click('button');
+  await panel.waitForFunction(async () => (await chrome.storage.session.get('recording')).recording.steps
+    .some(step => step.type === 'click' && step.selectors.flat().includes('aria/Finish')), storedStep);
+  const { playbook } = await stopLocalRecording(panel);
+  assert.deepEqual(playbook.steps.map(step => step.type), ['open', 'type', 'key', 'click']);
+  assert.equal(playbook.steps[1].text, 'recorded after plain keys');
+  assert.deepEqual(errors, []);
+});
+
 function chooseLocation(panel, value) {
   return panel.$eval(`input[name="run-location"][value="${value}"]`, input => input.click());
 }

@@ -80,6 +80,7 @@ export function makeStep(event) {
     }
     case 'keyDown':
     case 'keyUp': {
+      if (typeof event.key !== 'string') return;
       if (!navigationKeys.has(event.key) && (isSecret(event.field) ||
           !(modifierKeys.has(event.key) || shortcutKeys.has(event.key) ||
             (!event.altGraph && (event.ctrl || event.meta || event.alt) && /^[a-z0-9+ -]$/i.test(event.key))))) return;

@@ -307,7 +307,7 @@
       for (const field of dirty) flush(field);
     }, { signal: listeners.signal });
     add('keydown', (event, node) => {
-      if (event.repeat || event.isComposing) return;
+      if (!(event instanceof KeyboardEvent) || event.repeat || event.isComposing) return;
       const element = fieldFor(node);
       const field = element ? describeField(element) : undefined;
       if ((event.key === 'Tab' || (event.key === 'Enter' && !element?.matches('textarea, [contenteditable]'))) && dirty.has(element)) {
@@ -320,6 +320,7 @@
       emit(step);
     });
     add('keyup', event => {
+      if (!(event instanceof KeyboardEvent)) return;
       if (pressed.delete(event.key)) emit({ type: 'keyUp', key: event.key });
     });
     add('scroll', (_, node) => {
