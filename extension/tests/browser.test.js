@@ -2658,7 +2658,7 @@ const signInPage = url => url.split('?')[0] === '/signed-in'
   ? '<button id="continue-here" onclick="this.textContent = \'Clicked\'">Continue here</button>'
   : '<form action="/signed-in"><input type="password" required><button>Sign in</button></form>';
 
-async function recordVaultLogin(t, enabled, { existing = false } = {}) {
+async function recordVaultLogin(t, enabled, { existing = false, newName = 'vault-login' } = {}) {
   const username = 'vault-fixture@example.test';
   const password = crypto.randomUUID();
   let successfulSignIns = 0;
@@ -2756,11 +2756,11 @@ async function recordVaultLogin(t, enabled, { existing = false } = {}) {
     await panel.select('#login', 'login-test');
   } else {
     await panel.select('#login', '__new__');
-    await panel.$eval('#new-login', name => {
-      name.value = 'vault-login';
+    await panel.$eval('#new-login', (name, value) => {
+      name.value = value;
       name.dispatchEvent(new Event('input', { bubbles: true }));
       name.dispatchEvent(new Event('change', { bubbles: true }));
-    });
+    }, newName);
   }
   await panel.waitForSelector('#preview:enabled', storedStep);
   assert.deepEqual(await panel.$$eval('#steps strong', titles => titles.map(title => title.textContent)), ['Open page', 'Log in']);
@@ -2806,13 +2806,42 @@ test('remembered passwords default off and recording leaves preview sign-in manu
   const preview = await run.preview(passwordPause);
   assert.equal(await preview.$eval('#password', field => field.value.length), 0);
   assert.equal(run.signIns(), 1);
+  assert.equal(await run.panel.$eval('#remember-login-status', status => status.hidden), true);
   assert.deepEqual(await run.panel.evaluate(() => chrome.storage.local.get(['rememberPasswords', 'passwordVault'])),
     { rememberPasswords: false });
 });
 
+test('a new login name with spaces is normalized and expired captures show a reason', { timeout: 45_000 }, async t => {
+  const run = await recordVaultLogin(t, true, { newName: 'free password' });
+  if (!run) return;
+  const { panel } = run;
+  await waitPanelText(panel, '#new-login-preview', 'Saved as: free-password');
+  assert.equal(await panel.$eval('#new-login-preview', preview => preview.hidden), false);
+  assert.equal(await panel.$eval('#steps li:last-child input', name => name.value), 'free-password');
+  await waitPanelText(panel, '#remember-login-status', 'Password remembered in this browser.');
+  assert.deepEqual(await panel.evaluate(async () => Object.keys((await chrome.storage.local.get('passwordVault')).passwordVault)),
+    ['free-password']);
+  assert.equal(new URL((await run.preview('Finished')).url()).pathname, '/signed-in');
+
+  await panel.evaluate(async () => {
+    const { pendingCredential } = await chrome.storage.session.get('pendingCredential');
+    await chrome.storage.session.set({ pendingCredential: { ...pendingCredential, expiresAt: Date.now() - 1 } });
+  });
+  await panel.$eval('#new-login', name => {
+    name.value = 'Another Login';
+    name.dispatchEvent(new Event('input', { bubbles: true }));
+    name.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  await waitPanelText(panel, '#remember-login-status',
+    'Password not remembered. The captured password expired after 10 minutes. Record the sign-in again.');
+  assert.equal(await panel.$eval('#remember-login-status', status => status.hidden), false);
+  assert.deepEqual(await panel.evaluate(async () => Object.keys((await chrome.storage.local.get('passwordVault')).passwordVault)),
+    ['free-password']);
+});
+
 test('a recorded password is encrypted, fills only allowed sites, stays out of agent saves, and clears on opt-out',
   { timeout: 45_000 }, async t => {
-    const run = await recordVaultLogin(t, true);
+    const run = await recordVaultLogin(t, true, { newName: 'Vault Login' });
     if (!run) return;
     const { panel, fixture, password, url } = run;
     await panel.waitForFunction(async () => Boolean((await chrome.storage.local.get('passwordVault')).passwordVault?.['vault-login']),
@@ -2869,6 +2898,10 @@ test('a recorded password is encrypted, fills only allowed sites, stays out of a
     const saveStatus = await panel.$eval('#save-status', status => status.textContent);
     assert.match(saveStatus, /^Playbook saved and verified on /);
     assert.equal(await panel.evaluate(() => window.fixtureWrites.length), 1);
+    assert.deepEqual(await panel.evaluate(() => {
+      const { agent } = window.fixtureWrites[0];
+      return [agent.logins[0].name, agent.playbooks[0].steps.find(step => step.type === 'login').name];
+    }), ['vault-login', 'vault-login']);
     assert.equal(await panel.evaluate(async password => {
       const { recording } = await chrome.storage.session.get('recording');
       const { convertForReview } = await import(chrome.runtime.getURL('lib/review.js'));

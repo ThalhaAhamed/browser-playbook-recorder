@@ -6,7 +6,7 @@ import { assertOutsideMeeting, cancelledOrFailed, isMeetingPage, navigationStop,
   replay } from './lib/runner.js';
 import { hasCurrentMyBrowserSetup, keySetting, miaClient } from './lib/save-browser.js';
 import { localRoutesKey, validateRoute } from './lib/local-routes.js';
-import { loginDomains, rememberGeneration, save as savePassword } from './lib/vault.js';
+import { loginDomains, rememberGeneration, rememberPasswordsSetting, save as savePassword } from './lib/vault.js';
 
 const panel = chrome.runtime.getURL('panel.html');
 const storage = chrome.storage.session;
@@ -373,6 +373,7 @@ function append(recording, step, tab, passwordField) {
 }
 
 const expiryAlarm = 'credential-expiry';
+const expiredVaultCapture = 'expiredVaultCapture';
 const prefillTarget = 'prefillTarget';
 const dashboard = 'https://app.meetstream.ai/';
 
@@ -382,22 +383,43 @@ async function forgetCredential() {
 }
 
 async function rememberRecordingLogin({ recordingId, login }) {
+  const options = await chrome.storage.local.get(rememberPasswordsSetting);
+  if (options[rememberPasswordsSetting] !== true) return {};
   const recording = await getRecording();
-  if (!recording || recording.id !== recordingId || recording.active || recording.tabCount > 1 || recording.routeError ||
-      !singleSignIn(recording) || !loginNamePattern.test(login?.name ?? '')) return;
-  const { [credentialKey]: pending } = await storage.get(credentialKey);
-  if (!pending?.paired || !pending.vaultCapture || pending.recordingId !== recordingId ||
-      pending.field !== recording.passwordFields[0] || pending.expiresAt <= Date.now()) return;
+  if (!loginNamePattern.test(login?.name ?? '')) return { reason: 'Choose a valid login name.' };
+  if (!recording || recording.id !== recordingId || recording.active || recording.tabCount > 1 ||
+      recording.routeError || !singleSignIn(recording)) {
+    return { reason: 'Record and stop a walkthrough with one sign-in first.' };
+  }
+  const { [credentialKey]: pending, [expiredVaultCapture]: expired } = await storage.get([credentialKey, expiredVaultCapture]);
+  if (expired === recordingId || (pending?.recordingId === recordingId && pending.expiresAt <= Date.now())) {
+    return { reason: 'The captured password expired after 10 minutes. Record the sign-in again.' };
+  }
+  if (!pending?.paired || pending.recordingId !== recordingId || pending.field !== recording.passwordFields[0]) {
+    return { reason: 'This recording has no complete sign-in to remember. Record the username and password again.' };
+  }
+  if (!pending.vaultCapture) {
+    return { reason: 'Turn on Remember passwords before recording the sign-in, then record it again.' };
+  }
   const domains = loginDomains(login.allowed_domains);
-  if (!allowsHost(pending.vaultCapture.hostname, domains)) return;
-  await savePassword(login.name, { username: pending.username, password: pending.password, allowed_domains: domains },
+  if (!allowsHost(pending.vaultCapture.hostname, domains)) {
+    return { reason: 'The recorded sign-in page is outside the selected login’s allowed sites.' };
+  }
+  const saved = await savePassword(login.name, { username: pending.username, password: pending.password, allowed_domains: domains },
     pending.vaultCapture.generation);
+  return saved ? { saved: true } : { reason: 'The password setting changed since capture. Record the sign-in again.' };
+}
+
+async function expireCredential() {
+  const { [credentialKey]: pending } = await storage.get(credentialKey);
+  if (pending?.vaultCapture) await storage.set({ [expiredVaultCapture]: pending.recordingId });
+  await forgetCredential();
 }
 
 async function discard() {
   const recording = await getRecording();
   if (recording?.active) await stop(recording);
-  await storage.remove(['recording', prefillTarget]);
+  await storage.remove(['recording', prefillTarget, expiredVaultCapture]);
   await forgetCredential();
 }
 
@@ -424,6 +446,7 @@ async function start() {
   if ((await getRecording())?.active) throw new Error('Stop the current recording first.');
   if (activeRun || (await runnerState())?.status === 'paused') throw new Error('Stop the current run first.');
   await forgetCredential();
+  await storage.remove(expiredVaultCapture);
   const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
   const initial = makeStep({ type: 'navigate', url: tab?.url });
   if (!initial) throw new Error('Open an HTTP or HTTPS page to start recording.');
@@ -518,8 +541,8 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
     return true;
   }
   if (fromPanel && message.kind === 'vault.remember') {
-    enqueue(() => rememberRecordingLogin(message)).then(() => reply({ ok: true }),
-      () => reply({ error: 'The password could not be remembered in this browser.' }));
+    enqueue(() => rememberRecordingLogin(message)).then(reply,
+      () => reply({ reason: 'The browser could not store the password. Try again.' }));
     return true;
   }
   if (fromTab && sender.url?.startsWith(dashboard) && ['login.target', 'login.prefill', 'login.submit', 'login.prefilled'].includes(message.kind)) {
@@ -620,11 +643,11 @@ chrome.runtime.onConnect.addListener(port => {
 });
 
 chrome.alarms.onAlarm.addListener(alarm => {
-  if (alarm.name === expiryAlarm) enqueue(forgetCredential).catch(() => {});
+  if (alarm.name === expiryAlarm) enqueue(expireCredential).catch(() => {});
 });
 // A restarted worker may have missed the alarm; expired values are removed on read too.
 storage.get(credentialKey).then(value => {
-  if (value[credentialKey]?.expiresAt <= Date.now()) enqueue(forgetCredential).catch(() => {});
+  if (value[credentialKey]?.expiresAt <= Date.now()) enqueue(expireCredential).catch(() => {});
 }).catch(() => {});
 
 function navigation(details, reinject) {

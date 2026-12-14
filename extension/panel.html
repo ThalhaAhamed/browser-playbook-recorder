@@ -180,10 +180,12 @@
           <label id="login-label">Login <select class="select" id="login"><option value="">No login</option></select></label>
           <div class="field-group">
             <label id="new-login-label" hidden>New login name
-              <input class="input" id="new-login" maxlength="40" pattern="[a-z0-9][a-z0-9_\-]{0,39}" aria-describedby="new-login-help">
+              <input class="input" id="new-login" maxlength="200" aria-describedby="new-login-help new-login-preview">
             </label>
-            <small id="new-login-help" hidden>Saved on the agent with the sign-in page and its domain. Same rules as the playbook name.</small>
+            <small id="new-login-help" hidden>Saved on the agent with the sign-in page and its domain. We convert the name for you.</small>
+            <small id="new-login-preview" aria-live="polite" hidden>Saved as: <code id="new-login-preview-value"></code></small>
           </div>
+          <p class="helper" id="remember-login-status" role="status" data-state="neutral" hidden></p>
           <section aria-labelledby="steps-title">
             <header>
               <h2 id="steps-title">Playbook steps</h2>

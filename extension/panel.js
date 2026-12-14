@@ -10,6 +10,7 @@ import { availablePlaybookName, createAgentWithPlaybook, descriptionLength, desc
   setAgentRunMode, toolCredentialsWarning } from './lib/save-browser.js';
 import { shouldWarnAboutVision } from './lib/vision.js';
 import { followFocusOutline } from './lib/focus-outline.js';
+import { rememberPasswordsSetting } from './lib/vault.js';
 
 followFocusOutline();
 
@@ -40,13 +41,16 @@ const loginReminders = byId('login-reminders');
 const description = byId('description');
 const newLoginName = byId('new-login');
 const newLoginValue = '__new__';
-const loginValue = () => selectLogin.value === newLoginValue ? newLoginName.value.trim() : selectLogin.value;
+const savedLoginName = () => newLoginName.value.trim() ? formatPlaybookName(newLoginName.value) : '';
+const loginValue = () => selectLogin.value === newLoginValue ? savedLoginName() : selectLogin.value;
 const passwordSavePending = () => Boolean(loginReminders.querySelector('[data-login-request]'));
 let descriptionWritten = false;
 let recording;
 let reviewedId;
 let reviewedLogin = '';
 let reviewedLocal;
+let rememberPasswords = false;
+let rememberRequest = 0;
 let agents = [];
 let agentRefresh;
 let agentRevision = 0;
@@ -112,6 +116,16 @@ function showHint(id, message) {
   hint.hidden = !message;
 }
 
+function setRememberStatus(message = '', state) {
+  setStatus('remember-login-status', message, state);
+  byId('remember-login-status').hidden = !message;
+}
+
+function clearRememberStatus() {
+  rememberRequest++;
+  setRememberStatus();
+}
+
 function selectMode(selectedTab) {
   for (const tab of modeTabs) {
     const selected = tab === selectedTab;
@@ -150,6 +164,9 @@ function updateControls() {
   const name = savedName();
   byId('name-preview-value').textContent = name;
   byId('name-preview').hidden = !name;
+  const loginName = selectLogin.value === newLoginValue && !localRecording() ? savedLoginName() : '';
+  byId('new-login-preview-value').textContent = loginName;
+  byId('new-login-preview').hidden = !loginName;
   // Live description counter: warning colour near the limit, error colour and a blocked Save above it.
   const length = descriptionLength(description.value);
   const tooLong = length > descriptionLimit;
@@ -567,7 +584,8 @@ function renderReview() {
     steps = [];
     conversionError = true;
     message = error.message.includes('Secret recorded in field')
-      ? 'Choose a login below, or New login…, for the recorded sign-in.'
+      ? selectLogin.value === newLoginValue && !login ? 'Enter a new login name.'
+        : 'Choose a login below, or New login…, for the recorded sign-in.'
       : error.message;
   }
   byId('conversion-error').textContent = message;
@@ -581,6 +599,7 @@ function renderReview() {
 }
 
 function renderRecording(value) {
+  if (recording?.id !== value?.id || value?.active) clearRememberStatus();
   recording = value;
   byId('save-fields').hidden = !recording;
   byId('save-review').hidden = !recording;
@@ -771,17 +790,28 @@ function finishPasswordSave(item, status, message) {
 const forgetCredential = () => chrome.runtime.sendMessage({ kind: 'login.forget' }).catch(() => {});
 
 function reviewedLoginMetadata() {
-  if (!singleSignIn(recording) || !reviewedLogin ||
-      !steps.some(step => step.type === 'login' && step.name === reviewedLogin)) return;
+  if (!hasSignIn(recording) || !reviewedLogin) return;
+  if (!steps.some(step => step.type === 'login' && step.name === reviewedLogin)) {
+    return { name: reviewedLogin, stepMismatch: true };
+  }
   return selectLogin.value === newLoginValue ? newLoginFor(recording, reviewedLogin)
     : agents.find(config => config.AgentConfigID === selectAgent.value)?.Agent?.logins
-      ?.find(candidate => candidate.name === reviewedLogin);
+      ?.find(candidate => candidate.name === reviewedLogin) ?? { name: reviewedLogin };
 }
 
-function rememberLogin(recordingId, login) {
-  if (!login) return;
-  return chrome.runtime.sendMessage({ kind: 'vault.remember', recordingId,
-    login: { name: login.name, allowed_domains: login.allowed_domains } }).catch(() => {});
+async function rememberLogin(recordingId, login) {
+  if (!rememberPasswords || !login) return;
+  const request = ++rememberRequest;
+  if (login.stepMismatch) {
+    setRememberStatus('Password not remembered. Use the selected login name in the Log in step.', 'error');
+    return;
+  }
+  const result = await chrome.runtime.sendMessage({ kind: 'vault.remember', recordingId,
+    login: { name: login.name, allowed_domains: login.allowed_domains } })
+    .catch(() => ({ reason: 'The browser could not store the password. Try again.' }));
+  if (request !== rememberRequest || recordingId !== recording?.id || login.name !== loginValue()) return;
+  if (result?.saved) setRememberStatus('Password remembered in this browser.', 'success');
+  else if (result?.reason) setRememberStatus(`Password not remembered. ${result.reason}`, 'error');
 }
 
 const rememberReviewedLogin = () => rememberLogin(recording?.id, reviewedLoginMetadata());
@@ -833,8 +863,9 @@ async function runMutation(action, trigger) {
       const playbook = validatePlaybook({ name: savedName(), description: description.value, steps: structuredClone(steps) });
       let newLogin;
       if (selectLogin.value === newLoginValue) {
-        if (!loginNamePattern.test(newLoginName.value.trim())) throw new Error('Enter a valid new login name.');
-        newLogin = newLoginFor(recording, newLoginName.value.trim());
+        const name = savedLoginName();
+        if (!loginNamePattern.test(name)) throw new Error('Enter a valid new login name.');
+        newLogin = newLoginFor(recording, name);
       }
       const rememberedLogin = reviewedLoginMetadata();
       if (action === 'new') {
@@ -1037,12 +1068,12 @@ chrome.tabs.onCreated.addListener(refreshMeetingTabs);
 chrome.tabs.onRemoved.addListener(refreshMeetingTabs);
 byId('meet-listen').addEventListener('click', toggleListening);
 byId('setup-run-agent').addEventListener('click', setupRunAgent);
-destination.addEventListener('change', () => { renderDestination(); renderLogins(); });
+destination.addEventListener('change', () => { clearRememberStatus(); renderDestination(); renderLogins(); });
 playbookName.addEventListener('input', () => {
   newAgentName.placeholder = savedName();
   updateControls();
 });
-selectAgent.addEventListener('change', renderLogins);
+selectAgent.addEventListener('change', () => { clearRememberStatus(); renderLogins(); });
 description.addEventListener('input', () => { descriptionWritten = true; updateControls(); });
 byId('redraft').addEventListener('click', () => {
   if (!recording || recording.active) return;
@@ -1051,12 +1082,13 @@ byId('redraft').addEventListener('click', () => {
   descriptionWritten = false;
 });
 selectLogin.addEventListener('change', () => {
+  clearRememberStatus();
   renderNewLogin();
   renderReview();
   updateControls();
   if (selectLogin.value !== newLoginValue) void rememberReviewedLogin();
 });
-newLoginName.addEventListener('input', () => { renderReview(); updateControls(); });
+newLoginName.addEventListener('input', () => { clearRememberStatus(); renderReview(); updateControls(); });
 newLoginName.addEventListener('change', () => void rememberReviewedLogin());
 // The Logins tab reports whether the password was saved, filled only, or not filled.
 chrome.runtime.onMessage.addListener(message => {
@@ -1099,6 +1131,10 @@ chrome.storage.onChanged.addListener((changes, area) => {
     renderListening(changes.meetListening.newValue);
   }
   if (area === 'local' && changes[keySetting]) void refreshAgents(true);
+  if (area === 'local' && changes[rememberPasswordsSetting]) {
+    rememberPasswords = changes[rememberPasswordsSetting].newValue === true;
+    if (!rememberPasswords) clearRememberStatus();
+  }
   if (area === 'local' && changes[localRoutesKey]) {
     const previous = localRun()?.name;
     localRoutes = changes[localRoutesKey].newValue ?? [];
@@ -1115,8 +1151,9 @@ chrome.storage.onChanged.addListener((changes, area) => {
 });
 
 const [initial, preferences] = await Promise.all([
-  chrome.storage.session.get(['recording', 'runner', 'meetListening']), storage.get([pacingSetting, localRoutesKey])
+  chrome.storage.session.get(['recording', 'runner', 'meetListening']), storage.get([pacingSetting, localRoutesKey, rememberPasswordsSetting])
 ]);
+rememberPasswords = preferences[rememberPasswordsSetting] === true;
 localRoutes = preferences[localRoutesKey] ?? [];
 renderSavedPlaybooks();
 if (initial.recording?.active) selectMode(byId('show-record'));
