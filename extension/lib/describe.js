@@ -32,3 +32,20 @@ export function draftDescription(recording = {}, playbook = {}) {
 
 // Keep what the person wrote; otherwise use the fresh draft.
 export const nextDescription = (current, userWritten, draft) => userWritten && clean(current) ? current : draft;
+
+// A Say step before each later page gives MIA's cloud browser a natural pause,
+// since its playbooks have no timed wait. The text is a short, editable draft.
+export function addPageSays(steps) {
+  let previousHost;
+  return steps.flatMap((step, index) => {
+    if (step.type !== 'open') return [step];
+    let url;
+    try { url = new URL(step.url); } catch { return [step]; }
+    const host = url.hostname.replace(/^www\./, '');
+    const sameHost = host === previousHost;
+    previousHost = host;
+    if (index === 0 || steps[index - 1].type === 'say') return [step];
+    const page = url.pathname.split('/').filter(Boolean).at(-1)?.replace(/[-_]+/g, ' ');
+    return [{ type: 'say', text: sameHost && page ? `Next, the ${page} page.` : `Next, ${host}.` }, step];
+  });
+}

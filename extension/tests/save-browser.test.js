@@ -789,3 +789,14 @@ test('keeps drafted descriptions within 500 characters at a word boundary', asyn
   const draft = fitDescription(draftDescription({ titles: ['T'.repeat(800)], steps: [] }, { name: 'n'.repeat(800) }));
   assert.ok([...draft].length <= descriptionLimit);
 });
+
+test('replaces a same-named playbook after a confirmation that says so', async () => {
+  const { config, puts, args } = setup();
+  const updated = { ...existing, description: 'Paced with Say steps', steps: [...existing.steps, { type: 'say', text: 'Next.' }] };
+  let seen;
+  await savePlaybook(updated, { ...args, replace: true, confirm: async info => { seen = info; return true; } });
+  assert.equal(seen.replacing, existing.name);
+  assert.equal(seen.before, seen.after);
+  assert.equal(puts.length, 1);
+  assert.deepEqual(config.Agent.playbooks.filter(item => item.name === existing.name), [updated]);
+});

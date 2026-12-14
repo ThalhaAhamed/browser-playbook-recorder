@@ -68,6 +68,10 @@ A **multi-tab recording** offers **Save to My Browser (keeps tabs)**, selected b
 
 To run a multi-tab recording in **MIA's browser**, choose **Save as NEW agent** or **Add to existing agent** instead. It is saved as one tab: a link that opened a new tab opens in the same tab, and switching back to a tab reopens the last page it showed. Anything typed or scrolled on that page before you left it is not restored, so keep the My Browser version for walkthroughs that depend on it.
 
+**Pacing in MIA's browser:** **Pause between steps** applies only to replays in your own Chrome. MIA's cloud browser has no timed pause, so click **Add a Say step before each page** to insert a short line Mia speaks before each new page (for example "Next, the pricing page."). Edit or delete any of them before saving.
+
+**Updating a saved playbook:** save under the same name to the same agent and the button reads **Replace playbook on agent**. The confirmation says which playbook it replaces, and **Restore last backup** undoes it.
+
 If the confirm dialog lists tools, those tools are copied without their saved credentials. Re-enter the credentials for each listed tool in the MeetStream dashboard.
 
 ### Save a sign-in password

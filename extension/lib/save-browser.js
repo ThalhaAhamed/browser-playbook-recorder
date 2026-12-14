@@ -460,12 +460,13 @@ export async function setAgentRunMode({ id, local, api, storage, confirm, routes
   throw new Error('Agent setup verification failed. The Model and Agent sections were restored from backup.');
 }
 
-export async function savePlaybook(playbook, { id, api, storage, confirm, newLogin, routes = [], now = () => new Date() }) {
+export async function savePlaybook(playbook, { id, api, storage, confirm, newLogin, routes = [], replace = false, now = () => new Date() }) {
   validatePlaybook(playbook);
   assertDescriptionFits(playbook.description);
   validateId(id);
   const before = await api.get(id);
-  const agent = mergePlaybook(withLogin(before.Agent, newLogin), playbook);
+  const replacing = replace && Array.isArray(before.Agent?.playbooks) && before.Agent.playbooks.some(item => item?.name === playbook.name);
+  const agent = mergePlaybook(withLogin(before.Agent, newLogin), playbook, { replace });
   const keptLogins = (agent.logins ?? []).map(login => login?.name);
   let model;
   if (hasMyBrowserBlock(before)) {
@@ -473,8 +474,8 @@ export async function savePlaybook(playbook, { id, api, storage, confirm, newLog
     if (instructions === undefined) throw new Error('The agent has an invalid saved playbook list.');
     model = { ...before.Model, system_prompt: updatePrompt(before.Model.system_prompt, instructions) };
   }
-  if (!await confirm({ config: before, before: agent.playbooks.length - 1, after: agent.playbooks.length,
-    updatesMyBrowserPrompt: Boolean(model) })) {
+  if (!await confirm({ config: before, before: agent.playbooks.length - (replacing ? 0 : 1), after: agent.playbooks.length,
+    updatesMyBrowserPrompt: Boolean(model), replacing: replacing ? playbook.name : undefined })) {
     throw new Error('Save cancelled.');
   }
   const backupKey = await keepBackup(storage, before, now);

@@ -978,6 +978,10 @@ test('saves a multi-tab recording to an agent as one tab and previews it in a si
     assert.deepEqual(fresh.map(page => page.url()), [url]);
     assert.equal(await fresh[0].$eval('#back', button => button.textContent), 'Returned');
 
+    await panelPress(panel, 'add-page-says');
+    assert.deepEqual(await panel.$$eval('#steps li strong', titles => titles.map(title => title.textContent)),
+      ['Open page', 'Say', 'Open page', 'Click', 'Say', 'Open page', 'Click']);
+
     await panel.select('#destination', 'local');
     await panel.waitForFunction(() => document.querySelector('#steps').textContent.includes('Tab 2'), storedStep);
     assert.equal(await panel.$eval('#save', button => button.textContent), 'Save to My Browser');

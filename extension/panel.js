@@ -1,5 +1,5 @@
 import { validatePlaybook } from './core/playbook.js';
-import { draftDescription, nextDescription } from './lib/describe.js';
+import { addPageSays, draftDescription, nextDescription } from './lib/describe.js';
 import { hasSignIn, loginNamePattern, newLoginFor, referencedLogins, singleSignIn } from './lib/logins.js';
 import { flattenRecording, localRoutesKey, reviewRoute, validateRoute } from './lib/local-routes.js';
 import { launchIsTerminal, launchKey, launchStatus, meetingTabsQuery, resolveMeeting } from './lib/meet-launch.js';
@@ -96,6 +96,8 @@ const takenNames = () => {
   const playbooks = createsAgent() ? [] : agents.find(config => config.AgentConfigID === selectAgent.value)?.Agent?.playbooks;
   return Array.isArray(playbooks) ? playbooks.map(item => item?.name) : [];
 };
+// The chosen existing agent already has this name: saving replaces it after confirmation.
+const replacesPlaybook = () => !localRecording() && !createsAgent() && takenNames().includes(savedName());
 const selectedRunAgent = () => agents.find(config => config.AgentConfigID === runAgent.value);
 
 function setStatus(id, message, state = 'neutral') {
@@ -160,10 +162,12 @@ function updateControls() {
   const saveHint = stopRecordingHint ||
     (!name ? 'Add a playbook name.'
       : tooLong ? descriptionTooLong
-      : takenNames().includes(name) ? `${name} ${localRecording() ? 'already exists' : 'is already on this agent'}. Try ${availablePlaybookName(name, takenNames())}.`
+      : localRecording() && takenNames().includes(name) ? `${name} already exists. Try ${availablePlaybookName(name, takenNames())}.`
       : !localRecording() && !selectAgent.value ? (createsAgent() ? 'Choose a template agent.' : 'Choose an existing agent.')
       : conversionError ? 'Resolve the recording error.'
       : !steps.length ? 'Add a playbook step.' : '');
+  byId('save').textContent = localRecording() ? 'Save to My Browser' : createsAgent() ? 'Save as NEW agent'
+    : replacesPlaybook() ? 'Replace playbook on agent' : 'Add to existing agent';
   byId('save').disabled = savingPassword || acting || recordingAction || !recording || Boolean(saveHint);
   const previewRunning = previewing && running;
   byId('preview').textContent = previewRunning ? 'Stop preview' : 'Preview';
@@ -174,6 +178,8 @@ function updateControls() {
   destination.disabled = acting;
   byId('add-say').hidden = localRecording();
   byId('add-say').disabled = acting || recordingAction || Boolean(recording?.active) || conversionError || localRecording();
+  byId('add-page-says').hidden = localRecording();
+  byId('add-page-says').disabled = byId('add-say').disabled || !steps.some((step, index) => step.type === 'open' && index > 0);
   runAgent.disabled = running || runnerAction || listening?.active || listenAction || acting || Boolean(launchAction);
   runPlaybook.disabled = running || runnerAction || !(savedPlaybooks.length || localRoutes.length);
   runLocation.disabled = running || runnerAction || listening?.active || listenAction || acting;
@@ -400,7 +406,6 @@ function renderDestination() {
   byId('agent-name-help').hidden = !isNew;
   byId('agent-label').textContent = isNew ? 'Template agent' : 'Existing agent';
   selectAgent.options[0].textContent = isNew ? 'Choose a template agent' : 'Choose an agent';
-  byId('save').textContent = onDevice ? 'Save to My Browser' : isNew ? 'Save as NEW agent' : 'Add to existing agent';
   byId('restore').hidden = isNew || onDevice;
   updateControls();
 }
@@ -681,7 +686,7 @@ async function loadAgents() {
 }
 
 function confirmChange(action, { config, before, after, template, name, addScreen, restoresModel, updatesMyBrowserPrompt,
-  loginName, agentName, meetingLink, missingToolHeaders }) {
+  loginName, agentName, meetingLink, missingToolHeaders, replacing }) {
   const dialog = byId('confirm');
   if (dialog.open) return Promise.resolve(false);
   const title = { new: 'Create a new agent?', existing: 'Add playbook to this agent?', restore: 'Restore last backup?',
@@ -696,10 +701,11 @@ function confirmChange(action, { config, before, after, template, name, addScree
     'setup-meeting': 'Remove the local walkthrough instructions from the system prompt and keep chat input enabled.',
     launch: meetingLink, retry: meetingLink, password: ''
   };
-  byId('confirm-title').textContent = title[action];
+  byId('confirm-title').textContent = replacing ? 'Replace playbook on this agent?' : title[action];
   byId('confirm-agent').textContent = action === 'new' ? `Create ${name} using ${agentLabel(template)} as the template.` :
     action === 'password' ? '' : meetingLink ? agentName : agentLabel(config);
-  byId('confirm-count').textContent = changes[action] ?? (action === 'new' ? 'Playbooks 0 → 1' : `Playbooks ${before} → ${after}`);
+  byId('confirm-count').textContent = changes[action] ?? (action === 'new' ? 'Playbooks 0 → 1'
+    : `${replacing ? `Replaces the saved ${replacing}. ` : ''}Playbooks ${before} → ${after}`);
   const toolWarning = toolCredentialsWarning(missingToolHeaders);
   if (toolWarning) byId('confirm-count').textContent += ` ${toolWarning}`;
   if (updatesMyBrowserPrompt) {
@@ -707,7 +713,7 @@ function confirmChange(action, { config, before, after, template, name, addScree
   }
   byId('confirm-description').hidden = action !== 'restore';
   byId('confirm-model-description').hidden = action !== 'restore' || !restoresModel;
-  byId('confirm-action').textContent = label[action];
+  byId('confirm-action').textContent = replacing ? 'Replace playbook' : label[action];
   dialog.returnValue = '';
   return new Promise(resolve => {
     dialog.addEventListener('close', () => resolve(dialog.returnValue === 'confirm'), { once: true });
@@ -821,7 +827,7 @@ async function runMutation(action, trigger) {
         if (!result.logins.length) forgetCredential();
         return;
       }
-      await savePlaybook(playbook, { ...args, newLogin, routes: localRoutes });
+      await savePlaybook(playbook, { ...args, newLogin, routes: localRoutes, replace: replacesPlaybook() });
       const rearm = listening?.active && listening.agentId === id;
       setStatus('save-status', 'Playbook saved and verified.' +
         (rearm ? ' Stop and restart Google Meet listening to use this playbook from chat.' : ''), 'success');
@@ -1032,6 +1038,11 @@ chrome.runtime.onMessage.addListener(message => {
     ' Filled in. Click Save password on the Logins tab.' : message.ok ?
       ' Filled in, but the save could not be confirmed. Check the Logins tab.' : ' Type the password on the Logins tab.';
   finishPasswordSave(item, status, text);
+});
+byId('add-page-says').addEventListener('click', () => {
+  steps = addPageSays(steps);
+  renderSteps();
+  updateControls();
 });
 byId('add-say').addEventListener('click', () => {
   steps.push({ type: 'say', text: '' });
