@@ -1278,6 +1278,18 @@ async function setupRunner(t, playbook, respond, {
   return { browser, panel, tab, base, press, status, message };
 }
 
+test('a single-tab replay keeps a new-tab link in the same tab', { timeout: 45_000 }, async t => {
+  const run = await setupRunner(t, [
+    { type: 'click', text: 'Try it' }, { type: 'wait_for', text: 'Editor ready' }
+  ], url => url === '/editor' ? '<p>Editor ready</p>' : '<a href="/editor" target="_blank"><span>Try it</span></a>');
+  if (!run) return;
+  const before = (await run.browser.pages()).length;
+  await run.press('run-start');
+  await run.status('Finished');
+  assert.equal(new URL(run.tab.url()).pathname, '/editor');
+  assert.equal((await run.browser.pages()).length, before);
+});
+
 test('text clicks reach a labelled control inside a web component shadow root', { timeout: 45_000 }, async t => {
   // Mirrors Mux player: the Mute button lives in a shadow root and its only text is a hidden tooltip.
   const run = await setupRunner(t, [{ type: 'click', text: 'Mute' }], () => `

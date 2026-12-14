@@ -526,8 +526,23 @@ function actOnPage(step, next, presentation) {
               else target.setAttribute('target', original);
             }
           }
-        } else if (typeof target.click === 'function') target.click();
-        else target.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, composed: true }));
+        } else {
+          // Keep a single-tab walkthrough in its (shared) tab: links that would open a new tab open here.
+          const link = target.closest?.('a[href]');
+          const opensElsewhere = link && !['', '_self', '_parent', '_top'].includes(
+            (link.getAttribute('target') ?? document.querySelector('base[target]')?.target ?? '').toLowerCase());
+          const original = link?.getAttribute('target');
+          if (opensElsewhere) link.target = '_self';
+          try {
+            if (typeof target.click === 'function') target.click();
+            else target.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, composed: true }));
+          } finally {
+            if (opensElsewhere) {
+              if (original === null) link.removeAttribute('target');
+              else link.setAttribute('target', original);
+            }
+          }
+        }
         return 'done';
       };
       return presentation ? present(target, click) : click();
