@@ -46,19 +46,21 @@ function providerRequest(provider, model, key, content, fallback) {
 
 function providerResult(provider, data) {
   if (provider === 'anthropic') return {
-    refused: data?.stop_reason === 'refusal', text: data?.content?.find(block => block.type === 'text')?.text
+    refused: data?.stop_reason === 'refusal', text: data?.content?.find(block => block.type === 'text')?.text,
+    finish: data?.stop_reason
   };
   if (provider === 'google') {
     const candidate = data?.candidates?.[0];
     const block = data?.promptFeedback?.blockReason;
     return {
       refused: (block && block !== 'BLOCK_REASON_UNSPECIFIED') || geminiBlocked.has(candidate?.finishReason),
-      text: candidate?.content?.parts?.find(part => !part.thought && typeof part.text === 'string')?.text
+      text: candidate?.content?.parts?.find(part => !part.thought && typeof part.text === 'string')?.text,
+      finish: candidate?.finishReason
     };
   }
   const choice = data?.choices?.[0];
   return { refused: choice?.message?.refusal || choice?.finish_reason === 'content_filter',
-    text: choice?.message?.content };
+    text: choice?.message?.content, finish: choice?.finish_reason };
 }
 
 function cleanUrl(value, base) {
@@ -92,7 +94,7 @@ export async function healStep({ provider = defaultAiProvider, step, candidates,
     });
     return [{ index, ...Object.fromEntries(details) }];
   });
-  if (!numbered.length) return { error: 'no confident match' };
+  if (!numbered.length) return { error: 'no usable elements on the page' };
   const intent = {
     action: step.type,
     label: limited(step.type === 'type' ? step.target : step.text, 200),
@@ -118,18 +120,41 @@ export async function healStep({ provider = defaultAiProvider, step, candidates,
   try {
     signal?.throwIfAborted();
     let response = await request(true);
-    if (provider === 'anthropic' && response.status === 400 &&
-        /\bfallbacks\b/i.test(await response.text())) response = await request(false);
+    let errorText;
+    if (provider === 'anthropic' && response.status === 400) {
+      errorText = await response.text();
+      if (/\bfallbacks\b/i.test(errorText)) {
+        errorText = undefined;
+        response = await request(false);
+      }
+    }
     controller.signal.throwIfAborted();
-    if (!response.ok) return { error: `${settings.label} request failed (HTTP ${response.status})` };
+    if (!response.ok) {
+      let detail = '';
+      if (response.status >= 400 && response.status < 500) {
+        let data;
+        try {
+          data = JSON.parse(errorText ?? await response.text());
+        } catch {
+          controller.signal.throwIfAborted();
+        }
+        const message = typeof data?.error === 'string' ? data.error : data?.error?.message ?? data?.message;
+        // Providers can echo a masked key, so long token-like words are dropped too.
+        if (typeof message === 'string') detail = ': ' + redact(message).replace(/[\w*-]{20,}|\S*\*{3}\S*/g, '[redacted]')
+          .replace(/\s+/g, ' ').trim().slice(0, 120);
+      }
+      return { error: `request failed (HTTP ${response.status})${detail}` };
+    }
     let result;
+    let finish;
     try {
-      const { refused, text } = providerResult(provider, await response.json());
-      if (refused) return { error: 'refused' };
-      result = JSON.parse(text);
+      const parsed = providerResult(provider, await response.json());
+      if (parsed.refused) return { error: 'refused' };
+      finish = /^[A-Za-z_]{1,40}$/.test(parsed.finish ?? '') ? parsed.finish : undefined;
+      result = JSON.parse(parsed.text);
     } catch {
       controller.signal.throwIfAborted();
-      return { error: `invalid ${settings.label} response` };
+      return { error: 'invalid response' + (finish ? ` (finish reason ${finish})` : '') };
     }
     controller.signal.throwIfAborted();
     const { index, confidence, reason } = result ?? {};
@@ -139,7 +164,7 @@ export async function healStep({ provider = defaultAiProvider, step, candidates,
     }
     return { index, confidence, reason: limited(reason, 200) };
   } catch {
-    return { error: `${settings.label} request ${controller.signal.aborted ? 'timed out or was cancelled' : 'failed'}` };
+    return { error: controller.signal.aborted ? 'request timed out or was cancelled' : 'request failed (network error)' };
   } finally {
     clearTimeout(timer);
     signal?.removeEventListener('abort', abort);

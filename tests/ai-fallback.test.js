@@ -138,8 +138,9 @@ async function launchFixture(t) {
     assert.equal(result.exceptionDetails, undefined);
     return result.result.value;
   };
-  const server = createServer((_, reply) => {
+  const server = createServer((request, reply) => {
     reply.setHeader('Content-Type', 'text/html; charset=utf-8');
+    if (request.url.startsWith('/empty')) return reply.end('<title>Empty fixture</title><p>Nothing to click</p>');
     reply.end(`<title>AI fixture</title>
       <button id="target" onclick="this.dataset.hit = 'yes'">Open details</button>
       <button id="danger" onclick="this.dataset.hit = 'yes'">Remove item</button>
@@ -168,7 +169,7 @@ async function launchFixture(t) {
     const timer = setTimeout.bind(globalThis);
     let tick = 0;
     // Exercise the real timeout branch without waiting 15 seconds for every mode.
-    Date.now = () => now() + tick++ * 20_000;
+    Date.now = () => now() + (globalThis.mockAi?.realClock ? 0 : tick++ * 20_000);
     globalThis.setTimeout = (callback, delay, ...args) => timer(callback, delay === 20_000 ? 35 : delay, ...args);
     globalThis.mockAi = { calls: 0, providers: [], providerReads: 0, mode: '', safe: true };
     globalThis.fetch = async (url, request) => {
@@ -189,6 +190,9 @@ async function launchFixture(t) {
         request.signal.addEventListener('abort', () => reject(request.signal.reason), { once: true });
       });
       if (mockAi.mode === 'http') return Response.json({ error: 'fixture' }, { status: 401 });
+      if (mockAi.mode === 'http-key') return Response.json({ error: { message:
+        `Key ${expectedKey} rejected; sk-proj-abcdefghijklmnopqrstuvwxyz and sk-***xyz are not valid.` } }, { status: 400 });
+      if (mockAi.mode === 'garbled') return Response.json({ stop_reason: 'max_tokens', content: [{ type: 'text', text: '{"index":' }] });
       if (mockAi.mode === 'refusal') return Response.json(fixtures[provider].refusal);
       const body = JSON.parse(request.body);
       const prompt = provider === 'google' ? body.contents[0].parts[0].text : body.messages[0].content;
@@ -207,7 +211,7 @@ async function launchFixture(t) {
   return { browser, panel, options, demo, pageUrl, workerEval };
 }
 
-test('manual Chrome recovery is opt-in, validates responses, logs actions, and keeps Meet runs local', { timeout: 60_000 }, async t => {
+test('manual Chrome recovery is opt-in, validates responses, logs actions, and keeps Meet runs local', { timeout: 120_000 }, async t => {
   const fixture = await launchFixture(t);
   if (!fixture) return;
   const { browser, panel, options, demo, pageUrl, workerEval } = fixture;
@@ -234,12 +238,27 @@ test('manual Chrome recovery is opt-in, validates responses, logs actions, and k
   assert.equal((await ai()).calls, 0);
   await options.$eval('#ai-fallback', field => field.click());
   await options.waitForFunction(async () => (await chrome.storage.local.get('aiFallback')).aiFallback === true, wait);
-  for (const [index, outcome] of ['refusal', 'low-confidence', 'out-of-range', 'http', 'timeout'].entries()) {
+  const gaveUp = reason => `${failure} AI fallback (Claude): ${reason}`;
+  for (const [index, [outcome, reason]] of [['refusal', 'refused.'], ['low-confidence', 'no confident match.'],
+    ['out-of-range', 'no confident match.'], ['http', 'request failed (HTTP 401): fixture.'],
+    ['http-key', 'request failed (HTTP 400): Key [redacted] rejected; [redacted] and [redacted] are not valid.'],
+    ['garbled', 'invalid response (finish reason max_tokens).'], ['timeout', 'request timed out or was cancelled.']].entries()) {
     await mode(outcome);
     await start();
-    await status(failure);
+    await status(gaveUp(reason));
     assert.equal((await ai()).calls, index + 1);
+    assert.doesNotMatch(await panel.$eval('#run-status', node => node.textContent), new RegExp(fixtureKey));
   }
+  const callsBeforeLocal = (await ai()).calls;
+  await panel.evaluate(() => chrome.storage.local.remove('anthropicApiKey'));
+  await start();
+  await status(gaveUp('no API key saved for Claude.'));
+  await panel.evaluate(key => chrome.storage.local.set({ anthropicApiKey: key }), fixtureKey);
+  await demo.goto(new URL('/empty', pageUrl).href);
+  await start();
+  await status(gaveUp('no usable elements on the page.'));
+  await demo.goto(pageUrl);
+  assert.equal((await ai()).calls, callsBeforeLocal);
   assert.equal(await demo.$eval('#target', button => button.dataset.hit), undefined);
   await mode('click');
   await start();
@@ -252,6 +271,19 @@ test('manual Chrome recovery is opt-in, validates responses, logs actions, and k
   await status('Finished');
   assert.equal(await panel.$eval('#run-healing-log li', item => item.textContent),
     "Step 1 healed by AI: clicked 'Open details'. Update the playbook to fix it.");
+
+  // Preview of an unsaved agent draft opens a fresh tab; it is a manual run and heals there.
+  const pagesBefore = new Set(await browser.pages());
+  // The open step's load timeout needs the real clock.
+  await workerEval(() => { mockAi.realClock = true; });
+  assert.deepEqual(await panel.evaluate((steps) => chrome.runtime.sendMessage({ kind: 'runner.start', preview: 'agent',
+    playbook: { name: 'fixture', description: '', steps } }), [{ type: 'open', url: pageUrl }, missingClick]), { ok: true });
+  await panel.waitForFunction(() => document.getElementById('run-status').textContent === 'Finished', { polling: 100, timeout: 30_000 });
+  const preview = (await browser.pages()).find(page => !pagesBefore.has(page));
+  assert.equal(await preview.$eval('#target', button => button.dataset.hit), 'yes');
+  assert.match(await panel.$eval('#run-healing-log', log => log.textContent), /Step 2 healed by AI: clicked 'Open details'/);
+  await preview.close();
+  await workerEval(() => { mockAi.realClock = false; });
 
   await mode('type');
   await start([{ type: 'type', target: 'Old field', text: 'local-only-typing' }]);
@@ -275,7 +307,7 @@ test('manual Chrome recovery is opt-in, validates responses, logs actions, and k
   await status("AI suggests 'Remove item' for step 1. Continue to click it?");
   await demo.$eval('#danger', button => button.replaceWith(button.cloneNode(true)));
   await panel.$eval('#run-continue', button => button.click());
-  await status(failure);
+  await status(gaveUp('the suggested element changed before it could be used.'));
   assert.equal(await demo.$eval('#danger', button => button.dataset.hit), undefined);
   await start();
   await status("AI suggests 'Remove item' for step 1. Continue to click it?");

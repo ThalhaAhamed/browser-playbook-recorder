@@ -71,7 +71,9 @@ export async function replay(run, signal, publish) {
   try {
     if (run.healing) {
       const step = playbook.steps[run.index - 1];
-      if (source !== 'manual' || !await applyAiChoice(run.healing, step, signal, windowId)) throw new Error(run.healing.error);
+      if (source !== 'manual' || !await applyAiChoice(run.healing, step, signal, windowId)) {
+        throw new Error([run.healing.error, run.healing.gone].filter(Boolean).join(' '));
+      }
       healingLog.push(healedMessage(run.index, step, run.healing.label));
       await publish(state('running', progress));
     }
@@ -103,13 +105,13 @@ export async function replay(run, signal, publish) {
         }
         if (result?.missingTarget) {
           const healing = await suggestAiChoice(targetId, step, signal, windowId, result.missingTarget);
-          if (!healing) throw new Error(result.missingTarget);
+          if (!healing || healing.reason) throw new Error([result.missingTarget, healing?.reason].filter(Boolean).join(' '));
           if (healing.confirmation) {
             const question = step.type === 'type' ? (step.submit ? 'type and submit?' : 'type into it?') : 'click it?';
             return { ...state('paused', `AI suggests '${healing.label}' for step ${index + 1}. Continue to ${question}`),
               resume: resume(index + 1, healing) };
           }
-          if (!await applyAiChoice(healing, step, signal, windowId)) throw new Error(result.missingTarget);
+          if (!await applyAiChoice(healing, step, signal, windowId)) throw new Error(`${result.missingTarget} ${healing.gone}`);
           healingLog.push(healedMessage(index + 1, step, healing.label));
           await publish(state('running', progress));
         }
@@ -298,37 +300,49 @@ async function replayStep(tabId, step, next, signal, paced, windowId, allowAi = 
 const frameSteps = new Set(['click', 'type', 'wait_for']);
 
 async function suggestAiChoice(tabId, step, signal, windowId, error) {
+  let settings;
+  // Only reached with the setting on, so the reason never shows when AI fallback is off.
+  const giveUp = reason => {
+    const text = `AI fallback (${settings.label}): ${reason}`;
+    console.warn(text);
+    return { reason: /[.!?]$/.test(text) ? text : text + '.' };
+  };
   try {
     const preference = await chrome.storage.local.get([aiFallbackSetting, aiProviderSetting]);
+    if (preference[aiFallbackSetting] !== true) return;
     const provider = preference[aiProviderSetting] ?? defaultAiProvider;
-    if (preference[aiFallbackSetting] !== true || !Object.hasOwn(aiProviders, provider)) return;
-    const settings = aiProviders[provider];
+    settings = aiProviders[Object.hasOwn(aiProviders, provider) ? provider : defaultAiProvider];
+    if (!Object.hasOwn(aiProviders, provider)) return giveUp('unsupported provider.');
     const tab = await replayTab(tabId, windowId);
-    if (tab.pendingUrl) return;
+    if (tab.pendingUrl) return giveUp('the page was still loading.');
     // Playbook steps have no saved frame selector. A missing target uses the main document.
     const frame = await chrome.webNavigation.getFrame({ tabId, frameId: 0 });
-    if (!frame || frame.errorOccurred || !webUrl(frame.url) || isMeetingPage(frame.url)) return;
+    if (!frame || frame.errorOccurred || !webUrl(frame.url) || isMeetingPage(frame.url)) return giveUp('could not read the page.');
     const snapshot = crypto.randomUUID();
     signal.throwIfAborted();
     await chrome.scripting.executeScript({ target: { tabId, documentIds: [frame.documentId] }, files: ['content.js'] });
     const collected = await chrome.tabs.sendMessage(tabId, { kind: 'runner.ai.collect', id: snapshot, action: step.type },
       { documentId: frame.documentId });
     signal.throwIfAborted();
-    if (!collected?.candidates?.length) return;
+    if (!collected) return giveUp('could not read the page.');
+    if (!collected.candidates?.length) return giveUp('no usable elements on the page.');
     const options = await chrome.storage.local.get([aiFallbackSetting, aiProviderSetting, settings.key, settings.model]);
+    if (options[aiFallbackSetting] !== true) return;
+    if ((options[aiProviderSetting] ?? defaultAiProvider) !== provider) return giveUp('the provider changed during the run.');
     const apiKey = options[settings.key]?.trim();
-    if (options[aiFallbackSetting] !== true || (options[aiProviderSetting] ?? defaultAiProvider) !== provider || !apiKey) return;
+    if (!apiKey) return giveUp(`no API key saved for ${settings.label}.`);
     const result = await healStep({ step, ...collected, provider, apiKey, model: options[settings.model], signal });
     signal.throwIfAborted();
-    if (result.error) return;
+    if (result.error) return giveUp(result.error);
     const candidate = collected.candidates[result.index];
     const label = (candidate.ariaLabel || candidate.text || candidate.placeholder || candidate.title || candidate.id || candidate.tag)
       .replaceAll(apiKey, '[redacted]');
     const confirmation = step.type !== 'wait_for' && (Boolean(step.submit) || candidate.destructive);
-    return { tabId, documentId: frame.documentId, snapshot, index: result.index, label, confirmation, error };
+    return { tabId, documentId: frame.documentId, snapshot, index: result.index, label, confirmation, error,
+      gone: `AI fallback (${settings.label}): the suggested element changed before it could be used.` };
   } catch {
     signal.throwIfAborted();
-    return undefined;
+    return settings && giveUp('could not read the page.');
   }
 }
 
