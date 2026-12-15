@@ -14,7 +14,7 @@
         <h1>Browser Playbook Recorder</h1>
         <button class="btn btn-link" id="options" type="button">Options</button>
       </header>
-      <div class="tabs tabs-box" id="playbook-mode" role="tablist" aria-label="Playbook mode">
+      <div class="tabs" id="playbook-mode" role="tablist" aria-label="Playbook mode">
         <button class="btn tab" id="show-run" type="button" role="tab" aria-controls="run-controls" aria-selected="true">Run a playbook</button>
         <button class="btn tab" id="show-record" type="button" role="tab" aria-controls="record-controls" aria-selected="false" tabindex="-1">Record a playbook</button>
       </div>
@@ -31,13 +31,14 @@
       </div>
       <div class="field-group">
         <label>Saved playbook
-          <select class="select" id="run-playbook" aria-describedby="playbooks-empty" disabled><option value="">Choose a playbook</option></select>
+          <select class="select" id="run-playbook" aria-describedby="playbook-help playbooks-empty" disabled><option value="">Choose a playbook</option></select>
         </label>
+        <p class="helper" id="playbook-help">Choose a playbook to change the page MIA opens first.</p>
         <p class="helper" id="playbooks-empty" hidden></p>
       </div>
       <div class="field-group" id="start-site" hidden>
         <label>Start website
-          <input class="input" id="start-url" type="url" autocomplete="off" spellcheck="false" placeholder="Starts on the current page" aria-describedby="start-url-status">
+          <input class="input" id="start-url" type="url" autocomplete="off" spellcheck="false" placeholder="The page MIA opens first" aria-describedby="start-url-status">
         </label>
         <p class="helper" id="start-url-status" role="status" data-state="neutral"></p>
         <div class="actions">
@@ -139,13 +140,9 @@
             <button class="btn btn-link" id="redraft" type="button">Redraft</button>
           </div>
           <p class="helper" id="flatten-note" hidden>Saved as one tab so MIA's browser can run it. Each new tab opens in the same tab, and switching back reopens that tab's page.</p>
-          <div class="field-group">
-            <label id="agent-name-label">New agent name <input class="input" id="agent-name" aria-describedby="agent-name-help"></label>
-            <small id="agent-name-help">Defaults to the playbook name.</small>
-          </div>
         </div>
-        <div class="field-group" id="save-agent-fields">
-          <label id="destination-label">Save destination
+        <div class="field-group">
+          <label>Save destination
             <select class="select" id="destination">
               <option value="new" selected>Save as NEW agent</option>
               <option value="existing">Add to existing agent</option>
@@ -155,6 +152,10 @@
           <button class="btn" id="refresh" type="button">Refresh agents</button>
           <p id="vision-warning" class="warning" role="status" hidden></p>
           <button class="btn btn-danger" id="restore" type="button" disabled>Restore last backup</button>
+        </div>
+        <div class="field-group">
+          <label id="agent-name-label">New agent name <input class="input" id="agent-name" aria-describedby="agent-name-help"></label>
+          <small id="agent-name-help">Defaults to the playbook name.</small>
         </div>
         <div id="save-review" hidden>
           <label id="login-label">Login <select class="select" id="login"><option value="">No login</option></select></label>
@@ -205,7 +206,7 @@
       <p id="confirm-count"></p>
       <p id="confirm-description" hidden>Restoring replaces the entire Agent configuration with the local backup.</p>
       <p id="confirm-model-description" hidden>This also restores the agent's instructions to the backed-up version.</p>
-      <div class="modal-action actions">
+      <div class="actions">
         <button class="btn" value="cancel" autofocus>Cancel</button>
         <button class="btn btn-primary" id="confirm-action" value="confirm"></button>
       </div>

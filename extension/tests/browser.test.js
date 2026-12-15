@@ -1335,11 +1335,11 @@ test('each dropdown that falls back under the step limit shows the note on its s
   await panel.waitForSelector('#preview:enabled', storedStep);
   const notes = await panel.$$eval('#steps > li', rows => rows.map(row => row.querySelector('p.warning')?.textContent ?? ''));
   assert.equal(notes.length, 23);
-  const note = "Saved as a type step to stay within 50 steps. MIA's browser cannot choose this dropdown option; it works in this browser.";
+  const note = "Saved as a type step to stay within 50 steps. MIA's browser cannot choose this dropdown option, but Preview can still choose it in this browser.";
   assert.deepEqual(notes.slice(0, 3), ['', note, note]);
   assert.ok(notes.slice(3).every(text => text === ''));
   assert.equal(await panel.$eval('#dropdown-warning', node => !node.hidden && node.textContent),
-    "2 dropdowns were saved as type steps to stay within 50 steps. MIA's browser cannot choose those options; they work in this browser.");
+    "2 dropdowns were saved as type steps to stay within 50 steps. MIA's browser cannot choose those options, but Preview can still choose them in this browser.");
 });
 
 test('dropdown type and keyboard steps pick their options, and a missing option stops with a clear error', { timeout: 45_000 }, async t => {
@@ -1387,10 +1387,15 @@ test('the Orange highlight is on by default and its Options switch turns the foc
   const outline = async () => {
     await panel.bringToFront();
     await panel.keyboard.press('Tab');
-    return panel.evaluate(() => document.activeElement !== document.body && getComputedStyle(document.activeElement).outlineStyle);
+    return panel.evaluate(() => {
+      if (document.activeElement === document.body) return false;
+      const style = getComputedStyle(document.activeElement);
+      return `${style.outlineStyle} ${style.outlineColor}`;
+    });
   };
   await panel.waitForFunction(() => document.documentElement.hasAttribute('data-focus-outline'), { polling: 100 });
-  assert.equal(await outline(), 'solid');
+  const orange = 'solid rgb(249, 115, 22)';
+  assert.equal(await outline(), orange);
   assert.equal(await panel.$('#highlight-enabled'), null);
   const options = await browser.newPage();
   await options.goto(`chrome-extension://${extensionId}/options.html`);
@@ -1413,7 +1418,10 @@ test('the Orange highlight is on by default and its Options switch turns the foc
   await options.keyboard.press('Space');
   await options.waitForFunction(() => document.getElementById('orange-highlight').getAttribute('aria-checked') === 'false');
   await panel.waitForFunction(() => !document.documentElement.hasAttribute('data-focus-outline'), { polling: 100 });
-  assert.equal(await outline(), 'none');
+  // With the orange ring off, keyboard focus falls back to a neutral ring.
+  const neutral = await outline();
+  assert.match(neutral, /^solid rgb/);
+  assert.notEqual(neutral, orange);
   await options.bringToFront();
   await options.keyboard.press('Enter');
   await panel.waitForFunction(() => document.documentElement.hasAttribute('data-focus-outline'), { polling: 100 });
@@ -1638,12 +1646,6 @@ test('can restore an agent backup without a recording', { timeout: 45_000 }, asy
   const run = await setupRunner(t, [{ type: 'say', text: 'Fixture' }], () => '<p>Fixture</p>', { allowSetup: true });
   if (!run) return;
   const { panel } = run;
-  await panel.evaluate(() => chrome.storage.local.set({
-    'agent-backup:fixture-agent:2026-12-12T00:00:00.000Z:fixture': {
-      AgentConfigID: 'fixture-agent', Agent: { playbooks: [] },
-      Model: { provider: 'fixture', system_prompt: 'Backed-up prompt.' }
-    }
-  }));
   await panel.bringToFront();
   await panel.click('#show-record');
   assert.equal(await panel.$eval('#save-fields', fields => fields.hidden), true);
@@ -1652,7 +1654,36 @@ test('can restore an agent backup without a recording', { timeout: 45_000 }, asy
   await panel.select('#agent', 'fixture-agent');
   assert.deepEqual(await panel.$eval('#restore', button => ({
     visible: button.getClientRects().length > 0, enabled: !button.disabled
-  })), { visible: true, enabled: true });
+  })), { visible: true, enabled: false }, 'no backup yet');
+  await panel.evaluate(() => chrome.storage.local.set({
+    'agent-backup:fixture-agent:2026-12-12T00:00:00.000Z:fixture': {
+      AgentConfigID: 'fixture-agent', Agent: { playbooks: [] },
+      Model: { provider: 'fixture', system_prompt: 'Backed-up prompt.' }
+    }
+  }));
+  await panel.waitForFunction(() => !document.querySelector('#restore').disabled, { polling: 100, timeout: 5_000 });
+
+  // A cancelled restore keeps the last result and the Save password reminder.
+  await panel.evaluate(() => {
+    const status = document.querySelector('#save-status');
+    status.textContent = 'Playbook saved and verified.';
+    status.dataset.state = 'success';
+    const reminders = document.querySelector('#login-reminders');
+    reminders.innerHTML = '<li>Save the password for fixture-login once.</li>';
+    reminders.hidden = false;
+  });
+  await run.press('restore');
+  await panel.waitForSelector('#confirm[open]', storedStep);
+  await panel.bringToFront();
+  await panel.click('#confirm button[value="cancel"]');
+  await panel.waitForFunction(() => !document.querySelector('#confirm').open &&
+    !document.querySelector('#restore').disabled, { polling: 100, timeout: 5_000 });
+  assert.deepEqual(await panel.evaluate(() => ({
+    status: document.querySelector('#save-status').textContent,
+    state: document.querySelector('#save-status').dataset.state,
+    reminders: document.querySelector('#login-reminders').hidden ? '' : document.querySelector('#login-reminders').textContent
+  })), { status: 'Playbook saved and verified.', state: 'success', reminders: 'Save the password for fixture-login once.' });
+
   await run.press('restore');
   await panel.waitForSelector('#confirm[open]', storedStep);
   await waitPanelText(panel, '#confirm-title', 'Restore last backup?');
@@ -1660,6 +1691,7 @@ test('can restore an agent backup without a recording', { timeout: 45_000 }, asy
   await panel.click('#confirm-action');
   await waitPanelText(panel, '#save-status', 'Agent restored from the last backup.');
   assert.equal(await panel.$eval('#save-status', status => status.getClientRects().length > 0), true);
+  assert.equal(await panel.$eval('#login-reminders', list => list.hidden), true);
 });
 
 async function interceptMeetingFixture(tab, body = '<h1>Meeting fixture</h1>') {
@@ -1928,6 +1960,19 @@ test('pasted Meet source is explicit, prevents concurrent create, and retries an
     await changeMeetLink(panel, 'https://zoom.us/j/87150426398');
     await waitPanelText(panel, '#meet-target', "MIA's browser joins Google Meet only.");
     assert.equal(await panel.$eval('#meet-send', button => button.disabled), true);
+    // Typing a link keeps step 2 open and focused until focus leaves it.
+    const typed = 'https://meet.google.com/xyz-abcd-efg?authuser=1';
+    await changeMeetLink(panel, '');
+    await panel.bringToFront();
+    await panel.focus('#meet-link');
+    await panel.keyboard.type(typed);
+    const meetingStep = '.meet-step[aria-labelledby="meet-step-meeting"]';
+    assert.deepEqual(await panel.evaluate(step => ({
+      value: document.querySelector('#meet-link').value, focus: document.activeElement.id,
+      state: document.querySelector(step).dataset.state, open: !document.querySelector(`${step} .step-content`).hidden
+    }), meetingStep), { value: typed, focus: 'meet-link', state: 'done', open: true });
+    await panel.keyboard.press('Tab');
+    await panel.waitForFunction(step => document.querySelector(`${step} .step-content`).hidden, { polling: 100, timeout: 5_000 }, meetingStep);
     const pasted = room.toUpperCase() + '/?authuser=2#fragment';
     await changeMeetLink(panel, pasted);
     await waitPanelText(panel, '#meet-target', 'Google Meet: ' + room);

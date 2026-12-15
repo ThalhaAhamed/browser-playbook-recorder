@@ -49,7 +49,7 @@ function nativeSelect(step) {
 
 export const dropdownWarning = "MIA's browser has not been verified choosing dropdown options; test it with Preview in this browser first.";
 const openingDropdown = 'Opening the dropdown is part of choosing the option.';
-export const dropdownFallbackWarning = `Saved as a type step to stay within ${maxSteps} steps. MIA's browser cannot choose this dropdown option; it works in this browser.`;
+export const dropdownFallbackWarning = `Saved as a type step to stay within ${maxSteps} steps. MIA's browser cannot choose this dropdown option, but Preview can still choose it in this browser.`;
 const maxDropdownArrows = 30;
 
 function navigations(step) {

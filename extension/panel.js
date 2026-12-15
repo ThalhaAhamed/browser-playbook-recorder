@@ -63,6 +63,8 @@ let meetLink = '';
 let meetEntry = null;
 let launchAction = '';
 let openStep = -1;
+let focusedStep = -1;
+let backupAgents = new Set();
 let miaHere = '';
 let statusTimer;
 let statusChecks = 0;
@@ -105,8 +107,6 @@ function showHint(id, message) {
   hint.hidden = !message;
 }
 
-
-
 function selectMode(selectedTab) {
   for (const tab of modeTabs) {
     const selected = tab === selectedTab;
@@ -116,8 +116,6 @@ function selectMode(selectedTab) {
   }
   scheduleMeetStatus();
 }
-
-
 
 const startSite = byId('start-site');
 const startUrlInput = byId('start-url');
@@ -148,7 +146,6 @@ function checkStartUrl() {
     ? 'Enter an http:// or https:// address without a user name or password.' : '', 'error');
   updateControls();
 }
-
 
 // Only the leading open step changes; other steps, the login and other playbooks stay as saved.
 async function saveStartWebsite() {
@@ -236,7 +233,7 @@ function updateControls() {
   byId('preview-continue').hidden = runner?.status !== 'paused';
   byId('preview-continue').disabled = runnerAction;
   showHint('save-hint', recording ? saveHint : '');
-  byId('restore').disabled = savingPassword || acting || createsAgent() || !selectAgent.value;
+  byId('restore').disabled = savingPassword || acting || createsAgent() || !backupAgents.has(selectAgent.value);
   destination.disabled = acting;
   byId('add-say').disabled = acting || recordingAction || Boolean(recording?.active) || conversionError;
   byId('add-page-says').disabled = byId('add-say').disabled || !steps.some((step, index) => step.type === 'open' && index > 0);
@@ -249,7 +246,7 @@ function updateControls() {
   setup.disabled = !agent || acting || Boolean(agentRefresh);
   byId('setup-run-help').textContent = !agent ? 'Choose an agent above.' : oldSetup
     ? 'This agent has old My browser instructions in its prompt. Remove them so Mia runs playbooks in her own browser.' : '';
-  byId('mia-pacing').hidden = !agent;
+  byId('mia-pacing').hidden = !agent || oldSetup;
   const pacing = byId('mia-pacing-seconds');
   const current = agent ? `${agent.AgentConfigID}:${miaPacing(agent)}` : undefined;
   if (current !== shownPacing) {
@@ -349,7 +346,7 @@ function renderMeetSteps() {
   if (meetSteps[openStep] && openStep >= current) openStep = -1;
   meetSteps.forEach((step, index) => {
     const state = index < current ? 'done' : index === current ? 'current' : 'locked';
-    const open = state === 'current' || openStep === index;
+    const open = state === 'current' || openStep === index || focusedStep === index;
     step.dataset.state = state;
     step.querySelector('.step-dot').textContent = state === 'done' ? '✓' : String(index + 1);
     step.querySelector('.step-content').hidden = !open;
@@ -427,13 +424,16 @@ function renderSavedPlaybooks(previous = savedPlaybooks[runPlaybook.value]?.name
   updateControls();
 }
 
-
+async function refreshBackups() {
+  backupAgents = new Set(Object.keys(await storage.get(null))
+    .filter(key => key.startsWith('agent-backup:')).map(key => key.split(':')[1]));
+  updateControls();
+}
 
 function renderDestination() {
   const isNew = createsAgent();
   byId('flatten-note').hidden = !multiTab();
-  byId('agent-name-label').hidden = !isNew;
-  byId('agent-name-help').hidden = !isNew;
+  byId('agent-name-label').hidden = byId('agent-name-help').hidden = !isNew || !recording;
   byId('agent-label').textContent = isNew ? 'Template agent' : 'Existing agent';
   selectAgent.options[0].textContent = isNew ? 'Choose a template agent' : 'Choose an agent';
   byId('restore').hidden = isNew;
@@ -602,7 +602,7 @@ function renderReview() {
   // Keyboard dropdown steps run in MIA's browser; only type-step dropdowns warn, the step-limit fallback first.
   fallbackSteps = new Set(fallbacks.map(index => steps[index]));
   const dropdownText = fallbacks.length > 1
-    ? `${fallbacks.length} dropdowns were saved as type steps to stay within ${maxSteps} steps. MIA's browser cannot choose those options; they work in this browser.`
+    ? `${fallbacks.length} dropdowns were saved as type steps to stay within ${maxSteps} steps. MIA's browser cannot choose those options, but Preview can still choose them in this browser.`
     : [dropdownFallbackWarning, dropdownWarning].find(text => lines.some(line => line.includes(text)));
   byId('dropdown-warning').hidden = !dropdownText;
   if (dropdownText) byId('dropdown-warning').textContent = dropdownText;
@@ -799,17 +799,10 @@ function finishPasswordSave(item, status, message) {
 // A playbook saved without a login step needs no password prefill.
 const forgetCredential = () => chrome.runtime.sendMessage({ kind: 'login.forget' }).catch(() => {});
 
-
-
-
-
 async function runMutation(action, trigger) {
   if (acting || passwordSavePending()) return;
   acting = true;
   updateControls();
-  setStatus('save-status', '', 'waiting');
-  loginReminders.replaceChildren();
-  loginReminders.hidden = true;
   const id = selectAgent.value;
   const recordingId = recording?.id;
   // Without a single sign-in the worker refuses the handoff and the Logins tab asks for the password.
@@ -817,9 +810,15 @@ async function runMutation(action, trigger) {
   let showedDialog = false;
   try {
     await navigator.locks.request(`mia-agent:${id}`, async () => {
-      const args = { id, api: await client(), storage, confirm: info => {
+      const args = { id, api: await client(), storage, confirm: async info => {
         showedDialog = true;
-        return confirmChange(action, info);
+        const confirmed = await confirmChange(action, info);
+        if (confirmed) {
+          setStatus('save-status', '', 'waiting');
+          loginReminders.replaceChildren();
+          loginReminders.hidden = true;
+        }
+        return confirmed;
       } };
       if (action === 'restore') {
         await restoreLastBackup(args);
@@ -850,7 +849,7 @@ async function runMutation(action, trigger) {
     });
     await refreshAgents(true);
   } catch (error) {
-    setStatus('save-status', error.message, 'error');
+    if (!/^(Save|Restore) cancelled\.$/.test(error.message)) setStatus('save-status', error.message, 'error');
   } finally {
     acting = false;
     updateControls();
@@ -872,7 +871,6 @@ async function toggleRecording(action) {
   }
 }
 
-
 async function controlRunner(action, playbook) {
   runnerAction = true;
   runnerError = '';
@@ -887,7 +885,6 @@ async function controlRunner(action, playbook) {
     renderRunner(runner);
   }
 }
-
 
 async function controlMeetLaunch(refresh = false, auto = false) {
   const link = meetLink;
@@ -1000,10 +997,21 @@ runPlaybook.addEventListener('change', () => {
 });
 startUrlInput.addEventListener('input', checkStartUrl);
 startSave.addEventListener('click', () => void saveStartWebsite());
-meetSteps.forEach((step, index) => step.querySelector('.step-change')?.addEventListener('click', () => {
-  openStep = openStep === index ? -1 : index;
-  renderMeetSteps();
-}));
+meetSteps.forEach((step, index) => {
+  const content = step.querySelector('.step-content');
+  content.addEventListener('focusin', () => { focusedStep = index; });
+  // Typing a valid link marks the step done; it collapses only once focus leaves the step.
+  step.addEventListener('focusout', event => {
+    if (focusedStep !== index || step.contains(event.relatedTarget)) return;
+    focusedStep = -1;
+    renderMeetSteps();
+  });
+  step.querySelector('.step-change')?.addEventListener('click', () => {
+    openStep = content.hidden ? index : -1;
+    focusedStep = -1;
+    renderMeetSteps();
+  });
+});
 byId('meet-here').addEventListener('click', () => {
   miaHere = meetLink;
   renderMeetSteps();
@@ -1089,6 +1097,7 @@ chrome.storage.onChanged.addListener((changes, area) => {
     renderRunner(changes.runner.newValue);
   }
   if (area === 'local' && changes[keySetting]) void refreshAgents(true);
+  if (area === 'local' && Object.keys(changes).some(key => key.startsWith('agent-backup:'))) void refreshBackups();
   if (area === 'local' && meetLink) {
     const key = launchKey(meetLink);
     if (changes[key]) {
@@ -1103,4 +1112,5 @@ if (initial.recording?.active) selectMode(byId('show-record'));
 renderRecording(initial.recording);
 renderRunner(initial.runner);
 renderDestination();
+void refreshBackups();
 void refreshAgents();
