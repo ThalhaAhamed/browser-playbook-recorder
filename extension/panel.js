@@ -199,11 +199,20 @@ function checkStartUrl() {
   updateControls();
 }
 
+// Saved playbooks are not changed under a running walkthrough or an armed listener. The controls are
+// disabled too, but this reads the worker's current state, so a forced click cannot get through.
+async function assertIdle(action) {
+  const { runner: run, meetListening: listen } = await chrome.storage.session.get(['runner', 'meetListening']);
+  if (['running', 'paused'].includes(run?.status) || listen?.active) {
+    throw new Error(`Stop the walkthrough and meeting listening before ${action}.`);
+  }
+}
+
 // Only the leading open step changes; other steps, the login and other playbooks stay as saved.
 async function saveStartWebsite() {
   const playbook = selectedRunPlaybook();
   const url = webUrl(startUrlInput.value.trim())?.href;
-  if (!playbook || !url) return;
+  if (!playbook || !url || startSaving) return;
   // Patch the freshly read copy so steps saved elsewhere since this panel loaded are kept.
   const withStart = current => {
     const steps = structuredClone(current.steps);
@@ -217,8 +226,10 @@ async function saveStartWebsite() {
   updateControls();
   let showedDialog = false;
   try {
+    await assertIdle('changing the start website');
     if (route) {
       await navigator.locks.request(localRoutesKey, async () => {
+        await assertIdle('changing the start website');
         const routes = (await storage.get(localRoutesKey))[localRoutesKey] ?? [];
         const current = routes.find(item => item.name === route.name);
         if (!current) throw new Error('The local playbook could not be found.');
@@ -972,6 +983,7 @@ async function saveLocalRoute() {
   try {
     const route = validateRoute({ name: savedName(), description: description.value, steps: structuredClone(steps) });
     await navigator.locks.request(localRoutesKey, async () => {
+      await assertIdle('saving to My Browser');
       const routes = (await storage.get(localRoutesKey))[localRoutesKey] ?? [];
       if (routes.some(item => item.name === route.name)) throw new Error('A local playbook with that name already exists.');
       await storage.set({ [localRoutesKey]: [...routes, route] });

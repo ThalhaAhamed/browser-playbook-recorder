@@ -2601,6 +2601,21 @@ test('Start website saves a My Browser route locally and is locked while a run i
   await panel.waitForFunction(async () => (await chrome.storage.session.get('runner')).runner?.status === 'running', { polling: 100 });
   assert.deepEqual(await panel.$eval('#start-url', input => input.disabled), true);
   assert.deepEqual(await panel.$eval('#start-save', button => button.disabled), true);
+  // A forced click past the disabled controls is still refused, and the route stays as saved.
+  await panel.evaluate(() => {
+    const picker = document.getElementById('run-playbook');
+    picker.value = 'local:route-fixture';
+    picker.dispatchEvent(new Event('change'));
+    const input = document.getElementById('start-url');
+    input.value = 'https://example.test/forced';
+    input.dispatchEvent(new Event('input'));
+    const button = document.getElementById('start-save');
+    button.disabled = false;
+    button.click();
+  });
+  await waitPanelText(panel, '#start-url-status', 'Stop the walkthrough and meeting listening before changing the start website.');
+  assert.deepEqual((await panel.evaluate(async () => (await chrome.storage.local.get('localPlaybookRoutes')).localPlaybookRoutes))[0],
+    { ...route, steps: [{ type: 'open', tab: 0, url: 'https://example.test/route-start' }, ...route.steps.slice(1)] });
 });
 
 test('listening for a pasted room requires that room to be open', { timeout: 45_000 }, async t => {
