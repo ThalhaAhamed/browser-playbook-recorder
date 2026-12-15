@@ -369,6 +369,21 @@ export function miaPacing(config) {
   return validMiaPacing(seconds) ? seconds : 0;
 }
 
+const recoveryBlock = /^\[browser-playbook-recorder:recovery\]\r?\n[\s\S]*?^\[\/browser-playbook-recorder:recovery\](?=\r?$)/m;
+const recoveryInstructions = [
+  '[browser-playbook-recorder:recovery]',
+  "When you run a playbook in your browser and cannot find a step's target, do not give up at once. Look at the screen for the visible control that best matches the step (its text, label, icon or place on the page), use it, and say in one short sentence what you clicked. If nothing on the screen matches, tell the meeting which step you could not do and stop the playbook. Do not skip steps or change their order.",
+  '[/browser-playbook-recorder:recovery]'
+].join('\n');
+
+// Off removes the recovery block; any other part of the prompt is left byte for byte.
+export const updateRecoveryPrompt = (prompt, on) => updatePrompt(prompt ?? '', on ? recoveryInstructions : '', recoveryBlock);
+
+export function miaRecovery(config) {
+  const prompt = config?.Model?.system_prompt;
+  return typeof prompt === 'string' && recoveryBlock.test(prompt);
+}
+
 function comparableValue(data) {
   return JSON.stringify(data, (_key, value) => isRecord(value)
     ? Object.fromEntries(Object.keys(value).sort().map(key => [key, value[key]])) : value);
@@ -436,6 +451,15 @@ export async function setAgentPacing({ id, seconds, api, storage, confirm, now }
     model: { ...before.Model, system_prompt: withoutMyBrowser(updatePacingPrompt(before.Model.system_prompt, seconds)) },
     agent: before.Agent,
     info: { seconds, removesMyBrowserPrompt: hasMyBrowserBlock(before) }
+  }) });
+}
+
+export async function setAgentRecovery({ id, on, api, storage, confirm, now }) {
+  if (typeof on !== 'boolean') throw new Error('Choose whether recovery is on or off.');
+  return updateAgentPrompt({ id, api, storage, confirm, now, label: 'recovery', change: before => ({
+    model: { ...before.Model, system_prompt: withoutMyBrowser(updateRecoveryPrompt(before.Model.system_prompt, on)) },
+    agent: before.Agent,
+    info: { on, removesMyBrowserPrompt: hasMyBrowserBlock(before) }
   }) });
 }
 

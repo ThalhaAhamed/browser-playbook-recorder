@@ -10,7 +10,7 @@ import { convertForReview, privateWarning } from './lib/review.js';
 import { previewPause, previewPauseKey } from './lib/runner.js';
 import { availablePlaybookName, createAgentWithPlaybook, descriptionLength, descriptionLimit, descriptionTooLong,
   fitDescription, formatPlaybookName, hasMyBrowserBlock, keySetting, miaClient, removeMyBrowserSetup, restoreLastBackup, savePlaybook,
-  miaPacing, setAgentPacing, toolCredentialsWarning, validMiaPacing } from './lib/save-browser.js';
+  miaPacing, miaRecovery, setAgentPacing, setAgentRecovery, toolCredentialsWarning, validMiaPacing } from './lib/save-browser.js';
 import { shouldWarnAboutVision } from './lib/vision.js';
 import { followFocusOutline } from './lib/focus-outline.js';
 
@@ -51,6 +51,8 @@ let fallbackSteps = new Set();
 let acting = false;
 // The agent and pacing last shown in the Mia pacing field, so a re-render keeps what the user is typing.
 let shownPacing;
+// Likewise for the recovery checkbox.
+let shownRecovery;
 let recordingAction = false;
 let conversionError = false;
 let runner;
@@ -66,6 +68,7 @@ let openStep = -1;
 let focusedStep = -1;
 let shownStep = -1;
 let pacingOpen = false;
+let recoveryOpen = false;
 let editingStart = false;
 let backupAgents = new Set();
 let miaHere = '';
@@ -269,6 +272,19 @@ function updateControls() {
   pacing.disabled = acting;
   byId('mia-pacing-apply').disabled = !agent || acting || Boolean(agentRefresh) ||
     !validMiaPacing(pacing.valueAsNumber) || pacing.valueAsNumber === miaPacing(agent);
+  byId('mia-recovery-line').hidden = !pacingShown;
+  byId('mia-recovery-summary').textContent = `Recovery: ${miaRecovery(agent) ? 'on' : 'off'}`;
+  byId('mia-recovery-change').textContent = recoveryOpen ? 'Done' : 'Change';
+  byId('mia-recovery-change').setAttribute('aria-expanded', String(recoveryOpen));
+  byId('mia-recovery').hidden = !pacingShown || !recoveryOpen;
+  const recovery = byId('mia-recovery-on');
+  const currentRecovery = agent ? `${agent.AgentConfigID}:${miaRecovery(agent)}` : undefined;
+  if (currentRecovery !== shownRecovery) {
+    shownRecovery = currentRecovery;
+    recovery.checked = miaRecovery(agent);
+  }
+  recovery.disabled = acting;
+  byId('mia-recovery-apply').disabled = !agent || acting || Boolean(agentRefresh) || recovery.checked === miaRecovery(agent);
   renderMeetLaunch();
 }
 
@@ -729,20 +745,22 @@ async function loadAgents() {
 }
 
 function confirmChange(action, { config, before, after, template, name, restoresModel, removesMyBrowserPrompt,
-  loginName, agentName, meetingLink, missingToolHeaders, replacing, seconds }) {
+  loginName, agentName, meetingLink, missingToolHeaders, replacing, seconds, on }) {
   const dialog = byId('confirm');
   if (dialog.open) return Promise.resolve(false);
   const title = { new: 'Create a new agent?', existing: 'Add playbook to this agent?', restore: 'Restore last backup?',
     setup: "Set up agent for MIA's browser?",
     pacing: seconds ? `Pace Mia ${seconds} seconds between steps?` : 'Stop pacing Mia between steps?',
+    recovery: on ? 'Turn on recovery for Mia?' : 'Turn off recovery for Mia?',
     launch: 'Send Mia to Google Meet?', retry: 'Retry sending Mia to Google Meet?',
     password: `Save the password for "${loginName}" to ${agentName}'s Logins on the MeetStream dashboard?` };
   const label = { new: 'Create agent', existing: 'Add playbook', restore: 'Restore',
-    setup: 'Set up agent', pacing: 'Apply to agent', launch: 'Send Mia', retry: 'Retry send', password: 'Save' };
+    setup: 'Set up agent', pacing: 'Apply to agent', recovery: 'Apply to agent', launch: 'Send Mia', retry: 'Retry send', password: 'Save' };
   const changes = {
     setup: 'Remove the old My browser walkthrough instructions from the system prompt and keep chat input enabled.',
     pacing: seconds ? `Add or update one pacing line in the system prompt: pause about ${seconds} seconds after each step.`
       : 'Remove the pacing line from the system prompt.',
+    recovery: 'Add or remove one recovery block in the system prompt.',
     launch: shownLink(meetingLink ?? ''), retry: shownLink(meetingLink ?? ''), password: ''
   };
   byId('confirm-title').textContent = replacing ? 'Replace playbook on this agent?' : title[action];
@@ -984,6 +1002,33 @@ async function applyMiaPacing() {
   }
 }
 
+async function applyMiaRecovery() {
+  const id = runAgent.value;
+  const on = byId('mia-recovery-on').checked;
+  if (!id || acting) return;
+  acting = true;
+  setStatus('mia-recovery-status', 'Saving…', 'waiting');
+  updateControls();
+  let showedDialog = false;
+  try {
+    const saved = await navigator.locks.request(`mia-agent:${id}`, async () => setAgentRecovery({
+      id, on, api: await client(), storage, confirm: info => {
+        showedDialog = true;
+        return confirmChange('recovery', info);
+      }
+    }));
+    agents = agents.map(config => config.AgentConfigID === id ? saved : config);
+    setStatus('mia-recovery-status', on ? 'Recovery added to the agent prompt.' : 'Recovery removed from the agent prompt.', 'success');
+  } catch (error) {
+    const cancelled = error.message === 'Recovery cancelled.';
+    setStatus('mia-recovery-status', cancelled ? '' : error.message, cancelled ? 'neutral' : 'error');
+  } finally {
+    acting = false;
+    renderSavedPlaybooks();
+    if (showedDialog) byId('mia-recovery-apply').focus();
+  }
+}
+
 byId('options').addEventListener('click', openOptions);
 for (const id of ['refresh', 'run-refresh']) byId(id).addEventListener('click', () => void refreshAgents());
 byId('record').addEventListener('click', () => toggleRecording('start'));
@@ -1017,6 +1062,11 @@ byId('start-edit').addEventListener('click', () => {
   if (editingStart) openStep = 1;
   updateControls();
   if (editingStart) startUrlInput.focus();
+});
+byId('mia-recovery-change').addEventListener('click', () => {
+  recoveryOpen = !recoveryOpen;
+  updateControls();
+  if (recoveryOpen) byId('mia-recovery-on').focus();
 });
 byId('mia-pacing-change').addEventListener('click', () => {
   pacingOpen = !pacingOpen;
@@ -1071,6 +1121,11 @@ chrome.tabs.onCreated.addListener(refreshMeetingTabs);
 chrome.tabs.onRemoved.addListener(refreshMeetingTabs);
 byId('setup-run-agent').addEventListener('click', setupRunAgent);
 byId('mia-pacing-apply').addEventListener('click', applyMiaPacing);
+byId('mia-recovery-apply').addEventListener('click', applyMiaRecovery);
+byId('mia-recovery-on').addEventListener('change', () => {
+  setStatus('mia-recovery-status', '');
+  updateControls();
+});
 byId('mia-pacing-seconds').addEventListener('input', () => {
   setStatus('mia-pacing-status', '');
   updateControls();

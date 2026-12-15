@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { availablePlaybookName, createAgentWithPlaybook, descriptionLimit, descriptionTooLong, fitDescription, formatPlaybookName, hasMyBrowserBlock, miaClient, removeMyBrowserSetup, restoreLastBackup,
-  savePlaybook, miaPacing, setAgentPacing, toolCredentialsWarning, updatePacingPrompt } from '../lib/save-browser.js';
+  savePlaybook, miaPacing, miaRecovery, setAgentPacing, setAgentRecovery, toolCredentialsWarning, updatePacingPrompt,
+  updateRecoveryPrompt } from '../lib/save-browser.js';
 
 const existing = { name: 'existing', description: '', steps: [{ type: 'say', text: 'Earlier playbook' }] };
 const added = { name: 'new-playbook', description: '', steps: [{ type: 'say', text: 'New playbook' }] };
@@ -588,6 +589,94 @@ test('Mia pacing saves only the system prompt, after confirmation, and verifies 
   config.Model.system_prompt = managedPrompt;
   await setAgentPacing({ ...args, seconds: 4, confirm: ({ removesMyBrowserPrompt }) => removesMyBrowserPrompt === true });
   assert.equal(config.Model.system_prompt, updatePacingPrompt('Keep this prompt.', 4));
+});
+
+const recoveryLine = "When you run a playbook in your browser and cannot find a step's target, do not give up at once. Look at the screen for the visible control that best matches the step (its text, label, icon or place on the page), use it, and say in one short sentence what you clicked. If nothing on the screen matches, tell the meeting which step you could not do and stop the playbook. Do not skip steps or change their order.";
+const recoveryBlock = `[browser-playbook-recorder:recovery]\n${recoveryLine}\n[/browser-playbook-recorder:recovery]`;
+
+test('the Mia recovery block is added and removed leaving the rest of the prompt byte-identical', () => {
+  const myBrowser = '[browser-playbook-recorder:my-browser]\nOld.\n[/browser-playbook-recorder:my-browser]';
+  for (const prompt of ['', 'You are Mia.\r\n  Keep  this  spacing.\r\n', `You are Mia.\n\n${myBrowser}\n\nTrailing note.`,
+    updatePacingPrompt('You are Mia.', 3)]) {
+    const added = updateRecoveryPrompt(prompt, true);
+    assert.equal(added, prompt ? `${prompt}\n\n${recoveryBlock}` : recoveryBlock);
+    assert.equal(miaRecovery({ Model: { system_prompt: added } }), true);
+    assert.equal(updateRecoveryPrompt(added, true), added);
+    assert.equal(updateRecoveryPrompt(added, false), prompt);
+    assert.equal(updateRecoveryPrompt(prompt, false), prompt);
+    assert.equal(miaPacing({ Model: { system_prompt: added } }), miaPacing({ Model: { system_prompt: prompt } }));
+  }
+  // Pacing and recovery change only their own blocks.
+  const both = updateRecoveryPrompt(updatePacingPrompt('Before.', 2), true);
+  assert.equal(updatePacingPrompt(both, 0), `Before.\n\n${recoveryBlock}`);
+  assert.equal(updatePacingPrompt(both, 5), updateRecoveryPrompt(updatePacingPrompt('Before.', 5), true));
+  assert.equal(updateRecoveryPrompt(both, false), updatePacingPrompt('Before.', 2));
+  assert.equal(updateRecoveryPrompt(`Before.\n\n${recoveryBlock}\n\nAfter.`, false), 'Before.\n\nAfter.');
+  assert.equal(miaRecovery({ Model: { system_prompt: 'No block here.' } }), false);
+  assert.equal(miaRecovery({}), false);
+});
+
+test('Mia recovery saves only the system prompt, after confirmation, and verifies it', async () => {
+  const { config, original, payloads, storage, args } = setup();
+  await setAgentRecovery({ ...args, on: true, confirm: ({ config: shown, on }) => {
+    assert.deepEqual(shown, original);
+    assert.equal(on, true);
+    assert.equal(payloads.length, 0);
+    return true;
+  } });
+  assert.deepEqual(Object.values(storage.values), [original]);
+  assert.deepEqual(payloads[0], { agent_config_id: id, agent: original.Agent,
+    model: { ...original.Model, system_prompt: `Keep this system prompt.\n\n${recoveryBlock}` } });
+  assert.equal(miaRecovery(config), true);
+  assert.deepEqual(config.Agent, original.Agent);
+  await setAgentRecovery({ ...args, on: false });
+  assert.deepEqual(config.Model, original.Model);
+  await assert.rejects(setAgentRecovery({ ...args, on: true, confirm: () => false }), { message: 'Recovery cancelled.' });
+  for (const on of [undefined, 'on', 1]) {
+    await assert.rejects(setAgentRecovery({ ...args, on }), { message: 'Choose whether recovery is on or off.' });
+  }
+  assert.equal(payloads.length, 2);
+  config.Model.system_prompt = managedPrompt;
+  await setAgentRecovery({ ...args, on: true, confirm: ({ removesMyBrowserPrompt }) => removesMyBrowserPrompt === true });
+  assert.equal(config.Model.system_prompt, `Keep this prompt.\n\n${recoveryBlock}`);
+});
+
+test('every other agent write keeps the recovery block byte for byte', async () => {
+  const prompt = updateRecoveryPrompt(updatePacingPrompt('Keep this prompt.\r\n', 3), true);
+  const withOldBlock = `${prompt}\n\n[browser-playbook-recorder:my-browser]\nOld.\n[/browser-playbook-recorder:my-browser]`;
+  const kept = () => {
+    const { config, args } = setup();
+    config.Model.system_prompt = withOldBlock;
+    return { config, args };
+  };
+  // Add a playbook, then replace it (Save website), both removing only the old My Browser block.
+  let { config, args } = kept();
+  await savePlaybook(added, args);
+  assert.equal(config.Model.system_prompt, prompt);
+  config.Model.system_prompt = withOldBlock;
+  await savePlaybook({ ...added, steps: [{ type: 'say', text: 'Changed website' }] }, { ...args, replace: true });
+  assert.equal(config.Model.system_prompt, prompt);
+  // Set up agent for MIA's browser removes the old block and nothing else.
+  ({ config, args } = kept());
+  await removeMyBrowserSetup(args);
+  assert.equal(config.Model.system_prompt, prompt);
+  // Pacing changes keep the recovery block.
+  await setAgentPacing({ ...args, seconds: 0 });
+  assert.equal(config.Model.system_prompt, updatePacingPrompt(prompt, 0));
+  assert.equal(miaRecovery(config), true);
+  // Restore writes back the backed-up prompt, recovery block included.
+  ({ config, args } = kept());
+  await savePlaybook(added, args);
+  config.Model.system_prompt = 'Changed elsewhere.';
+  await restoreLastBackup(args);
+  assert.equal(config.Model.system_prompt, withOldBlock);
+  // Save as NEW agent copies the template prompt, without only the old block.
+  for (const [templatePrompt, expected] of [[prompt, prompt], [withOldBlock, prompt]]) {
+    const { template, calls, args: createArgs } = setupCreate();
+    template.Model.system_prompt = templatePrompt;
+    await createAgentWithPlaybook(added, createArgs);
+    assert.equal(calls.find(call => typeof call === 'object').model.system_prompt, expected);
+  }
 });
 
 test('restores both stored sections when setup setup verification fails', async () => {
