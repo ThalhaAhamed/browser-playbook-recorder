@@ -234,7 +234,7 @@ test('a native dropdown choice becomes click, Home, ArrowDown and Enter, merging
   ]);
   assert.match(report[1], /— merged — Opening the dropdown is part of choosing the option\./);
   assert.match(report[3], /— merged — Opening the dropdown is part of choosing the option\./);
-  assert.match(report[2], /— converted — saved as keyboard steps \(click, Home, down x 1, Enter\)\.$/);
+  assert.match(report[2], /— converted — saved as keyboard steps \(click, Home, ↓ ×1, Enter\)\.$/);
 });
 
 test('a dropdown choice counts only enabled options and falls back to a type step past 30 arrows', () => {
@@ -245,10 +245,10 @@ test('a dropdown choice counts only enabled options and falls back to a type ste
   // Options: Small, (disabled) Medium, Large: Home lands on Small, one ArrowDown skips Medium.
   const skipped = choose({ index: 2, count: 3, enabledBefore: 1 });
   assert.deepEqual(skipped.playbook.steps.slice(1).map(step => step.keys ?? step.type), ['click', 'Home', 'ArrowDown', 'Enter']);
-  assert.match(skipped.report[1], /— converted — saved as keyboard steps \(click, Home, down x 1, Enter\)\.$/);
+  assert.match(skipped.report[1], /— converted — saved as keyboard steps \(click, Home, ↓ ×1, Enter\)\.$/);
   const first = choose({ index: 0, count: 3, enabledBefore: 0 });
   assert.deepEqual(first.playbook.steps.slice(1).map(step => step.keys ?? step.type), ['click', 'Home', 'Enter']);
-  assert.match(first.report[1], /down x 0, Enter/);
+  assert.match(first.report[1], /↓ ×0, Enter/);
   const long = choose({ index: 31, count: 40, enabledBefore: 31 });
   assert.deepEqual(long.playbook.steps.slice(1), [{ type: 'type', selector: 'select#size', text: 'Large' }]);
   assert.match(long.report[1], /MIA's browser has not been verified choosing dropdown options/);
@@ -276,7 +276,23 @@ test('over the step limit, the longest keyboard dropdown choice falls back to a 
   assert.deepEqual(playbook.steps[1], { type: 'type', selector: 'select#day', text: '31' });
   assert.deepEqual(playbook.steps.slice(2, 4), [{ type: 'click', selector: 'select#month' }, { type: 'key', keys: 'Home' }]);
   assert.match(report[1], new RegExp(`— converted — ${dropdownFallbackWarning.replace(/[.()]/g, '\$&')}$`));
-  assert.match(report[2], /— converted — saved as keyboard steps \(click, Home, down x 28, Enter\)\.$/);
+  assert.match(report[2], /— converted — saved as keyboard steps \(click, Home, ↓ ×28, Enter\)\.$/);
+});
+
+test('every dropdown that falls back to a type step is listed by its playbook position', () => {
+  const choose = (id, value, arrows) =>
+    ({ type: 'change', selectors: [[`select#${id}`]], value, option: { index: arrows, count: 40, enabledBefore: arrows } });
+  const fillers = Array.from({ length: 20 }, (_, i) => ({ type: 'click', selectors: [[`button#b${i}`]], offsetX: 1, offsetY: 1 }));
+  // open (1) + day ↓30 (33) + month ↓28 (31) + 20 clicks = 85; turning day back gives 53, so month turns back too.
+  const { playbook, report, fallbacks } = mapRecording({ title: 'form', steps: [
+    { type: 'navigate', url: 'https://example.com/' }, choose('day', '31', 30), choose('month', 'November', 28), ...fillers
+  ] }, flags);
+  assert.deepEqual(fallbacks, [1, 2]);
+  assert.deepEqual(fallbacks.map(index => playbook.steps[index].selector), ['select#day', 'select#month']);
+  assert.ok(report[1].endsWith(dropdownFallbackWarning) && report[2].endsWith(dropdownFallbackWarning));
+  const under = mapRecording({ title: 'form', steps: [{ type: 'navigate', url: 'https://example.com/' }, choose('day', '31', 30)] }, flags);
+  assert.deepEqual(under.fallbacks, []);
+  assert.ok(under.report[1].endsWith('— converted — saved as keyboard steps (click, Home, ↓ ×30, Enter).'));
 });
 
 test('under the step limit, keyboard dropdown choices stay keyboard steps', () => {

@@ -1501,12 +1501,34 @@ test('a recorded dropdown choice replays as keyboard steps and fires change', { 
     ['Option 1', { index: 1, count: 3, enabledBefore: 0 }], ['Option 2', { index: 2, count: 3, enabledBefore: 1 }]]);
   // Keyboard dropdown steps are verified in MIA's browser: a note in the report, no warning.
   assert.equal(await panel.$eval('#dropdown-warning', node => node.hidden), true);
-  assert.match(await panel.$eval('#report', node => node.textContent), /saved as keyboard steps \(click, Home, down x 1, Enter\)\./);
+  assert.match(await panel.$eval('#report', node => node.textContent), /saved as keyboard steps \(click, Home, ↓ ×1, Enter\)\./);
   await run.press('preview');
   await panel.waitForFunction(() => document.querySelector('#preview-status').textContent.includes('Finished'), storedStep);
   const replayed = (await browser.pages()).at(-1);
   assert.notEqual(replayed, tab);
   assert.deepEqual(await replayed.evaluate(() => [document.getElementById('dropdown').value, document.title]), ['2', 'changed 2']);
+});
+
+test('each dropdown that falls back under the step limit shows the note on its step, and the banner counts them', { timeout: 45_000 }, async t => {
+  const run = await setupRunner(t, [{ type: 'open', url: '/' }], dropdownPage);
+  if (!run) return;
+  const { panel, base, press } = run;
+  await press('show-record');
+  await panel.evaluate(base => {
+    const choose = (id, value, arrows) =>
+      ({ type: 'change', selectors: [[`select#${id}`]], value, option: { index: arrows, count: 40, enabledBefore: arrows } });
+    const clicks = Array.from({ length: 20 }, (_, i) => ({ type: 'click', selectors: [[`button#b${i}`]], offsetX: 1, offsetY: 1 }));
+    return chrome.storage.session.set({ recording: { id: 'two-fallbacks', active: false,
+      steps: [{ type: 'navigate', url: base + '/' }, choose('day', '31', 30), choose('month', 'November', 28), ...clicks] } });
+  }, base);
+  await panel.waitForSelector('#preview:enabled', storedStep);
+  const notes = await panel.$$eval('#steps > li', rows => rows.map(row => row.querySelector('p.warning')?.textContent ?? ''));
+  assert.equal(notes.length, 23);
+  const note = "Saved as a type step to stay within 50 steps. MIA's browser cannot choose this dropdown option; it works in this browser.";
+  assert.deepEqual(notes.slice(0, 3), ['', note, note]);
+  assert.ok(notes.slice(3).every(text => text === ''));
+  assert.equal(await panel.$eval('#dropdown-warning', node => !node.hidden && node.textContent),
+    "2 dropdowns were saved as type steps to stay within 50 steps. MIA's browser cannot choose those options; they work in this browser.");
 });
 
 test('paced dropdown type and keyboard steps pick their options, and a missing option stops with a clear error', { timeout: 45_000 }, async t => {

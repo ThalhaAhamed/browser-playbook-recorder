@@ -242,7 +242,7 @@ export function mapRecording(recording, { name, description, login } = {}) {
             { type: 'key', keys: 'Enter' }];
           const click = { type: 'click', selector };
           // Verified in MIA's browser, so this is a note, not a warning.
-          add(index, click, `saved as keyboard steps (click, Home, down x ${arrows}, Enter).`);
+          add(index, click, `saved as keyboard steps (click, Home, ↓ ×${arrows}, Enter).`);
           steps.push(...keys);
           dropdown = { selector, first: click, last: keys.at(-1) };
           keyboardChoices.push({ index, click, length: keys.length + 1, arrows, type: { type: 'type', selector, text: step.value } });
@@ -363,11 +363,15 @@ export function mapRecording(recording, { name, description, login } = {}) {
   }
   // Over the step limit, the longest keyboard dropdown choices go back to single type steps until it fits.
   const live = keyboardChoices.filter(choice => steps.includes(choice.click)).sort((a, b) => b.arrows - a.arrows);
+  const fellBack = [];
   for (const choice of live) {
     if (steps.length <= maxSteps) break;
     steps.splice(steps.indexOf(choice.click), choice.length, choice.type);
     record(choice.index, 'converted', dropdownFallbackWarning);
+    fellBack.push(choice.type);
   }
+  // Positions in playbook.steps of the type steps that replaced keyboard choices, in step order.
+  const fallbacks = fellBack.map(step => steps.indexOf(step)).sort((a, b) => a - b);
   const playbook = { name, description, steps };
   const containsSecret = value => {
     if (typeof value === 'string') return [...secrets].some(secret => value.includes(secret));
@@ -376,5 +380,5 @@ export function mapRecording(recording, { name, description, login } = {}) {
   if (secrets.size && containsSecret({ playbook, report })) {
     throw new Error('A recorded secret appears outside the login sequence. Create a login on the agent’s Logins tab and re-run with --login after removing the additional occurrence.');
   }
-  return { playbook: validatePlaybook(playbook), report };
+  return { playbook: validatePlaybook(playbook), report, fallbacks };
 }

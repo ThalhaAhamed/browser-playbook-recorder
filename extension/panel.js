@@ -1,4 +1,4 @@
-import { validatePlaybook, webUrl } from './core/playbook.js';
+import { maxSteps, validatePlaybook, webUrl } from './core/playbook.js';
 import { dropdownFallbackWarning, dropdownWarning } from './core/convert.js';
 import { addPageSays, draftDescription, nextDescription } from './lib/describe.js';
 import { hasSignIn, loginNamePattern, newLoginFor, referencedLogins, singleSignIn } from './lib/logins.js';
@@ -59,6 +59,8 @@ let agents = [];
 let agentRefresh;
 let agentRevision = 0;
 let steps = [];
+// Type steps a dropdown fell back to under the step limit; kept by object so edits and moves keep the note.
+let fallbackSteps = new Set();
 let acting = false;
 let recordingAction = false;
 let conversionError = false;
@@ -683,6 +685,11 @@ function renderSteps() {
       case 'say': text('text', 'Text to say', 'textarea'); break;
       case 'login': text('name', 'Login name'); break;
     }
+    if (fallbackSteps.has(step)) {
+      const note = node('p', dropdownFallbackWarning);
+      note.className = 'warning';
+      row.append(note);
+    }
 
     if (localRecording()) {
       for (const control of row.querySelectorAll('input, select, textarea')) control.disabled = true;
@@ -742,8 +749,9 @@ function renderReview() {
   conversionError = false;
   let lines = [];
   let message = '';
+  let fallbacks = [];
   try {
-    ({ steps, report: lines } = localRecording() ? reviewRoute(recording)
+    ({ steps, report: lines, fallbacks = [] } = localRecording() ? reviewRoute(recording)
       : convertForReview(multiTab() ? flattenRecording(recording) : recording, login || undefined));
     if (localRecording()) validateRoute({ name: 'draft', description: '', steps });
   } catch (error) {
@@ -763,7 +771,10 @@ function renderReview() {
   byId('private-warning').textContent = privateWarning;
   // Saving stays allowed; the warning only matters for playbooks MIA's browser runs.
   // Keyboard dropdown steps run in MIA's browser; only type-step dropdowns warn, the step-limit fallback first.
-  const dropdownText = [dropdownFallbackWarning, dropdownWarning].find(text => lines.some(line => line.includes(text)));
+  fallbackSteps = new Set(fallbacks.map(index => steps[index]));
+  const dropdownText = fallbacks.length > 1
+    ? `${fallbacks.length} dropdowns were saved as type steps to stay within ${maxSteps} steps. MIA's browser cannot choose those options; they work in this browser.`
+    : [dropdownFallbackWarning, dropdownWarning].find(text => lines.some(line => line.includes(text)));
   byId('dropdown-warning').hidden = localRecording() || !dropdownText;
   if (dropdownText) byId('dropdown-warning').textContent = dropdownText;
   renderSteps();
