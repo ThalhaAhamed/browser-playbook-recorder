@@ -2106,6 +2106,7 @@ test('Meet flow opens one step at a time and checks admission automatically', { 
   assert.deepEqual(await states(), ['current', 'locked', 'locked', 'locked']);
   assert.deepEqual(await open(), [true, false, false, false]);
   assert.equal(await summary(3), 'After Mia is in the meeting');
+  assert.equal(await panel.$eval('#setup-run-agent', node => node.checkVisibility()), true);
 
   await run.press('setup-run-agent');
   await panel.waitForSelector('#confirm[open]', storedStep);
@@ -2116,9 +2117,11 @@ test('Meet flow opens one step at a time and checks admission automatically', { 
   assert.deepEqual(await states(), ['done', 'done', 'current', 'locked']);
   assert.equal(await summary(0), "MIA's browser · agent ready");
   assert.equal(await summary(1), meetingUrl.replace('https://', '') + ' (open tab)');
-  await change(0);
-  assert.deepEqual(await open(), [true, false, true, false]);
-  await change(0);
+  // A ready agent leaves nothing to change in step 1: no link and no empty card.
+  const step1 = '.meet-step[aria-labelledby="meet-step-where"]';
+  assert.equal(await panel.$eval(`${step1} .step-change`, node => node.checkVisibility()), false);
+  assert.equal(await panel.$eval(`${step1} .step-content`, node => node.checkVisibility()), false);
+  assert.equal(await panel.$eval('#setup-run-status', node => node.checkVisibility()), true);
   assert.deepEqual(await open(), [false, false, true, false]);
 
   await run.press('meet-here');

@@ -356,7 +356,8 @@ function renderMeetSteps() {
     step.querySelector('.step-summary').textContent = state === 'done' ? summaries[index] : state === 'locked' ? lockedHints[index] : '';
     const change = step.querySelector('.step-change');
     if (!change) return;
-    change.hidden = state !== 'done';
+    // A done Agent step has nothing to change; another agent is picked in the Agent dropdown.
+    change.hidden = state !== 'done' || index === 0;
     change.textContent = open ? 'Done' : 'Change';
     change.setAttribute('aria-expanded', String(open));
   });
