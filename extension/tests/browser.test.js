@@ -20,7 +20,7 @@ async function launchExtension(t) {
     pipe: true,
     timeout: 15_000,
     enableExtensions: true,
-    args: ['--host-resolver-rules=MAP meetstream.ai ~NOTFOUND,MAP *.meetstream.ai ~NOTFOUND,MAP meet.google.com ~NOTFOUND,MAP *.zoom.us ~NOTFOUND,MAP zoom.us ~NOTFOUND,MAP teams.microsoft.com ~NOTFOUND,MAP teams.live.com ~NOTFOUND',
+    args: ['--host-resolver-rules=MAP meetstream.ai ~NOTFOUND,MAP *.meetstream.ai ~NOTFOUND,MAP meet.google.com ~NOTFOUND,MAP *.zoom.us ~NOTFOUND,MAP zoom.us ~NOTFOUND,MAP teams.microsoft.com ~NOTFOUND,MAP teams.live.com ~NOTFOUND,MAP vault.test 127.0.0.1',
       '--no-proxy-server',
       ...(branded ? [] : [`--load-extension=${extension}`])]
   });
@@ -486,7 +486,7 @@ test('records a typed address-bar navigation and browser Back as separate opens'
   ]);
 });
 
-async function startLocalRecording(t, respond, path = '/') {
+async function startLocalRecording(t, respond, path = '/', host = '127.0.0.1') {
   const loaded = await launchExtension(t);
   if (!loaded) return;
   const { browser, extensionId } = loaded;
@@ -500,7 +500,7 @@ async function startLocalRecording(t, respond, path = '/') {
     server.close();
     server.closeAllConnections();
   });
-  const url = new URL(path, `http://127.0.0.1:${server.address().port}`).href;
+  const url = new URL(path, `http://${host}:${server.address().port}`).href;
   const panel = await browser.newPage();
   await panel.goto(`chrome-extension://${extensionId}/panel.html`);
   const fixture = await browser.newPage();
@@ -3032,7 +3032,7 @@ const signInPage = url => url.split('?')[0] === '/signed-in'
   ? '<button id="continue-here" onclick="this.textContent = \'Clicked\'">Continue here</button>'
   : '<form action="/signed-in"><input type="password" required><button>Sign in</button></form>';
 
-async function recordVaultLogin(t, enabled, { existing = false, newName = 'vault-login' } = {}) {
+async function recordVaultLogin(t, enabled, { existing = false, newName = 'vault-login', host } = {}) {
   const username = 'vault-fixture@example.test';
   const password = crypto.randomUUID();
   let successfulSignIns = 0;
@@ -3062,7 +3062,7 @@ async function recordVaultLogin(t, enabled, { existing = false, newName = 'vault
         <label>Password <input id="password" name="password" type="password" autocomplete="current-password"></label>
         <button>Sign in</button>
       </form>`);
-  }, existing ? '/login' : '/sign-in');
+  }, existing ? '/login' : '/sign-in', host);
   if (!recording) return;
   const { browser, fixture, panel, url } = recording;
   const options = await browser.newPage();
@@ -3172,6 +3172,19 @@ test('a remembered existing login finishes a saved My Browser run and a Record p
   await waitPanelText(panel, '#preview-status', 'Finished');
   assert.equal(new URL(preview.url()).pathname, '/signed-in');
   assert.equal(run.signIns(), 3);
+});
+
+test('a remembered password is not filled on a plain HTTP page', { timeout: 45_000 }, async t => {
+  const run = await recordVaultLogin(t, true, { host: 'vault.test' });
+  if (!run) return;
+  const { panel } = run;
+  await panel.waitForFunction(async () => Boolean((await chrome.storage.local.get('passwordVault')).passwordVault?.['vault-login']),
+    storedStep);
+  const preview = await run.preview('Remembered passwords are only used on HTTPS pages. ' + passwordPause);
+  assert.equal(new URL(preview.url()).hostname, 'vault.test');
+  assert.equal(await preview.$eval('#password', field => field.value.length), 0);
+  assert.equal(await preview.$eval('#username', field => field.value.length), 0);
+  assert.equal(run.signIns(), 1);
 });
 
 test('remembered passwords default off and recording leaves preview sign-in manual', { timeout: 45_000 }, async t => {

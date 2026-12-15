@@ -12,6 +12,11 @@ export function allowsHost(hostname, domains) {
   return domains.some(domain => host === domain || host.endsWith('.' + domain));
 }
 
+// Remembered passwords travel only over HTTPS. Loopback never leaves this computer, so it counts as secure too.
+const loopbackHosts = ['localhost', '127.0.0.1', '[::1]'];
+export const secureLoginUrl = url => url?.protocol === 'https:' ||
+  (url?.protocol === 'http:' && loopbackHosts.includes(normalizeHostname(url.hostname)));
+
 export const loginMetadata = login => Object.fromEntries(fields.filter(key => login?.[key] !== undefined).map(key => [key, login[key]]));
 
 export const referencedLogins = playbook =>

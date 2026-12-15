@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import { runInNewContext } from 'node:vm';
 import { draftDescription } from '../lib/describe.js';
-import { credentialKey, keepCredential, newLoginFor, takeCredential } from '../lib/logins.js';
+import { credentialKey, keepCredential, newLoginFor, secureLoginUrl, takeCredential } from '../lib/logins.js';
 import { makeStep } from '../lib/recorder.js';
 import { convertForReview } from '../lib/review.js';
 import { createAgentWithPlaybook, miaClient, savePlaybook } from '../lib/save-browser.js';
@@ -50,6 +50,16 @@ const template = () => ({
   ] }
 });
 const playbook = (login, name = 'with-login') => ({ name, description: '', steps: [{ type: 'login', name: login }, { type: 'say', text: 'Hi' }] });
+
+test('remembered passwords are used only on HTTPS or loopback pages', () => {
+  for (const url of ['https://example.com/login', 'http://localhost:3000/', 'http://127.0.0.1/', 'http://[::1]/', 'http://LOCALHOST./']) {
+    assert.equal(secureLoginUrl(new URL(url)), true, url);
+  }
+  for (const url of ['http://example.com/login', 'http://vault.test/', 'http://127.0.0.2/', 'ftp://example.com/']) {
+    assert.equal(secureLoginUrl(new URL(url)), false, url);
+  }
+  assert.equal(secureLoginUrl(null), false);
+});
 
 test('a new agent gets only the referenced login metadata, without credentials', async () => {
   const { api, bodies } = fakeApi([template()]);

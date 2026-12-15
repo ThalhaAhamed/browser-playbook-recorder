@@ -1,6 +1,6 @@
 import { webUrl } from '../core/playbook.js';
 import { makeStep } from './recorder.js';
-import { allowsHost } from './logins.js';
+import { allowsHost, secureLoginUrl } from './logins.js';
 import { load as loadPassword, rememberGeneration } from './vault.js';
 import { highlightSetting } from './focus-outline.js';
 import { aiFallbackSetting, aiProviderSetting, aiProviders, defaultAiProvider, healStep } from './ai-fallback.js';
@@ -226,6 +226,7 @@ async function replayStep(tabId, step, next, signal, paced, windowId, allowAi = 
       await rememberGeneration().catch(() => null) === remembered.generation;
     if (authorized && (!allowsHost(tabUrl.hostname, remembered.allowed_domains) ||
         !frameUrl || !allowsHost(frameUrl.hostname, remembered.allowed_domains))) return 'wrong-site';
+    if (authorized && (!secureLoginUrl(tabUrl) || !secureLoginUrl(frameUrl))) return 'insecure';
     signal.throwIfAborted();
     const target = { tabId, documentIds: [frame.documentId] };
     const presentation = paced && ['click', 'open_tab', 'type'].includes(step.type) ? crypto.randomUUID() : null;
@@ -290,10 +291,11 @@ async function replayStep(tabId, step, next, signal, paced, windowId, allowAi = 
     loginSubmitted = true;
     result = await poll(Date.now() + timeout, signal, attempt);
   }
-  if (login && ['pause', 'pending', 'wrong-site'].includes(result)) {
+  if (login && ['pause', 'pending', 'wrong-site', 'insecure'].includes(result)) {
     const generation = await rememberGeneration().catch(() => null);
     const reason = !generation ? '' : remembered?.generation !== generation ? `No remembered password for ${step.name}. `
       : result === 'wrong-site' ? `This page isn't on ${step.name}'s allowed sites. `
+      : result === 'insecure' ? 'Remembered passwords are only used on HTTPS pages. '
       : "The sign-in form couldn't be filled safely. ";
     return { pauseMessage: reason + loginPrompt };
   }
@@ -576,6 +578,10 @@ function actOnPage(step, next, presentation, remembered, loginSubmitted, healing
     const [password] = passwords;
     const form = password?.form;
     if (passwords.length !== 1 || !form || password.matches(':disabled, [readonly], [autocomplete=new-password i]')) return 'pause';
+    // Same rule as secureLoginUrl in logins.js; injected functions cannot import it.
+    const secure = url => url.protocol === 'https:' ||
+      (url.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname.toLowerCase().replace(/\.$/, '')));
+    if (!secure(location) || !secure(new URL(form.action))) return 'insecure';
     const allowedForm = () => {
       const destination = new URL(form.action);
       const hostname = destination.hostname.toLowerCase().replace(/\.$/, '');
@@ -583,7 +589,7 @@ function actOnPage(step, next, presentation, remembered, loginSubmitted, healing
       // GET would expose the password in the URL. Do not submit into another tab or a different site.
       return location.origin === remembered.origin && form.isConnected && password.form === form &&
         form.method === 'post' && ['', '_self'].includes(target.toLowerCase()) &&
-        ['https:', location.protocol].includes(destination.protocol) && !destination.username && !destination.password &&
+        secure(location) && secure(destination) && !destination.username && !destination.password &&
         remembered.allowed_domains.some(domain => hostname === domain || hostname.endsWith('.' + domain));
     };
     if (!allowedForm()) return 'pause';
