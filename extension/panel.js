@@ -23,7 +23,6 @@ const selectLogin = byId('login');
 const runAgent = byId('run-agent');
 const runPlaybook = byId('run-playbook');
 const meetSteps = [...document.querySelectorAll('.meet-step')];
-const meetFlow = byId('meet-flow');
 const meetSource = byId('meet-source');
 const meetLinkInput = byId('meet-link');
 const stepList = byId('steps');
@@ -64,6 +63,9 @@ let meetEntry = null;
 let launchAction = '';
 let openStep = -1;
 let focusedStep = -1;
+let shownStep = -1;
+let pacingOpen = false;
+let editingStart = false;
 let backupAgents = new Set();
 let miaHere = '';
 let statusTimer;
@@ -127,17 +129,22 @@ const startOf = playbook => playbook?.steps?.[0]?.type === 'open' ? playbook.ste
 
 function renderStartSite() {
   const playbook = selectedRunPlaybook();
-  startSite.hidden = !playbook;
+  const start = startOf(playbook);
+  byId('start-line').hidden = !playbook;
+  byId('start-summary').textContent = start ? `Starts at ${start}` : 'No start website';
+  byId('start-edit').textContent = editingStart ? 'Done' : 'Edit';
+  byId('start-edit').setAttribute('aria-expanded', String(editingStart));
+  startSite.hidden = !playbook || !editingStart;
   // Reset the field only when the selection or its saved website changes, never while typing.
   const key = playbook ? runPlaybook.value + '\n' + startOf(playbook) : '';
   if (key !== startKey) {
     startKey = key;
-    startUrlInput.value = startOf(playbook);
+    startUrlInput.value = start;
   }
   const busy = acting || startSaving;
   startUrlInput.disabled = busy;
   const value = startUrlInput.value.trim();
-  startSave.disabled = busy || !webUrl(value) || value === startOf(playbook);
+  startSave.disabled = busy || !webUrl(value) || value === start;
 }
 
 function checkStartUrl() {
@@ -244,9 +251,14 @@ function updateControls() {
   const setup = byId('setup-run-agent');
   setup.hidden = !oldSetup;
   setup.disabled = !agent || acting || Boolean(agentRefresh);
-  byId('setup-run-help').textContent = !agent ? 'Choose an agent above.' : oldSetup
+  byId('setup-run-help').textContent = oldSetup
     ? 'This agent has old My browser instructions in its prompt. Remove them so Mia runs playbooks in her own browser.' : '';
-  byId('mia-pacing').hidden = !agent || oldSetup;
+  const pacingShown = Boolean(agent) && !oldSetup;
+  byId('mia-pacing-line').hidden = !pacingShown;
+  byId('mia-pacing-summary').textContent = `Pacing: ${agent ? miaPacing(agent) : 0} s`;
+  byId('mia-pacing-change').textContent = pacingOpen ? 'Done' : 'Change';
+  byId('mia-pacing-change').setAttribute('aria-expanded', String(pacingOpen));
+  byId('mia-pacing').hidden = !pacingShown || !pacingOpen;
   const pacing = byId('mia-pacing-seconds');
   const current = agent ? `${agent.AgentConfigID}:${miaPacing(agent)}` : undefined;
   if (current !== shownPacing) {
@@ -262,7 +274,7 @@ function updateControls() {
 const meetingSource = () => ({ kind: meetSource.value, value: meetLinkInput.value });
 
 function canPollMeetStatus() {
-  return !document.hidden && !byId('run-controls').hidden && !meetFlow.hidden && Boolean(meetEntry?.botId) &&
+  return !document.hidden && !byId('run-controls').hidden && Boolean(meetEntry?.botId) &&
     !launchIsTerminal(meetEntry.status);
 }
 
@@ -323,7 +335,9 @@ function renderMeetLaunch() {
   renderMeetSteps();
 }
 
-const lockedHints = ['', 'After Mia is set up', 'After the meeting is picked', 'After Mia is in the meeting'];
+const lockedHints = ['', 'After an agent is ready', 'After a playbook is chosen', 'After the meeting is picked',
+  'After Mia is in the meeting'];
+const hostOf = url => { try { return new URL(url).host; } catch { return ''; } };
 
 function selectedAgentAdmitted() {
   return meetEntry?.status === 'admitted' && meetEntry.agentId === selectedRunAgent()?.AgentConfigID;
@@ -331,15 +345,21 @@ function selectedAgentAdmitted() {
 
 function renderMeetSteps() {
   const agent = selectedRunAgent();
+  const playbook = selectedRunPlaybook();
   const admitted = selectedAgentAdmitted();
   const done = [
     Boolean(agent) && !hasMyBrowserBlock(agent),
+    Boolean(playbook),
     Boolean(meetLink),
     admitted || Boolean(meetLink && miaHere === meetLink)
   ];
   const current = [...done, false].indexOf(false);
+  // Checked before the step collapses and hides the focused button.
+  const focusInBring = meetSteps[3].contains(document.activeElement);
+  const host = hostOf(startOf(playbook));
   const summaries = [
-    "MIA's browser · agent ready",
+    agent ? agentLabel(agent) : '',
+    playbook ? playbook.name + (host ? ` · ${host}` : '') : '',
     shownLink(meetLink).replace(/^https:\/\//, '') + (meetSource.value === 'open' ? ' (open tab)' : ''),
     admitted ? 'Mia is in the meeting' : 'Mia is already in the meeting'
   ];
@@ -351,18 +371,18 @@ function renderMeetSteps() {
     step.querySelector('.step-dot').textContent = state === 'done' ? '✓' : String(index + 1);
     step.querySelector('.step-content').hidden = !open;
     step.querySelector('.step-summary').textContent = state === 'done' ? summaries[index] : state === 'locked' ? lockedHints[index] : '';
-    const change = step.querySelector('.step-change');
+    const change = step.querySelector('.step-head .step-change');
     if (!change) return;
-    // A done Agent step has nothing to change; another agent is picked in the Agent dropdown.
-    change.hidden = state !== 'done' || index === 0;
+    change.hidden = state !== 'done';
     change.textContent = open ? 'Done' : 'Change';
     change.setAttribute('aria-expanded', String(open));
   });
-  const names = [...new Set((Array.isArray(agent?.Agent?.playbooks) ? agent.Agent.playbooks : [])
-    .map(item => item?.name).filter(Boolean))];
   const ask = byId('meet-ask');
-  ask.hidden = !names.length || current !== 3;
-  ask.textContent = `Now ask Mia to show it. She can run: ${names.join(', ')}`;
+  ask.hidden = !playbook || current !== 4;
+  ask.textContent = playbook ? `Now ask Mia to show ${playbook.name}.` : '';
+  // Once Mia is in, keyboard focus follows the flow to Ask Mia instead of falling to the page.
+  if (current === 4 && shownStep === 3 && focusInBring) byId('meet-step-ask').focus();
+  shownStep = current;
 }
 
 async function updateMeetingTarget() {
@@ -392,16 +412,8 @@ async function updateMeetingTarget() {
 }
 
 async function refreshMeetingTabs() {
-  if (meetFlow.hidden) return;
   openMeetTabs = await chrome.tabs.query(meetingTabsQuery);
   await updateMeetingTarget();
-}
-
-function setMeetFlowVisible(visible) {
-  meetFlow.hidden = !visible;
-  byId('run-from-meet').setAttribute('aria-expanded', String(visible));
-  if (visible) void refreshMeetingTabs();
-  updateControls();
 }
 
 function renderRunner(value) {
@@ -914,7 +926,7 @@ async function controlMeetLaunch(refresh = false, auto = false) {
   } finally {
     launchAction = '';
     updateControls();
-    if (!auto) (trigger.disabled || trigger.hidden ? byId('run-from-meet') : trigger).focus();
+    if (!auto) (trigger.disabled || trigger.hidden ? byId('meet-step-send') : trigger).focus();
   }
 }
 
@@ -939,7 +951,7 @@ async function setupRunAgent() {
   } finally {
     acting = false;
     renderSavedPlaybooks();
-    if (showedDialog) (byId('setup-run-agent').hidden ? byId('run-from-meet') : byId('setup-run-agent')).focus();
+    if (showedDialog) (byId('setup-run-agent').hidden ? byId('meet-step-playbook') : byId('setup-run-agent')).focus();
   }
 }
 
@@ -992,11 +1004,23 @@ runAgent.addEventListener('change', () => {
   renderSavedPlaybooks();
 });
 runPlaybook.addEventListener('change', () => {
+  editingStart = false;
   setStatus('start-url-status', '', 'neutral');
   updateControls();
 });
 startUrlInput.addEventListener('input', checkStartUrl);
 startSave.addEventListener('click', () => void saveStartWebsite());
+byId('start-edit').addEventListener('click', () => {
+  editingStart = !editingStart;
+  if (editingStart) openStep = 1;
+  updateControls();
+  if (editingStart) startUrlInput.focus();
+});
+byId('mia-pacing-change').addEventListener('click', () => {
+  pacingOpen = !pacingOpen;
+  updateControls();
+  if (pacingOpen) byId('mia-pacing-seconds').focus();
+});
 meetSteps.forEach((step, index) => {
   const content = step.querySelector('.step-content');
   // Only fields hold a step open; a clicked button keeps focus but must let its step collapse.
@@ -1009,7 +1033,7 @@ meetSteps.forEach((step, index) => {
     focusedStep = -1;
     renderMeetSteps();
   });
-  step.querySelector('.step-change')?.addEventListener('click', () => {
+  step.querySelector('.step-head .step-change')?.addEventListener('click', () => {
     openStep = content.hidden ? index : -1;
     focusedStep = -1;
     renderMeetSteps();
@@ -1025,7 +1049,6 @@ byId('preview').addEventListener('click', () => {
   void controlRunner('start', { name: 'preview', description: '', steps });
 });
 byId('preview-continue').addEventListener('click', () => controlRunner('continue'));
-byId('run-from-meet').addEventListener('click', () => setMeetFlowVisible(meetFlow.hidden));
 document.addEventListener('visibilitychange', refreshVisibleMeetStatus);
 window.addEventListener('focus', refreshVisibleMeetStatus);
 meetSource.addEventListener('change', () => {
@@ -1117,3 +1140,4 @@ renderRunner(initial.runner);
 renderDestination();
 void refreshBackups();
 void refreshAgents();
+void refreshMeetingTabs();

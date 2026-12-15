@@ -204,7 +204,7 @@ test('Chrome loads the unpacked extension and records a single tab across naviga
   assert.deepEqual(await loginState(), beforeCancel);
   await panel.click('#show-run');
   await panel.select('#run-agent', 'fixture-agent');
-  await panel.click('#run-from-meet');
+  await panel.click('#mia-pacing-change');
   await panel.$eval('#mia-pacing-seconds', input => {
     input.value = '3';
     input.dispatchEvent(new Event('input', { bubbles: true }));
@@ -1622,6 +1622,8 @@ test('Refresh agents loads once, retains the Run selection, and recovers after f
   assert.equal(await selected(), 'keep');
   assert.equal(await panel.$eval('#run-playbook', list => list.options[2].textContent), 'new');
 
+  // Refresh agents sits in the Agent step, which is collapsed once an agent is chosen.
+  await panel.click('.meet-step:first-child .step-head .step-change');
   await panel.click('#run-refresh');
   await requests(3);
   await finish(null);
@@ -1820,7 +1822,8 @@ test('Record and Run tabs isolate controls, preserve state, and keep the open Me
     assert.equal(await fits(), true);
     await panel.focus('#show-run');
     await panel.keyboard.press('Tab');
-    assert.equal(await focused(), 'run-agent');
+    // The chosen agent's step is done, so Tab reaches its Change link first.
+    assert.equal(await panel.evaluate(() => document.activeElement.matches('.meet-step:first-child .step-head .step-change')), true);
     await panel.focus('#show-run');
     await panel.keyboard.press('End');
     assert.equal(await focused(), 'show-record');
@@ -1858,7 +1861,6 @@ test('Record and Run tabs isolate controls, preserve state, and keep the open Me
 
     const meeting = await run.browser.newPage();
     await openMeetingFixture(meeting);
-    await run.press('run-from-meet');
     await waitPanelText(panel, '#meet-target', 'Google Meet: ' + meetingUrl);
     await panel.select('#meet-source', 'link');
     await changeMeetLink(panel, meetingUrl + '?authuser=2');
@@ -1873,7 +1875,6 @@ test('Record and Run tabs isolate controls, preserve state, and keep the open Me
     assert.deepEqual(await visiblePanels(), ['Run a playbook']);
     assert.deepEqual(await panel.evaluate(() => ['#run-agent', '#run-playbook', '#meet-source', '#meet-link'].map(sel =>
       document.querySelector(sel).value)), ['fixture-agent', '0', 'link', meetingUrl + '?authuser=2']);
-    assert.equal(await panel.$eval('#meet-flow', node => node.hidden), false);
     assert.equal(await fits(), true);
     assert.deepEqual(await botCalls(run), []);
     assert.deepEqual(await panel.evaluate(() => globalThis.modeWrites), []);
@@ -1950,7 +1951,6 @@ test('pasted Meet source is explicit, prevents concurrent create, and retries an
     const second = await browser.newPage();
     await interceptMeetingFixture(second);
     await second.goto('https://meet.google.com/xyz-abcd-efg');
-    await run.press('run-from-meet');
     await waitPanelText(panel, '#meet-target', 'Multiple meetings are open. Paste the link for the meeting you want.');
     assert.equal(await panel.$eval('#meet-send', button => button.disabled), true);
     await panel.select('#meet-source', 'link');
@@ -1987,7 +1987,6 @@ test('pasted Meet source is explicit, prevents concurrent create, and retries an
     await otherPanel.goto(panel.url());
     await otherPanel.waitForSelector('#run-agent option[value="fixture-agent"]', storedStep);
     await otherPanel.select('#run-agent', 'fixture-agent');
-    await otherPanel.click('#run-from-meet');
     await otherPanel.select('#meet-source', 'link');
     await changeMeetLink(otherPanel, pasted);
     await otherPanel.waitForSelector('#meet-send:enabled', storedStep);
@@ -2042,7 +2041,9 @@ test('Pace Mia between steps writes, reads back and removes the pacing line in t
   if (!run) return;
   const { panel } = run;
   await panel.bringToFront();
-  await run.press('run-from-meet');
+  await waitPanelText(panel, '#mia-pacing-summary', 'Pacing: 0 s');
+  assert.equal(await panel.$eval('#mia-pacing', node => node.hidden), true);
+  await run.press('mia-pacing-change');
   await panel.waitForSelector('#mia-pacing', { visible: true });
   assert.equal(await panel.$eval('#mia-pacing-seconds', input => input.value), '0');
   assert.equal(await panel.$eval('#mia-pacing-apply', button => button.disabled), true);
@@ -2090,6 +2091,14 @@ test('Start website edits only the first step of an agent playbook, after confir
   const { panel } = run;
   await panel.bringToFront();
   const before = await savedAgent(panel);
+  const playbookStep = '.meet-step[aria-labelledby="meet-step-playbook"]';
+  assert.equal(await panel.$eval(`${playbookStep} .step-summary`, node => node.textContent),
+    'local-runner · ' + new URL(run.base).host);
+  assert.equal(await panel.$eval('#start-summary', node => node.textContent), `Starts at ${run.base}/start`);
+  assert.equal(await panel.$eval('#start-site', node => node.checkVisibility()), false);
+  await run.press('start-edit');
+  assert.equal(await panel.$eval('#start-site', node => node.checkVisibility()), true);
+  assert.equal(await panel.evaluate(() => document.activeElement.id), 'start-url');
   assert.equal(await panel.$eval('#start-url', input => input.value), run.base + '/start');
   assert.equal(await panel.$eval('#start-save', button => button.disabled), true);
   const type = value => panel.$eval('#start-url', (input, value) => {
@@ -2133,6 +2142,35 @@ test('Start website edits only the first step of an agent playbook, after confir
     [{ type: 'open', url: 'https://example.test/other-start' }, { type: 'click', selector: '#other' }]);
 });
 
+test('the Run tab is one five-step flow that starts at Agent', { timeout: 45_000 }, async t => {
+  const run = await setupRunner(t, [{ type: 'click', selector: '#ready' }], () => '<button id="ready">Ready</button>');
+  if (!run) return;
+  const { panel } = run;
+  const states = () => panel.$$eval('.meet-step', steps => steps.map(step => step.dataset.state));
+  const summaries = () => panel.$$eval('.meet-step .step-summary', nodes => nodes.map(node => node.textContent));
+  await panel.select('#run-agent', '');
+  assert.equal(await panel.$('#run-from-meet'), null);
+  assert.deepEqual(await panel.$$eval('.meet-step h3', nodes => nodes.map(node => node.textContent)),
+    ['Agent', 'Playbook', 'Meeting', 'Bring Mia in', 'Ask Mia']);
+  assert.deepEqual(await states(), ['current', 'locked', 'locked', 'locked', 'locked']);
+  assert.deepEqual(await summaries(), ['', 'After an agent is ready', 'After a playbook is chosen',
+    'After the meeting is picked', 'After Mia is in the meeting']);
+  assert.equal(await panel.$eval('#run-agent', node => node.checkVisibility()), true);
+  assert.equal(await panel.$eval('#mia-pacing-line', node => node.checkVisibility()), false);
+
+  await panel.select('#run-agent', 'fixture-agent');
+  assert.deepEqual(await states(), ['done', 'current', 'locked', 'locked', 'locked']);
+  assert.match((await summaries())[0], /^Fixture \(/);
+  assert.equal(await panel.$eval('#mia-pacing-summary', node => node.textContent), 'Pacing: 0 s');
+  assert.equal(await panel.$eval('#mia-pacing', node => node.checkVisibility()), false);
+  assert.equal(await panel.$eval('#run-playbook', node => node.checkVisibility()), true);
+
+  await panel.select('#run-playbook', '0');
+  assert.deepEqual(await states(), ['done', 'done', 'current', 'locked', 'locked']);
+  assert.equal((await summaries())[1], 'local-runner');
+  assert.equal(await panel.$eval('#meet-source', node => node.checkVisibility()), true);
+});
+
 test('Meet flow opens one step at a time and checks admission automatically', { timeout: 45_000 }, async t => {
   const run = await setupRunner(t, [{ type: 'click', selector: '#ready' }],
     () => '<title>Demo fixture</title><button id="ready">Ready</button>', { allowSetup: true, systemPrompt:
@@ -2142,16 +2180,17 @@ test('Meet flow opens one step at a time and checks admission automatically', { 
   const meet = await run.browser.newPage();
   await openMeetingFixture(meet);
   await run.tab.bringToFront();
-  await run.press('run-from-meet');
   await waitPanelText(panel, '#meet-target', 'Google Meet: ' + meetingUrl);
   const states = () => panel.$$eval('.meet-step', steps => steps.map(step => step.dataset.state));
   const open = () => panel.$$eval('.meet-step', steps => steps.map(step => !step.querySelector('.step-content').hidden));
   const summary = index => panel.$$eval('.meet-step .step-summary', nodes => nodes.map(node => node.textContent)).then(list => list[index]);
   const change = index => panel.$$eval('.meet-step', (steps, index) => steps[index].querySelector('.step-change').click(), index);
-  assert.deepEqual(await states(), ['current', 'locked', 'locked', 'locked']);
-  assert.deepEqual(await open(), [true, false, false, false]);
-  assert.equal(await summary(3), 'After Mia is in the meeting');
+  assert.deepEqual(await states(), ['current', 'locked', 'locked', 'locked', 'locked']);
+  assert.deepEqual(await open(), [true, false, false, false, false]);
+  assert.equal(await summary(4), 'After Mia is in the meeting');
+  // The old-block agent is set up inside step 1; pacing waits until it is.
   assert.equal(await panel.$eval('#setup-run-agent', node => node.checkVisibility()), true);
+  assert.equal(await panel.$eval('#mia-pacing-line', node => node.checkVisibility()), false);
 
   // A cancelled setup is not an error.
   await run.press('setup-run-agent');
@@ -2161,7 +2200,7 @@ test('Meet flow opens one step at a time and checks admission automatically', { 
   await panel.waitForFunction(() => !document.querySelector('#confirm').open &&
     !document.querySelector('#setup-run-agent').disabled, { polling: 100, timeout: 5_000 });
   assert.equal(await panel.$eval('#setup-run-status', node => node.textContent), '');
-  assert.deepEqual(await states(), ['current', 'locked', 'locked', 'locked']);
+  assert.deepEqual(await states(), ['current', 'locked', 'locked', 'locked', 'locked']);
 
   await run.press('setup-run-agent');
   await panel.waitForSelector('#confirm[open]', storedStep);
@@ -2169,28 +2208,27 @@ test('Meet flow opens one step at a time and checks admission automatically', { 
   await panel.click('#confirm-action');
   await waitPanelText(panel, '#setup-run-status', "Agent set up for MIA's browser.");
   assert.equal((await savedAgent(panel)).Model.system_prompt, 'Keep this prompt.');
-  assert.deepEqual(await states(), ['done', 'done', 'current', 'locked']);
-  assert.equal(await summary(0), "MIA's browser · agent ready");
-  assert.equal(await summary(1), meetingUrl.replace('https://', '') + ' (open tab)');
-  // A ready agent leaves nothing to change in step 1: no link and no empty card.
-  const step1 = '.meet-step[aria-labelledby="meet-step-where"]';
-  assert.equal(await panel.$eval(`${step1} .step-change`, node => node.checkVisibility()), false);
-  assert.equal(await panel.$eval(`${step1} .step-content`, node => node.checkVisibility()), false);
+  assert.deepEqual(await states(), ['done', 'done', 'done', 'current', 'locked']);
+  assert.match(await summary(0), /^Fixture \(/);
+  assert.equal(await summary(1), 'local-runner');
+  assert.equal(await summary(2), meetingUrl.replace('https://', '') + ' (open tab)');
   assert.equal(await panel.$eval('#setup-run-status', node => node.checkVisibility()), true);
-  assert.deepEqual(await open(), [false, false, true, false]);
+  assert.equal(await panel.$eval('#mia-pacing-line', node => node.checkVisibility()), true);
+  assert.deepEqual(await open(), [false, false, false, true, false]);
 
-  // A real click focuses the button; step 3 still collapses.
+  // A real click focuses the button; step 4 still collapses and focus moves on to Ask Mia.
   await panel.bringToFront();
   await panel.click('#meet-here');
-  assert.deepEqual(await states(), ['done', 'done', 'done', 'current']);
-  assert.deepEqual(await open(), [false, false, false, true]);
-  assert.equal(await summary(2), 'Mia is already in the meeting');
-  await waitPanelText(panel, '#meet-ask', 'Now ask Mia to show it. She can run: local-runner');
+  assert.deepEqual(await states(), ['done', 'done', 'done', 'done', 'current']);
+  assert.deepEqual(await open(), [false, false, false, false, true]);
+  assert.equal(await panel.evaluate(() => document.activeElement.id), 'meet-step-ask');
+  assert.equal(await summary(3), 'Mia is already in the meeting');
+  await waitPanelText(panel, '#meet-ask', 'Now ask Mia to show local-runner.');
   assert.equal(await panel.$eval('#meet-ask', node => node.hidden), false);
 
   await mockBotRequests(run, [mockCreated], [{ code: 200, body: { bot_id: 'fixture-bot', status: 'InMeeting' } }]);
-  await change(2);
-  assert.deepEqual(await open(), [false, false, true, true]);
+  await change(3);
+  assert.deepEqual(await open(), [false, false, false, true, true]);
   await run.press('meet-send');
   await panel.waitForSelector('#confirm[open]', storedStep);
   await submitMeet(panel);
@@ -2199,7 +2237,7 @@ test('Meet flow opens one step at a time and checks admission automatically', { 
   await panel.waitForFunction(() => document.querySelector('#meet-launch-status').textContent === 'In meeting',
     { polling: 100, timeout: 10_000 });
   assert.equal((await botCalls(run)).length, 2);
-  assert.equal(await summary(2), 'Mia is in the meeting');
+  assert.equal(await summary(3), 'Mia is in the meeting');
   assert.equal(await panel.$eval('#meet-here', node => node.hidden), true);
 });
 
@@ -2212,7 +2250,6 @@ test('another agent’s admitted bot does not mark the selected agent ready in t
   await panel.evaluate(link => chrome.storage.local.set({ ['miaMeetLaunch:' + new URL(link).pathname.slice(1)]: {
     status: 'admitted', botId: 'fixture-bot', agentId: 'fixture-agent', intent: 'fixture-intent' } }), meetingUrl);
   await mockBotRequests(run, [], [{ code: 200, body: { bot_id: 'fixture-bot', status: 'InMeeting' } }]);
-  await press('run-from-meet');
   await panel.select('#meet-source', 'link');
   await changeMeetLink(panel, meetingUrl);
   const bring = '.meet-step[aria-labelledby="meet-step-send"]';
@@ -2265,7 +2302,6 @@ test('Meet status checks stop while hidden and unlock Bring Mia in when she is r
   assert.equal(await count(), 0);
   assert.deepEqual(await botCalls(run), []);
 
-  await press('run-from-meet');
   await panel.select('#meet-source', 'link');
   await changeMeetLink(panel, meetingUrl);
   await waitPanelText(panel, '#meet-launch-status', 'In meeting');
@@ -2273,11 +2309,11 @@ test('Meet status checks stop while hidden and unlock Bring Mia in when she is r
   await waitPanelText(panel, bring + ' .step-summary', 'Mia is in the meeting');
   assert.equal(await count(), 1);
 
-  await press('run-from-meet');
+  await press('show-record');
   assert.equal(await count(), 0);
   assert.equal(await fire(), false);
   assert.deepEqual(await botCalls(run), []);
-  await press('run-from-meet');
+  await press('show-run');
   assert.equal(await count(), 1);
   await tab.bringToFront();
   await panel.waitForFunction(() => document.hidden && window.presenceTimerCount() === 0, storedStep);
