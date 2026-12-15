@@ -48,6 +48,9 @@ function nativeSelect(step) {
 }
 
 export const dropdownWarning = "MIA's browser has not been verified choosing dropdown options; test it with Preview in this browser first.";
+export const dropdownKeysWarning = 'Dropdown choice saved as keyboard steps';
+const openingDropdown = 'Opening the dropdown is part of choosing the option.';
+const maxDropdownArrows = 30;
 
 function navigations(step) {
   return Array.isArray(step?.assertedEvents)
@@ -134,6 +137,7 @@ export function mapRecording(recording, { name, description, login } = {}) {
   let previous;
   let beforeScroll;
   let scroll;
+  let dropdown;
   const sources = new Map();
   const record = (index, status, detail = '') => {
     const type = recording.steps[index]?.type;
@@ -205,9 +209,38 @@ export function mapRecording(recording, { name, description, login } = {}) {
           previous = undefined;
           return drop(index, 'Skipped a redacted field click without a replayable selector.');
         }
+        // The user's own clicks that open the dropdown just before or after the choice are part of it.
+        if (step.type === 'click' && selector && dropdown?.selector === selector && steps.at(-1) === dropdown.last) {
+          return record(index, 'merged', openingDropdown);
+        }
         if (nativeSelect(step)) {
           if (typeof step.value !== 'string' || !step.value.trim()) return drop(index, 'Expected a dropdown choice.');
-          return add(index, { type: 'type', selector, text: step.value }, dropdownWarning);
+          const arrows = step.option?.enabledBefore;
+          // Older recordings lack the option position; very long lists keep the type step.
+          if (!Number.isSafeInteger(arrows) || arrows < 0 || arrows > maxDropdownArrows) {
+            return add(index, { type: 'type', selector, text: step.value }, dropdownWarning);
+          }
+          if (dropdown?.selector === selector && steps.at(-1) === dropdown.last) {
+            record(sources.get(steps[dropdown.start]), 'merged', 'A later choice in the same dropdown replaces this one.');
+            steps.splice(dropdown.start);
+          }
+          const opener = steps.at(-1);
+          const openerIndex = sources.get(opener);
+          if (opener?.type === 'click' && recording.steps[openerIndex]?.type === 'click' &&
+              css(recording.steps[openerIndex]) === selector) {
+            steps.pop();
+            record(openerIndex, 'merged', openingDropdown);
+          }
+          // Home reaches the first enabled option; ArrowDown, like Chrome, skips disabled ones.
+          const keys = [{ type: 'key', keys: 'Home' }, ...Array.from({ length: arrows }, () => ({ type: 'key', keys: 'ArrowDown' })),
+            { type: 'key', keys: 'Enter' }];
+          const skipsDisabled = step.option.index > arrows ? ' A disabled option sits before it; ArrowDown skips disabled options in Chrome.' : '';
+          const start = steps.length;
+          add(index, { type: 'click', selector },
+            `${dropdownKeysWarning} (click, Home, ↓ ×${arrows}, Enter). Test it once with Mia.${skipsDisabled}`);
+          steps.push(...keys);
+          dropdown = { selector, start, last: keys.at(-1) };
+          return;
         }
         if (step.type === 'change' && !canType(step)) return drop(index, 'Select changes are unsupported.');
         if (!text && !selector) return drop(index, 'No supported text, aria or CSS selector.');

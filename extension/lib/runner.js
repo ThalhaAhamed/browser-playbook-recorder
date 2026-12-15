@@ -89,7 +89,7 @@ export async function replay(run, signal, publish) {
       progress = 'Step ' + (index + 1) + ' of ' + total + ': ' + stepLabel(step);
       await publish(state('running', progress));
       signal.throwIfAborted();
-      const next = step.type === 'login' ? playbook.steps[index + 1] ?? null : null;
+      const next = ['login', 'key'].includes(step.type) ? playbook.steps[index + 1] ?? null : null;
       const targetId = tabs ? tabs[step.tab] : tabId;
       if (step.type === 'say') {
         say.push(step.text);
@@ -667,6 +667,27 @@ function actOnPage(step, next, presentation, remembered, loginSubmitted, healing
     }
     return finishTyping(field);
   }
+  // Synthetic keys do not move a native dropdown, so move it the way Chrome does for a closed one:
+  // Home/End/arrows skip disabled options, and change fires on Enter or after the last of these keys.
+  function chooseByKey(field, key, following) {
+    const started = globalThis.playbookSelectStart ??= new WeakMap();
+    const enabled = [...field.options].filter(option => !option.matches(':disabled'));
+    const at = enabled.indexOf(field.options[field.selectedIndex]);
+    const moves = { Home: 0, End: enabled.length - 1, ArrowDown: Math.min(at + 1, enabled.length - 1), ArrowUp: Math.max(at - 1, 0) };
+    if (Object.hasOwn(moves, key) && enabled.length) {
+      if (!started.has(field)) started.set(field, field.selectedIndex);
+      field.selectedIndex = enabled[moves[key]].index;
+    }
+    const more = following?.type === 'key' && Object.hasOwn(moves, following.keys);
+    if (started.has(field) && (key === 'Enter' || !more)) {
+      const changed = started.get(field) !== field.selectedIndex;
+      started.delete(field);
+      if (changed) {
+        field.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+        field.dispatchEvent(new Event('change', { bubbles: true }));
+      }
+    }
+  }
   // shortcut: synthetic events are ignored by sites that require trusted input, move to chrome.debugger if that happens.
   function pressKeys(keys, target = document.activeElement ?? document.body) {
     const parts = keys.split('+');
@@ -820,7 +841,14 @@ function actOnPage(step, next, presentation, remembered, loginSubmitted, healing
       }
       break;
     }
-    case 'key': pressKeys(step.keys); break;
+    case 'key': {
+      const field = document.activeElement;
+      pressKeys(step.keys);
+      if (field instanceof HTMLSelectElement && !field.multiple && document.activeElement === field) {
+        chooseByKey(field, step.keys, next);
+      }
+      break;
+    }
     case 'login': {
       const passwords = (remembered || loginSubmitted ? deepAll('input[type=password]')
         : Array.from(document.querySelectorAll('input[type=password]'))).filter(visible);

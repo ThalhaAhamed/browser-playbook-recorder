@@ -238,7 +238,11 @@
         username = value;
         usernameInput = element;
       }
-      return makeStep({ type: 'change', field, value });
+      // A dropdown's position lets the converter replay it as keyboard steps.
+      const options = element.matches('select:not([multiple])') && element.selectedIndex >= 0 ? [...element.options] : null;
+      const option = options && { index: element.selectedIndex, count: options.length,
+        enabledBefore: options.slice(0, element.selectedIndex).filter(item => !item.matches(':disabled')).length };
+      return makeStep({ type: 'change', field, value, option });
     };
     const flush = field => {
       emit(change(field), passwordTyped.get(field));

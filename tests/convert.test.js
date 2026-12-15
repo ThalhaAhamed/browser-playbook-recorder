@@ -215,6 +215,52 @@ test('a positional form submit that navigates stays a click', () => {
   assert.deepEqual(playbook.steps.map(step => step.type), ['open', 'click']);
 });
 
+test('a native dropdown choice becomes click, Home, ArrowDown and Enter, merging the clicks that opened it', () => {
+  // the-internet /dropdown: a disabled placeholder at 0, then Option 1 and Option 2.
+  const select = { selectors: [['select#dropdown']], offsetX: 1, offsetY: 1 };
+  const { playbook, report } = mapRecording({ title: 'dropdown', steps: [
+    { type: 'navigate', url: 'https://the-internet.herokuapp.com/dropdown' },
+    { type: 'click', ...select },
+    { type: 'change', selectors: [['select#dropdown']], value: 'Option 2', option: { index: 2, count: 3, enabledBefore: 1 } },
+    { type: 'click', ...select }
+  ] }, flags);
+  assert.deepEqual(playbook.steps, [
+    { type: 'open', url: 'https://the-internet.herokuapp.com/dropdown' },
+    { type: 'click', selector: 'select#dropdown' },
+    { type: 'key', keys: 'Home' },
+    { type: 'key', keys: 'ArrowDown' },
+    { type: 'key', keys: 'Enter' }
+  ]);
+  assert.match(report[1], /— merged — Opening the dropdown is part of choosing the option\./);
+  assert.match(report[3], /— merged — Opening the dropdown is part of choosing the option\./);
+  assert.match(report[2], /— converted — Dropdown choice saved as keyboard steps \(click, Home, ↓ ×1, Enter\)\. Test it once with Mia\./);
+  assert.match(report[2], /ArrowDown skips disabled options in Chrome/);
+});
+
+test('a dropdown choice counts only enabled options and falls back to a type step past 30 arrows', () => {
+  const choose = option => mapRecording({ title: 'dropdown', steps: [
+    { type: 'navigate', url: 'https://example.com/' },
+    { type: 'change', selectors: [['select#size']], value: 'Large', option }
+  ] }, flags);
+  // Options: Small, (disabled) Medium, Large: Home lands on Small, one ArrowDown skips Medium.
+  const skipped = choose({ index: 2, count: 3, enabledBefore: 1 });
+  assert.deepEqual(skipped.playbook.steps.slice(1).map(step => step.keys ?? step.type), ['click', 'Home', 'ArrowDown', 'Enter']);
+  assert.match(skipped.report[1], /disabled option sits before it/);
+  const first = choose({ index: 0, count: 3, enabledBefore: 0 });
+  assert.deepEqual(first.playbook.steps.slice(1).map(step => step.keys ?? step.type), ['click', 'Home', 'Enter']);
+  assert.doesNotMatch(first.report[1], /disabled/);
+  const long = choose({ index: 31, count: 40, enabledBefore: 31 });
+  assert.deepEqual(long.playbook.steps.slice(1), [{ type: 'type', selector: 'select#size', text: 'Large' }]);
+  assert.match(long.report[1], /MIA's browser has not been verified choosing dropdown options/);
+  const twice = mapRecording({ title: 'dropdown', steps: [
+    { type: 'navigate', url: 'https://example.com/' },
+    { type: 'change', selectors: [['select#size']], value: 'Small', option: { index: 0, count: 3, enabledBefore: 0 } },
+    { type: 'change', selectors: [['select#size']], value: 'Large', option: { index: 2, count: 3, enabledBefore: 1 } }
+  ] }, flags);
+  assert.deepEqual(twice.playbook.steps.slice(1).map(step => step.keys ?? step.type), ['click', 'Home', 'ArrowDown', 'Enter']);
+  assert.match(twice.report[1], /— merged — A later choice in the same dropdown replaces this one./);
+});
+
 test('a native select choice becomes a type step with the option label; custom dropdowns are still dropped', () => {
   const { playbook, report } = mapRecording({ steps: [
     { type: 'navigate', url: 'https://example.com/dropdown' },

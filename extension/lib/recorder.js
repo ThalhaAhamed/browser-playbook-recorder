@@ -84,6 +84,10 @@ export function makeStep(event) {
         if (event.type === 'click' && event.field.css) selectors.push([event.field.css]);
       }
       if (event.type === 'change') step.value = secret ? '' : (event.value ?? '');
+      if (event.type === 'change' && !secret && event.option &&
+          ['index', 'count', 'enabledBefore'].every(key => Number.isSafeInteger(event.option[key]) && event.option[key] >= 0)) {
+        step.option = { index: event.option.index, count: event.option.count, enabledBefore: event.option.enabledBefore };
+      }
       if (event.type === 'click') {
         if (event.textEntry) step.textEntry = true;
         if (event.preferCss && event.field.css) step.preferCss = true;
