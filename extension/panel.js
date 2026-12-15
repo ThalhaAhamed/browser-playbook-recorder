@@ -201,10 +201,13 @@ async function saveStartWebsite() {
   const playbook = selectedRunPlaybook();
   const url = webUrl(startUrlInput.value.trim())?.href;
   if (!playbook || !url) return;
-  const steps = structuredClone(playbook.steps);
-  if (steps[0]?.type === 'open') steps[0] = { ...steps[0], url };
-  else steps.unshift({ type: 'open', url });
-  const updated = { ...structuredClone(playbook), steps };
+  // Patch the freshly read copy so steps saved elsewhere since this panel loaded are kept.
+  const withStart = current => {
+    const steps = structuredClone(current.steps);
+    if (steps[0]?.type === 'open') steps[0] = { ...steps[0], url };
+    else steps.unshift({ type: 'open', url });
+    return { ...structuredClone(current), steps };
+  };
   const route = localRun();
   startSaving = true;
   setStatus('start-url-status', 'Saving…', 'waiting');
@@ -212,19 +215,33 @@ async function saveStartWebsite() {
   let showedDialog = false;
   try {
     if (route) {
-      validateRoute(updated);
-      const routes = (await storage.get(localRoutesKey))[localRoutesKey] ?? [];
-      if (!routes.some(item => item.name === route.name)) throw new Error('The local playbook could not be found.');
-      await storage.set({ [localRoutesKey]: routes.map(item => item.name === route.name ? updated : item) });
-      localRoutes = localRoutes.map(item => item.name === route.name ? updated : item);
+      await navigator.locks.request(localRoutesKey, async () => {
+        const routes = (await storage.get(localRoutesKey))[localRoutesKey] ?? [];
+        const current = routes.find(item => item.name === route.name);
+        if (!current) throw new Error('The local playbook could not be found.');
+        const updated = withStart(current);
+        validateRoute(updated);
+        await storage.set({ [localRoutesKey]: routes.map(item => item === current ? updated : item) });
+        localRoutes = localRoutes.map(item => item.name === route.name ? updated : item);
+      });
     } else {
       const id = runAgent.value;
-      await navigator.locks.request(`mia-agent:${id}`, async () => savePlaybook(validatePlaybook(updated), {
-        id, api: await client(), storage, routes: localRoutes, replace: true, confirm: info => {
-          showedDialog = true;
-          return confirmChange('existing', info);
-        }
-      }));
+      await navigator.locks.request(`mia-agent:${id}`, async () => {
+        const api = await client();
+        const current = (await api.get(id)).Agent?.playbooks?.find(item => item?.name === playbook.name);
+        if (!current) throw new Error('This playbook is no longer on the agent. Refresh agents and try again.');
+        return savePlaybook(validatePlaybook(withStart(current)), {
+          id, api, storage, routes: localRoutes, replace: true, confirm: info => {
+            // savePlaybook re-reads the agent; refuse if the playbook changed between the two reads.
+            const latest = info.config.Agent?.playbooks?.find(item => item?.name === playbook.name);
+            if (JSON.stringify(latest) !== JSON.stringify(current)) {
+              throw new Error('This playbook changed elsewhere. Refresh agents and try again.');
+            }
+            showedDialog = true;
+            return confirmChange('existing', info);
+          }
+        });
+      });
       await refreshAgents(true);
     }
     setStatus('start-url-status', 'Start website saved.', 'success');

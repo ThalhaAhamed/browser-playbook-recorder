@@ -192,6 +192,16 @@ test('opens the destination of a navigating link click that is only identified b
   ]);
 });
 
+test('a positional form submit that navigates stays a click', () => {
+  const { playbook } = mapRecording({ title: 'form', steps: [
+    { type: 'navigate', url: 'https://example.com/' },
+    { type: 'click', selectors: [['form > button:nth-of-type(2)']], preferCss: true, offsetX: 1, offsetY: 1,
+      assertedEvents: [{ type: 'navigation', url: 'https://example.com/done' }] },
+    { type: 'navigate', url: 'https://example.com/done', fromClick: true }
+  ] }, flags);
+  assert.deepEqual(playbook.steps.map(step => step.type), ['open', 'click']);
+});
+
 test('a native select choice becomes a type step with the option label; custom dropdowns are still dropped', () => {
   const { playbook, report } = mapRecording({ steps: [
     { type: 'navigate', url: 'https://example.com/dropdown' },

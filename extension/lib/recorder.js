@@ -44,6 +44,14 @@ export function selectorsFor(field) {
   return candidates.filter(Boolean).map(selector => [selector]);
 }
 
+// A link's href may join a selector only when navigation cleaning would keep it whole.
+export function safeHref(value, base) {
+  try {
+    const url = new URL(value, base).href;
+    return makeStep({ type: 'navigate', url })?.url === url;
+  } catch { return false; }
+}
+
 export function makeStep(event) {
   switch (event.type) {
     case 'navigate': {

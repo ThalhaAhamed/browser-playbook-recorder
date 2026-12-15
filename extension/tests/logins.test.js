@@ -63,10 +63,10 @@ test('remembered passwords are used only on HTTPS or loopback pages', () => {
 
 test('shared suffixes and single labels are not usable allowed sites', () => {
   for (const domain of ['com', 'net', 'org', 'co.uk', 'com.au', 'github.io', 'gitlab.io', 'vercel.app', 'netlify.app', 'herokuapp.com',
-    'pages.dev', 'web.app', 'firebaseapp.com', 'azurewebsites.net', 'cloudfront.net', 'appspot.com', 'blogspot.com', 'intranet', 'GitHub.IO.']) {
+    'pages.dev', 'web.app', 'firebaseapp.com', 'azurewebsites.net', 'cloudfront.net', 'appspot.com', 'blogspot.com', 'intranet', 'GitHub.IO.', 'co.in', 'com.br', 'ac.uk', 'ne.jp']) {
     assert.equal(sharedSuffix(domain), true, domain);
   }
-  for (const domain of ['example.com', 'app.github.io', 'example.co.uk', 'localhost', '127.0.0.1', '[::1]']) {
+  for (const domain of ['example.com', 'app.github.io', 'example.co.uk', 'example.co.in', 'co.example', 'localhost', '127.0.0.1', '[::1]']) {
     assert.equal(sharedSuffix(domain), false, domain);
   }
 });

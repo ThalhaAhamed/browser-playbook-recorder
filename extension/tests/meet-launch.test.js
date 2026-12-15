@@ -59,6 +59,7 @@ test('open meeting tabs resolve across platforms and keep Teams tabs bound to Te
   const code = 'teams:' + decodeURIComponent(thread);
   assert.equal(inMeeting('https://teams.microsoft.com/v2/?meetingjoin=true', code), true);
   assert.equal(inMeeting('https://teams.microsoft.com.example.test/v2/', code), false);
+  assert.equal(inMeeting('https://teams.live.com/meet/9999999999999', code), false);
   assert.equal(inMeeting('https://zoom.us/j/87150426398', code), false);
   assert.equal(inMeeting('https://app.zoom.us/wc/87150426398/join', 'zoom:87150426398'), true);
   assert.equal(inMeeting('https://app.zoom.us/wc/12345678901/join', 'zoom:87150426398'), false);

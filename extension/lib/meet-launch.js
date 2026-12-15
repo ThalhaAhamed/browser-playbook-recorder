@@ -60,7 +60,8 @@ export function meetingPlatform(value) {
 // The Teams web app can drop the meeting id from its URL after joining, so a Teams tab only has to stay on Teams.
 export function inMeeting(value, code) {
   if (!code?.startsWith('teams:')) return meetingCode(value) === code;
-  if (meetingCode(value) === code) return true;
+  const found = meetingCode(value);
+  if (found) return found === code;
   try {
     const url = new URL(value);
     return url.protocol === 'https:' && !url.port && !url.username && !url.password && teamsHosts.has(url.hostname);

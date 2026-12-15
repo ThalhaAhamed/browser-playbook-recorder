@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { mapRecording } from '../../src/core/convert.js';
 import { validatePlaybook } from '../../src/core/playbook.js';
-import { isSecret, isSignInPassword, makeStep, riskyLabel } from '../lib/recorder.js';
+import { isSecret, isSignInPassword, makeStep, riskyLabel, safeHref } from '../lib/recorder.js';
 import { convertForReview } from '../lib/review.js';
 import { flattenRecording } from '../lib/local-routes.js';
 
@@ -207,4 +207,12 @@ test('AI fallback treats hard-to-undo labels as risky, matching whole words only
   for (const label of ['Repayment schedule', 'Resend code', 'Next', 'Open details', 'Payload', 'Resettlement', 'Confirmation number', '', null]) {
     assert.equal(riskyLabel(label), false, String(label));
   }
+});
+
+test('link hrefs carrying secrets stay out of selectors', () => {
+  assert.equal(safeHref('/settings?page=2', 'https://example.test/a'), true);
+  assert.equal(safeHref('/reset?password=hunter2', 'https://example.test/a'), false);
+  assert.equal(safeHref('/cb#access_token=abc', 'https://example.test/a'), false);
+  assert.equal(safeHref('https://user:pw@example.test/', 'https://example.test/a'), false);
+  assert.equal(safeHref('javascript:void(0)', 'https://example.test/a'), false);
 });

@@ -121,6 +121,9 @@ async function startListening(agent, source, playbookName) {
     throw new Error('The chosen agent has no saved playbooks.');
   }
   if (!hasCurrentMyBrowserSetup(agent, routes)) throw new Error('Set up this agent for my browser first.');
+  // A meeting command names a playbook only, so a shared name would be ambiguous.
+  const clash = routes.find(route => agent.Agent.playbooks.some(item => item?.name === route.name));
+  if (clash) throw new Error(`A local playbook and a saved agent playbook are both named "${clash.name}". Rename one before listening.`);
   let [demo] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
   const usable = webUrl(demo?.url) && ![demo.url, demo.pendingUrl].some(isMeetingPage);
   const playbooks = [...agent.Agent.playbooks, ...routes];

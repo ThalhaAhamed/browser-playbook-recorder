@@ -7,6 +7,7 @@
   let finish;
   let recordingId;
   let activeRecordingId;
+  let safeHref = () => false;
   const editable = '[contenteditable]:not([contenteditable=false])';
   const textInputTypes = new Set(['text', 'search', 'email', 'tel', 'url', 'number']);
 
@@ -23,7 +24,7 @@
       // href keeps icon-only links stable when the nav layout shifts; positions do not.
       for (const attribute of ['data-testid', 'name', 'href', 'type']) {
         const value = element.getAttribute(attribute);
-        if (!value) continue;
+        if (!value || (attribute === 'href' && !safeHref(value, element.baseURI))) continue;
         const selector = `${tag}[${attribute}=${CSS.escape(value)}]`;
         if (unique(selector)) return selector;
       }
@@ -93,7 +94,8 @@
     return false;
   }
 
-  function start(id, { isOtherSecret, isSecret, makeStep }) {
+  function start(id, { isOtherSecret, isSecret, makeStep, safeHref: hrefCheck }) {
+    safeHref = hrefCheck;
     listeners?.abort();
     listeners = new AbortController();
     const pressed = new Set();

@@ -23,7 +23,9 @@ const sharedSuffixes = new Set(['com', 'net', 'org', 'co.uk', 'com.au', 'github.
 // A single label (other than localhost) or a shared suffix would let a password fill on unrelated sites.
 export const sharedSuffix = domain => {
   const host = normalizeHostname(domain);
-  return sharedSuffixes.has(host) || (!host.includes('.') && host !== 'localhost' && !host.startsWith('['));
+  return sharedSuffixes.has(host) || (!host.includes('.') && host !== 'localhost' && !host.startsWith('[')) ||
+    // Country second-level suffixes such as co.in, com.br, ac.uk and ne.jp.
+    /^(?:co|com|net|org|gov|edu|ac|ne|or|go|gob|nic|mil|ltd|plc|biz|info)\.[a-z]{2}$/.test(host);
 };
 
 export const loginMetadata = login => Object.fromEntries(fields.filter(key => login?.[key] !== undefined).map(key => [key, login[key]]));
