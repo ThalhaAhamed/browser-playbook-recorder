@@ -4,7 +4,7 @@ import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'n
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
-import { dropdownFallbackWarning, mapRecording, newTabWarning, positionWarning } from '../src/core/convert.js';
+import { dropdownFallbackWarning, mapRecording, newTabWarning, playerControlWarning, positionWarning } from '../src/core/convert.js';
 import { maxSteps } from '../src/core/playbook.js';
 
 const fixture = name => JSON.parse(readFileSync(new URL('./fixtures/' + name + '.json', import.meta.url), 'utf8'));
@@ -228,6 +228,21 @@ test('an icon-only play toggle saved by its own class is a plain click without a
     { type: 'click', selector: 'a[aria-label="Play this again"]' }
   ]);
   assert.deepEqual(report.slice(1), ['2. click — converted', '3. click — converted']);
+});
+
+test('a video player control in a shadow root keeps its state-free selector and warns MIA cannot click it', () => {
+  // dreamteam.ai: Video.js <media-mute-button aria-label="Mute" id="vjs-…-trigger"> inside <video-skin>'s shadow root.
+  const { playbook, report } = mapRecording({ title: 'video', steps: [
+    { type: 'navigate', url: 'https://www.dreamteam.ai/blog/introducing-dreamteam' },
+    { type: 'click', selectors: [['aria/Mute'], ['media-mute-button']], preferCss: true, playerControl: true },
+    { type: 'click', selectors: [['aria/Save'], ['button']], preferCss: true }
+  ] }, flags);
+  assert.deepEqual(playbook.steps.slice(1), [
+    { type: 'click', selector: 'media-mute-button' },
+    { type: 'click', selector: 'button' }
+  ]);
+  assert.equal(report[1], '2. click — converted — ' + playerControlWarning);
+  assert.equal(report[2], '3. click — converted');
 });
 
 test('a click saved only by its position on the page warns that MIA may not find it', () => {

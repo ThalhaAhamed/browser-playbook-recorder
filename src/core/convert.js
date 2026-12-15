@@ -53,6 +53,7 @@ export const dropdownFallbackWarning = `Saved as a type step to stay within ${ma
 const maxDropdownArrows = 30;
 // A click found only by its place in the page (an icon-only button with no label or class) has nothing MIA's browser can match.
 export const newTabWarning = "This link opened a new tab. MIA's browser has one tab; re-record it so it opens in the same tab.";
+export const playerControlWarning = "This is the video player's built-in control. MIA's browser can't click it; remove this step or re-record without it.";
 export const positionWarning = "Warning: this click is saved only by its position on the page, so MIA's browser may not find it. Test it with Preview, or re-record it.";
 
 function navigations(step) {
@@ -280,7 +281,8 @@ export function mapRecording(recording, { name, description, login } = {}) {
         if (step.waitForTarget === true) steps.push({ type: 'wait_for', ...target });
         const position = target.selector?.includes(':nth-of-type(') ? positionWarning : '';
         const newTab = step.opensTab === true ? newTabWarning : '';
-        return add(index, { type: 'click', ...target }, [warning, position, newTab].filter(Boolean).join(' '));
+        const player = step.playerControl === true ? playerControlWarning : '';
+        return add(index, { type: 'click', ...target }, [warning, position, newTab, player].filter(Boolean).join(' '));
       }
       case 'keyDown': {
         if (typeof step.key !== 'string' || (!step.key.trim() && step.key !== ' ')) return drop(index, 'Missing key.');

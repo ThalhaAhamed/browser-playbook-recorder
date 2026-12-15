@@ -301,7 +301,15 @@
         }
       }
       lastClick = performance.now();
-      const step = makeStep({ type: 'click', field, textEntry, preferCss: needsClickSelector(target, field), waitForTarget });
+      // A media player's own control (e.g. a Video.js mute button) sits in the player's shadow root with a generated
+      // id and a label that flips (Mute/Unmute); save its tag path instead, and flag it for the converter.
+      const root = target.getRootNode();
+      // The media element may be inside the shadow root or slotted into its host (Video.js v10 <video-skin>).
+      const playerControl = root instanceof ShadowRoot &&
+        Boolean(root.querySelector('video, audio') ?? root.host.querySelector('video, audio'));
+      if (playerControl) field.css = shortSelector(target, true);
+      const step = makeStep({ type: 'click', field, textEntry, waitForTarget, playerControl,
+        preferCss: playerControl || needsClickSelector(target, field) });
       if (step && newTab) step.opensTab = true;
       emit(step);
     };

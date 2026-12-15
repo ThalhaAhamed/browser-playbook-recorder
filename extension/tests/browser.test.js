@@ -1305,6 +1305,67 @@ test('text clicks reach a labelled control inside a web component shadow root', 
   assert.equal(await run.tab.evaluate(() => document.body.dataset.muted), 'yes');
 });
 
+test('a video player control in a shadow root records a state-free selector with a warning, and Preview clicks it',
+  { timeout: 45_000 }, async t => {
+    // Mirrors Video.js v10 on dreamteam.ai: <video> slotted into <video-skin>, whose shadow root holds a hover-only
+    // <media-mute-button> with a generated id and a Mute/Unmute label. <save-box> is a shadow button with no media.
+    const html = `<!doctype html><meta charset="utf-8">
+      <video-skin><video></video></video-skin><save-box></save-box>
+      <script>
+        customElements.define('video-skin', class extends HTMLElement {
+          constructor() {
+            super();
+            const root = this.attachShadow({ mode: 'open' });
+            root.innerHTML = '<style>.controls { opacity: 0 } :host(:hover) .controls { opacity: 1 }' +
+              ' media-mute-button { display: inline-block; width: 36px; height: 36px }</style><slot></slot>' +
+              '<div class="controls"><media-mute-button role="button" aria-label="Mute" id="vjs-' +
+              Math.random().toString(36).slice(2) + '-trigger"></media-mute-button></div>';
+            const mute = root.querySelector('media-mute-button');
+            mute.onclick = () => {
+              const video = this.querySelector('video');
+              video.muted = !video.muted;
+              mute.setAttribute('aria-label', video.muted ? 'Unmute' : 'Mute');
+            };
+          }
+        });
+        customElements.define('save-box', class extends HTMLElement {
+          constructor() {
+            super();
+            const root = this.attachShadow({ mode: 'open' });
+            root.innerHTML = '<button id="gen-' + Math.random().toString(36).slice(2) + '">Save</button>';
+            root.querySelector('button').onclick = () => { document.body.dataset.saved = 'yes'; };
+          }
+        });
+      </script>`;
+    const loaded = await startLocalRecording(t, (_request, response) => response.end(html));
+    if (!loaded) return;
+    const { browser, fixture, panel, url } = loaded;
+    await fixture.hover('video-skin');
+    await fixture.click('pierce/media-mute-button');
+    await fixture.click('pierce/button');
+    await waitForSteps(panel, 3);
+    const recorded = await recordedSteps(panel);
+    assert.deepEqual(recorded[1], { type: 'click', selectors: [['aria/Mute'], ['media-mute-button']], preferCss: true, playerControl: true });
+    assert.equal(recorded[2].playerControl, undefined);
+    assert.deepEqual(await panel.evaluate(() => chrome.runtime.sendMessage({ kind: 'recorder.stop' })), { ok: true });
+    const { steps, report } = await panel.evaluate(async () => {
+      const { recording } = await chrome.storage.session.get('recording');
+      const { convertForReview } = await import(chrome.runtime.getURL('lib/review.js'));
+      return convertForReview(recording);
+    });
+    assert.deepEqual(steps, [{ type: 'open', url }, { type: 'click', selector: 'media-mute-button' }, { type: 'click', text: 'Save' }]);
+    assert.match(report[1], /video player's built-in control/);
+    assert.doesNotMatch(report[2], /video player/);
+
+    // Preview opens a fresh copy (new id, Mute label, controls not hovered) and still mutes it.
+    const before = await browser.pages();
+    assert.deepEqual(await panel.evaluate(steps => chrome.runtime.sendMessage({ kind: 'runner.start',
+      playbook: { name: 'preview', description: '', steps }, pause: 0 }), steps), { ok: true });
+    await panel.waitForFunction(async () => (await chrome.storage.session.get('runner')).runner?.message === 'Finished', storedStep);
+    const replay = (await browser.pages()).find(page => !before.includes(page));
+    assert.deepEqual(await replay.evaluate(() => [document.querySelector('video').muted, document.body.dataset.saved]), [true, 'yes']);
+  });
+
 test('selector clicks use the visible match when an earlier copy is hidden', { timeout: 45_000 }, async t => {
   const run = await setupRunner(t, [{ type: 'click', selector: 'nav a' }], () => `
     <nav><a href="#desktop" style="display:none" onclick="document.body.dataset.hit = 'hidden'">Home</a>

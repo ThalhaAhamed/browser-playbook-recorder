@@ -72,6 +72,12 @@ test('uses the same target for an inferred wait and its click', () => {
   ]);
 });
 
+test('flags a click on a media player control', () => {
+  assert.deepEqual(makeStep({ type: 'click', field: { accessibleName: 'Mute', css: 'media-mute-button' }, preferCss: true, playerControl: true }),
+    { type: 'click', selectors: [['aria/Mute'], ['media-mute-button']], preferCss: true, playerControl: true });
+  assert.equal('playerControl' in makeStep({ type: 'click', field: { text: 'Go' } }), false);
+});
+
 test('marks a click on a redacted field separately from an ordinary Secret button', () => {
   assert.deepEqual(makeStep({ type: 'click', field: { autocomplete: 'one-time-code', control: true } }), {
     type: 'click', selectors: [['aria/Secret']], redacted: true

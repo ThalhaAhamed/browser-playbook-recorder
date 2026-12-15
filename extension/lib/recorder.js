@@ -87,6 +87,7 @@ export function makeStep(event) {
         if (event.textEntry) step.textEntry = true;
         if (event.preferCss && event.field.css) step.preferCss = true;
         if (event.waitForTarget) step.waitForTarget = true;
+        if (event.playerControl) step.playerControl = true;
       }
       return step;
     }
