@@ -2587,6 +2587,55 @@ test('Run with a non-web tab in front opens the playbook website in a new tab', 
 const savedAgent = panel => panel.evaluate(async () =>
   (await (await fetch('https://api.meetstream.ai/api/v1/mia', { method: 'GET' })).json()).agent_configs[0]);
 
+test('Pace Mia between steps writes, reads back and removes the pacing line in the agent prompt', { timeout: 45_000 }, async t => {
+  const run = await setupRunner(t, [{ type: 'click', selector: '#go' }], () => '<button id="go">Go</button>', { allowSetup: true,
+    otherAgents: [{ AgentConfigID: 'other-agent', AgentName: 'Other', UpdatedAt: 'other-0', Model: { system_prompt: 'Other.' },
+      Agent: { playbooks: [] } }] });
+  if (!run) return;
+  const { panel } = run;
+  await panel.bringToFront();
+  await run.press('run-from-meet');
+  assert.equal(await panel.$eval('#mia-pacing', node => node.hidden), true, 'hidden for My browser');
+  await panel.$eval('input[name="run-location"][value="meeting"]', input => input.click());
+  await panel.waitForSelector('#mia-pacing', { visible: true });
+  assert.equal(await panel.$eval('#mia-pacing-seconds', input => input.value), '0');
+  assert.equal(await panel.$eval('#mia-pacing-apply', button => button.disabled), true);
+  const set = value => panel.$eval('#mia-pacing-seconds', (input, value) => {
+    input.value = value;
+    input.dispatchEvent(new Event('input'));
+  }, value);
+  const apply = async title => {
+    await run.press('mia-pacing-apply');
+    await waitPanelText(panel, '#confirm-title', title);
+    await panel.$eval('#confirm-action', button => button.click());
+  };
+  for (const invalid of ['11', '-1', '1.5']) {
+    await set(invalid);
+    assert.equal(await panel.$eval('#mia-pacing-apply', button => button.disabled), true, invalid);
+  }
+  await set('3');
+  await apply('Pace Mia 3 seconds between steps?');
+  await waitPanelText(panel, '#mia-pacing-status', 'Mia is asked to pause about 3 seconds after each step.');
+  const line = 'When you run a playbook in your browser, pause about 3 seconds after each step before the next one so people ' +
+    'in the meeting can follow what changed. Do not skip steps or change their order.';
+  const paced = await savedAgent(panel);
+  assert.equal(paced.Model.system_prompt,
+    `Keep this prompt.\n\n[browser-playbook-recorder:pacing]\n${line}\n[/browser-playbook-recorder:pacing]`);
+  assert.equal(paced.Model.provider, 'fixture');
+  // Read back: after switching agents, the field shows each agent's value from its prompt.
+  await set('5');
+  await panel.select('#run-agent', 'other-agent');
+  assert.equal(await panel.$eval('#mia-pacing-seconds', input => input.value), '0');
+  await panel.select('#run-agent', 'fixture-agent');
+  assert.equal(await panel.$eval('#mia-pacing-seconds', input => input.value), '3');
+  assert.equal(await panel.$eval('#mia-pacing-apply', button => button.disabled), true);
+  await set('0');
+  await apply('Stop pacing Mia between steps?');
+  await waitPanelText(panel, '#mia-pacing-status', 'Pacing removed from the agent prompt.');
+  assert.equal((await savedAgent(panel)).Model.system_prompt, 'Keep this prompt.');
+  assert.equal(await panel.$eval('#mia-pacing-seconds', input => input.value), '0');
+});
+
 test('Start website edits only the first step of an agent playbook, after confirmation', { timeout: 45_000 }, async t => {
   const run = await setupRunner(t, [{ type: 'open', url: '/start' }, { type: 'click', selector: '#go' }],
     () => '<title>Start fixture</title><button id="go">Go</button>', { allowSetup: true,

@@ -11,7 +11,7 @@ import { convertForReview, privateWarning } from './lib/review.js';
 import { normalizePacing, pacingSetting } from './lib/runner.js';
 import { availablePlaybookName, createAgentWithPlaybook, descriptionLength, descriptionLimit, descriptionTooLong,
   fitDescription, formatPlaybookName, hasCurrentMyBrowserSetup, hasMyBrowserBlock, keySetting, miaClient, restoreLastBackup, savePlaybook,
-  setAgentRunMode, toolCredentialsWarning } from './lib/save-browser.js';
+  miaPacing, setAgentPacing, setAgentRunMode, toolCredentialsWarning, validMiaPacing } from './lib/save-browser.js';
 import { shouldWarnAboutVision } from './lib/vision.js';
 import { followFocusOutline } from './lib/focus-outline.js';
 import { noAgent, rememberPasswordsSetting } from './lib/vault.js';
@@ -62,6 +62,8 @@ let steps = [];
 // Type steps a dropdown fell back to under the step limit; kept by object so edits and moves keep the note.
 let fallbackSteps = new Set();
 let acting = false;
+// The agent and pacing last shown in the Mia pacing field, so a re-render keeps what the user is typing.
+let shownPacing;
 let recordingAction = false;
 let conversionError = false;
 let runner;
@@ -353,6 +355,16 @@ function updateControls() {
   setup.textContent = local ? 'Set up agent for my browser' : "Set up agent for MIA's browser";
   setup.hidden = !local && !hasMyBrowserBlock(agent);
   setup.disabled = !agent || acting || Boolean(agentRefresh) || running || runnerAction || listening?.active || listenAction;
+  byId('mia-pacing').hidden = local || !agent;
+  const pacing = byId('mia-pacing-seconds');
+  const current = agent ? `${agent.AgentConfigID}:${miaPacing(agent)}` : undefined;
+  if (current !== shownPacing) {
+    shownPacing = current;
+    pacing.value = String(agent ? miaPacing(agent) : 0);
+  }
+  pacing.disabled = acting;
+  byId('mia-pacing-apply').disabled = !agent || acting || Boolean(agentRefresh) ||
+    !validMiaPacing(pacing.valueAsNumber) || pacing.valueAsNumber === miaPacing(agent);
   renderMeetLaunch();
 }
 
@@ -892,19 +904,22 @@ async function loadAgents() {
 }
 
 function confirmChange(action, { config, before, after, template, name, addScreen, restoresModel, updatesMyBrowserPrompt,
-  loginName, agentName, meetingLink, missingToolHeaders, replacing }) {
+  loginName, agentName, meetingLink, missingToolHeaders, replacing, seconds }) {
   const dialog = byId('confirm');
   if (dialog.open) return Promise.resolve(false);
   const title = { new: 'Create a new agent?', existing: 'Add playbook to this agent?', restore: 'Restore last backup?',
     'setup-local': 'Set up agent for my browser?', 'setup-meeting': "Set up agent for MIA's browser?",
+    pacing: seconds ? `Pace Mia ${seconds} seconds between steps?` : 'Stop pacing Mia between steps?',
     launch: `Send Mia to ${meetingPlatform(meetingLink)}?`, retry: `Retry sending Mia to ${meetingPlatform(meetingLink)}?`,
     password: `Save the password for "${loginName}" to ${agentName}'s Logins on the MeetStream dashboard?` };
   const label = { new: 'Create agent', existing: 'Add playbook', restore: 'Restore',
-    'setup-local': 'Set up agent', 'setup-meeting': 'Set up agent', launch: 'Send Mia', retry: 'Retry send', password: 'Save' };
+    'setup-local': 'Set up agent', 'setup-meeting': 'Set up agent', pacing: 'Apply to agent', launch: 'Send Mia', retry: 'Retry send', password: 'Save' };
   const changes = {
     'setup-local': 'Update the system prompt to send walkthrough commands in chat and enable chat input.' +
       (addScreen ? ' Add the screen tools for sending chat messages.' : ''),
     'setup-meeting': 'Remove the local walkthrough instructions from the system prompt and keep chat input enabled.',
+    pacing: seconds ? `Add or update one pacing line in the system prompt: pause about ${seconds} seconds after each step.`
+      : 'Remove the pacing line from the system prompt.',
     launch: shownLink(meetingLink ?? ''), retry: shownLink(meetingLink ?? ''), password: ''
   };
   byId('confirm-title').textContent = replacing ? 'Replace playbook on this agent?' : title[action];
@@ -1209,6 +1224,33 @@ async function setupRunAgent() {
   }
 }
 
+async function applyMiaPacing() {
+  const id = runAgent.value;
+  const seconds = byId('mia-pacing-seconds').valueAsNumber;
+  if (!id || acting || !validMiaPacing(seconds)) return;
+  acting = true;
+  setStatus('mia-pacing-status', 'Saving…', 'waiting');
+  updateControls();
+  let showedDialog = false;
+  try {
+    const saved = await navigator.locks.request(`mia-agent:${id}`, async () => setAgentPacing({
+      id, seconds, api: await client(), storage, confirm: info => {
+        showedDialog = true;
+        return confirmChange('pacing', info);
+      }
+    }));
+    agents = agents.map(config => config.AgentConfigID === id ? saved : config);
+    setStatus('mia-pacing-status', seconds ? `Mia is asked to pause about ${seconds} seconds after each step.`
+      : 'Pacing removed from the agent prompt.', 'success');
+  } catch (error) {
+    setStatus('mia-pacing-status', error.message === 'Pacing cancelled.' ? '' : error.message, 'error');
+  } finally {
+    acting = false;
+    renderSavedPlaybooks();
+    if (showedDialog) byId('mia-pacing-apply').focus();
+  }
+}
+
 byId('options').addEventListener('click', openOptions);
 for (const id of ['refresh', 'run-refresh']) byId(id).addEventListener('click', () => void refreshAgents());
 byId('record').addEventListener('click', () => toggleRecording('start'));
@@ -1289,6 +1331,11 @@ chrome.tabs.onCreated.addListener(refreshMeetingTabs);
 chrome.tabs.onRemoved.addListener(refreshMeetingTabs);
 byId('meet-listen').addEventListener('click', toggleListening);
 byId('setup-run-agent').addEventListener('click', setupRunAgent);
+byId('mia-pacing-apply').addEventListener('click', applyMiaPacing);
+byId('mia-pacing-seconds').addEventListener('input', () => {
+  setStatus('mia-pacing-status', '');
+  updateControls();
+});
 destination.addEventListener('change', () => { clearRememberStatus(); renderDestination(); renderLogins(); });
 playbookName.addEventListener('input', () => {
   newAgentName.placeholder = savedName();

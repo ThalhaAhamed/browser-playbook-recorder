@@ -327,6 +327,9 @@ async function assertUnchanged(api, config) {
 }
 
 const myBrowserBlock = /^\[browser-playbook-recorder:my-browser\]\r?\n[\s\S]*?^\[\/browser-playbook-recorder:my-browser\](?=\r?$)/m;
+const pacingBlock = /^\[browser-playbook-recorder:pacing\]\r?\n[\s\S]*?^\[\/browser-playbook-recorder:pacing\](?=\r?$)/m;
+export const maxMiaPacing = 10;
+export const validMiaPacing = seconds => Number.isInteger(seconds) && seconds >= 0 && seconds <= maxMiaPacing;
 const isRecord = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 
 const runnableName = name => typeof name === 'string' && /^[a-z0-9][a-z0-9_-]{0,39}$/.test(name);
@@ -360,13 +363,33 @@ export function hasCurrentMyBrowserSetup(config, routes = []) {
   return myBrowserBlock.exec(config.Model.system_prompt)[0].replace(/\r\n/g, '\n') === browserInstructions(config.Agent, routes);
 }
 
-function updatePrompt(prompt, instructions) {
-  const existing = myBrowserBlock.exec(prompt);
+function updatePrompt(prompt, instructions, block = myBrowserBlock) {
+  const existing = block.exec(prompt);
   if (!existing) return instructions ? [prompt, instructions].filter(Boolean).join('\n\n') : prompt;
   const before = prompt.slice(0, existing.index);
   const after = prompt.slice(existing.index + existing[0].length);
   if (instructions) return before + instructions + after;
-  return (after ? before : before.replace(/(?:\r?\n){2}$/, '')) + after;
+  // Remove the block with one of the blank-line separators around it.
+  const separator = /^(?:\r?\n){2}/;
+  if (after && !separator.test(after)) return before + after;
+  return before.replace(/(?:\r?\n){2}$/, '') + (before ? after : after.replace(separator, ''));
+}
+
+// Mia's own browser has no pacing setting; this asks her in the prompt to pause after each step.
+const pacingInstructions = seconds => seconds ? [
+  '[browser-playbook-recorder:pacing]',
+  `When you run a playbook in your browser, pause about ${seconds} seconds after each step before the next one so people in the meeting can follow what changed. Do not skip steps or change their order.`,
+  '[/browser-playbook-recorder:pacing]'
+].join('\n') : '';
+
+// Seconds 0 removes the pacing block; any other part of the prompt is left byte for byte.
+export const updatePacingPrompt = (prompt, seconds) => updatePrompt(prompt ?? '', pacingInstructions(seconds), pacingBlock);
+
+export function miaPacing(config) {
+  const prompt = config?.Model?.system_prompt;
+  const block = typeof prompt === 'string' ? pacingBlock.exec(prompt)?.[0] : undefined;
+  const seconds = Number(block && /pause about (\d+) seconds/.exec(block)?.[1]);
+  return validMiaPacing(seconds) ? seconds : 0;
 }
 
 function comparableValue(data) {
@@ -421,20 +444,40 @@ function assertToolCredentialsUnchanged(agent, current) {
   }
 }
 
-export async function setAgentRunMode({ id, local, api, storage, confirm, routes = [], now = () => new Date() }) {
+export async function setAgentRunMode({ id, local, api, storage, confirm, routes = [], now }) {
+  return updateAgentPrompt({ id, api, storage, confirm, now, label: 'setup', change: before => {
+    const instructions = local ? browserInstructions(before.Agent, routes) : '';
+    if (instructions === undefined) throw new Error('The agent has an invalid saved playbook list.');
+    const tools = before.Agent.tools ?? [];
+    if (local && !Array.isArray(tools)) throw new Error('The stored agent tools are invalid.');
+    const addScreen = local && !tools.includes('screen');
+    return {
+      model: { ...before.Model, system_prompt: updatePrompt(before.Model.system_prompt ?? '', instructions) },
+      agent: { ...before.Agent, chat_input: true, ...(addScreen ? { tools: [...tools, 'screen'] } : {}) },
+      info: { addScreen }
+    };
+  } });
+}
+
+export async function setAgentPacing({ id, seconds, api, storage, confirm, now }) {
+  if (!validMiaPacing(seconds)) throw new Error(`Enter whole seconds from 0 to ${maxMiaPacing}.`);
+  return updateAgentPrompt({ id, api, storage, confirm, now, label: 'pacing', change: before => ({
+    model: { ...before.Model, system_prompt: updatePacingPrompt(before.Model.system_prompt, seconds) },
+    agent: before.Agent,
+    info: { seconds }
+  }) });
+}
+
+// Writes a prompt or setup change with a local backup, then verifies it, restoring the backup on a mismatch.
+async function updateAgentPrompt({ id, api, storage, confirm, now = () => new Date(), label, change }) {
   validateId(id);
   const before = await api.get(id);
   if (!isRecord(before.Model) || (before.Model.system_prompt != null && typeof before.Model.system_prompt !== 'string')) {
     throw new Error('The stored Model section is invalid.');
   }
-  const instructions = local ? browserInstructions(before.Agent, routes) : '';
-  if (instructions === undefined) throw new Error('The agent has an invalid saved playbook list.');
-  const tools = before.Agent.tools ?? [];
-  if (local && !Array.isArray(tools)) throw new Error('The stored agent tools are invalid.');
-  const addScreen = local && !tools.includes('screen');
-  const model = { ...before.Model, system_prompt: updatePrompt(before.Model.system_prompt ?? '', instructions) };
-  const agent = { ...before.Agent, chat_input: true, ...(addScreen ? { tools: [...tools, 'screen'] } : {}) };
-  if (!await confirm({ config: before, addScreen })) throw new Error('Setup cancelled.');
+  const { model, agent, info } = change(before);
+  const Label = label[0].toUpperCase() + label.slice(1);
+  if (!await confirm({ config: before, ...info })) throw new Error(`${Label} cancelled.`);
   await keepBackup(storage, before, now);
   assertToolCredentialsUnchanged(agent, (await assertUnchanged(api, before)).Agent);
   try {
@@ -446,18 +489,18 @@ export async function setAgentRunMode({ id, local, api, storage, confirm, routes
   const saved = await api.get(id).catch(() => api.get(id)).catch(() => null);
   if (saved && comparableConfig(saved) === comparableConfig({ ...before, Agent: agent, Model: model })) return saved;
   if (!saved) {
-    throw new Error('Agent setup verification failed. The current state could not be checked before rollback. The local backup is still available.');
+    throw new Error(`Agent ${label} verification failed. The current state could not be checked before rollback. The local backup is still available.`);
   }
   const latest = await assertUnchanged(api, saved);
   assertToolCredentialsUnchanged(before.Agent, latest.Agent);
-  assertKnownWriteState(latest, before, agent, model, 'Setup');
+  assertKnownWriteState(latest, before, agent, model, Label);
   try {
     await api.put(id, before.Agent, before.Model);
     if (comparableConfig(await api.get(id)) !== comparableConfig(before)) throw new Error('Restore verification failed.');
   } catch {
-    throw new Error('Agent setup verification failed and the restore could not be verified. The local backup is still available.');
+    throw new Error(`Agent ${label} verification failed and the restore could not be verified. The local backup is still available.`);
   }
-  throw new Error('Agent setup verification failed. The Model and Agent sections were restored from backup.');
+  throw new Error(`Agent ${label} verification failed. The Model and Agent sections were restored from backup.`);
 }
 
 export async function savePlaybook(playbook, { id, api, storage, confirm, newLogin, routes = [], replace = false, now = () => new Date() }) {

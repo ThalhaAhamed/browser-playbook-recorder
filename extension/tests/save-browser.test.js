@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { availablePlaybookName, createAgentWithPlaybook, descriptionLimit, descriptionTooLong, fitDescription, formatPlaybookName, hasCurrentMyBrowserSetup, hasMyBrowserBlock, miaClient, restoreLastBackup, savePlaybook,
-  setAgentRunMode, toolCredentialsWarning } from '../lib/save-browser.js';
+  miaPacing, setAgentPacing, setAgentRunMode, toolCredentialsWarning, updatePacingPrompt } from '../lib/save-browser.js';
 
 const existing = { name: 'existing', description: '', steps: [{ type: 'say', text: 'Earlier playbook' }] };
 const added = { name: 'new-playbook', description: '', steps: [{ type: 'say', text: 'New playbook' }] };
@@ -571,6 +571,50 @@ test('sets up both browser modes using whole sections and replaces a stale playb
   assert.equal(hasMyBrowserBlock(config), false);
   assert.deepEqual(config.Model, original.Model);
   assert.deepEqual(config.Agent, { ...original.Agent, playbooks: [added], chat_input: true, tools: ['screen'] });
+});
+
+test('the Mia pacing block is inserted, replaced and removed leaving the rest of the prompt byte-identical', () => {
+  const line = seconds => `When you run a playbook in your browser, pause about ${seconds} seconds after each step before the next one so people in the meeting can follow what changed. Do not skip steps or change their order.`;
+  const block = seconds => `[browser-playbook-recorder:pacing]\n${line(seconds)}\n[/browser-playbook-recorder:pacing]`;
+  const myBrowser = '[browser-playbook-recorder:my-browser]\nrun things\n[/browser-playbook-recorder:my-browser]';
+  for (const prompt of ['', 'You are Mia.\r\n  Keep  this  spacing.\r\n', `You are Mia.\n\n${myBrowser}\n\nTrailing note.`]) {
+    const added = updatePacingPrompt(prompt, 3);
+    assert.equal(added, prompt ? `${prompt}\n\n${block(3)}` : block(3));
+    assert.equal(miaPacing({ Model: { system_prompt: added } }), 3);
+    const replaced = updatePacingPrompt(added, 7);
+    assert.equal(replaced, added.replace(block(3), block(7)));
+    assert.equal(miaPacing({ Model: { system_prompt: replaced } }), 7);
+    assert.equal(updatePacingPrompt(replaced, 0), prompt);
+    assert.equal(updatePacingPrompt(prompt, 0), prompt);
+  }
+  // A block in the middle comes out with only its own text.
+  const middle = `Before.\n\n${block(2)}\n\nAfter.`;
+  assert.equal(updatePacingPrompt(middle, 0), 'Before.\n\nAfter.');
+  assert.equal(updatePacingPrompt(middle, 5), `Before.\n\n${block(5)}\n\nAfter.`);
+  assert.equal(miaPacing({ Model: { system_prompt: 'No block here.' } }), 0);
+  assert.equal(miaPacing({}), 0);
+});
+
+test('Mia pacing saves only the system prompt, after confirmation, and verifies it', async () => {
+  const { config, original, payloads, storage, args } = setup();
+  await setAgentPacing({ ...args, seconds: 3, confirm: ({ config: shown, seconds }) => {
+    assert.deepEqual(shown, original);
+    assert.equal(seconds, 3);
+    assert.equal(payloads.length, 0);
+    return true;
+  } });
+  assert.deepEqual(Object.values(storage.values), [original]);
+  assert.deepEqual(payloads[0], { agent_config_id: id, agent: original.Agent,
+    model: { ...original.Model, system_prompt: updatePacingPrompt(original.Model.system_prompt, 3) } });
+  assert.equal(miaPacing(config), 3);
+  assert.deepEqual(config.Agent, original.Agent);
+  await setAgentPacing({ ...args, seconds: 0 });
+  assert.deepEqual(config.Model, original.Model);
+  await assert.rejects(setAgentPacing({ ...args, seconds: 2, confirm: () => false }), { message: 'Pacing cancelled.' });
+  for (const seconds of [-1, 11, 1.5, NaN]) {
+    await assert.rejects(setAgentPacing({ ...args, seconds }), { message: 'Enter whole seconds from 0 to 10.' });
+  }
+  assert.equal(payloads.length, 2);
 });
 
 test('restores both stored sections when run-mode setup verification fails', async () => {

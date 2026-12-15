@@ -138,6 +138,16 @@
             </div>
           </li>
         </ol>
+        <div class="field-group" id="mia-pacing" hidden>
+          <label>Pace Mia between steps (seconds)
+            <input class="input" id="mia-pacing-seconds" type="number" value="0" min="0" max="10" step="1" aria-describedby="mia-pacing-help mia-pacing-status">
+          </label>
+          <p class="helper" id="mia-pacing-help">Asks Mia in her prompt to pause after each step. 0 turns it off.</p>
+          <div class="actions">
+            <button class="btn" id="mia-pacing-apply" type="button" disabled>Apply to agent</button>
+          </div>
+          <p id="mia-pacing-status" role="status" data-state="neutral"></p>
+        </div>
       </section>
     </section>
     <section id="record-controls" role="tabpanel" aria-labelledby="show-record" hidden>
