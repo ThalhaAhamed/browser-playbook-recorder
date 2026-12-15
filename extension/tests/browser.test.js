@@ -138,11 +138,14 @@ test('Chrome loads the unpacked extension and records a single tab across naviga
   assert.equal(reviewState.error, '', JSON.stringify(reviewState.eventTypes));
   await panel.bringToFront();
   await panel.waitForSelector('#private-warning:not([hidden])', { timeout: 5_000 });
-  await panel.$eval('#add-say', button => button.click());
-  await panel.waitForSelector('#steps li:last-child textarea', { timeout: 5_000 });
+  // Say steps are gone: Pacing on the Run tab slows Mia down instead.
+  assert.deepEqual(await panel.evaluate(() => ['add-say', 'add-page-says', 'say-help'].map(id => document.getElementById(id))),
+    [null, null, null]);
+  assert.deepEqual(await panel.$$eval('#steps > li', rows => rows.filter(row =>
+    row.querySelector(':scope > strong').textContent === 'Say' || [...row.querySelectorAll('option')].some(option => /say/i.test(option.textContent)))), []);
+  assert.doesNotMatch(await panel.$eval('#mia-pacing-help', help => help.textContent), /Say/);
   assert.equal(await panel.$eval('#destination', select => select.value), 'new');
   assert.equal(await panel.$eval('#restore', button => button.hidden), true);
-  await panel.type('#steps li:last-child textarea', 'Hello from the new agent');
   await panel.type('#name', 'Fixture Playbook');
   assert.equal(await panel.$eval('#name-preview:not([hidden])', preview => preview.textContent), 'Saved as: fixture-playbook');
   assert.equal(await panel.$eval('#agent-name', input => input.placeholder), 'fixture-playbook');
@@ -2799,8 +2802,7 @@ test('runs a playbook across two page loads in the active tab and leaves other t
     { type: 'wait_for', selector: 'output' },
     { type: 'click', text: 'Reports' },
     { type: 'key', keys: 'Control+Enter' },
-    { type: 'scroll', direction: 'bottom' },
-    { type: 'say', text: 'The report is ready' }
+    { type: 'scroll', direction: 'bottom' }
   ], url => {
     if (url === '/form') return '<form action="/result"><label>Search terms<input name="term"></label><button>Submit</button></form>';
     if (url === '/result?term=reports') return `
@@ -2829,8 +2831,8 @@ test('runs a playbook across two page loads in the active tab and leaves other t
   assert.equal(unrelated.url(), base + '/other');
   assert.deepEqual(await tab.evaluate(() => [document.body.dataset.clicks, document.body.dataset.shortcut, scrollY > 0]),
     ['1', 'yes', true]);
-  assert.deepEqual((await run.runner()).say, ['The report is ready']);
-  assert.equal(await tab.evaluate(() => document.body.textContent.includes('The report is ready')), false);
+  // Preview keeps no list of lines for Mia to say.
+  assert.equal(Object.hasOwn(await run.runner(), 'say'), false);
 });
 
 const signInPage = url => url.split('?')[0] === '/signed-in'
@@ -3169,12 +3171,12 @@ test('stops a playbook waiting for sign-in without delivering its next click', {
 test('names the failed runner step and does not run following steps', { timeout: 45_000 }, async t => {
   const run = await setupRunner(t, [
     { type: 'wait_for', selector: '#missing', timeout_ms: 200 },
-    { type: 'say', text: 'Must not run' }
-  ], () => '<p>Fixture is ready.</p>');
+    { type: 'click', selector: '#never' }
+  ], () => '<p>Fixture is ready.</p><button id="never" onclick="document.title = \'ran\'">Never</button>');
   if (!run) return;
   await run.start();
   await run.status('Step 1 of 2: Wait for #missing — Could not find the element "#missing" on this page after 0.2 seconds.');
-  assert.deepEqual((await run.runner()).say ?? [], []);
+  assert.notEqual(await run.tab.title(), 'ran');
 });
 
 test('explains a timeout on a target that exists but stays hidden', { timeout: 45_000 }, async t => {

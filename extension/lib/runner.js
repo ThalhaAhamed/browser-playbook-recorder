@@ -51,18 +51,17 @@ function stepLabel(step) {
     case 'scroll': return 'Scroll ' + step.direction;
     case 'key': return 'Press ' + step.keys;
     case 'wait_for': return 'Wait for ' + (step.text ?? step.selector);
-    case 'say': return 'Say';
     case 'login': return 'Log in to ' + step.name;
   }
 }
 
 // Preview replays an unsaved draft in one tab; a sign-in step pauses until the user chooses Continue.
 export async function replay(run, signal, publish) {
-  const { tabId, playbook, say } = run;
+  const { tabId, playbook } = run;
   const pause = previewPause(run.pause);
   const total = playbook.steps.length;
   let progress = run.progress;
-  const state = (status, message) => ({ status, message, say });
+  const state = (status, message) => ({ status, message });
   try {
     for (let index = run.index; index < total; index++) {
       signal.throwIfAborted();
@@ -71,9 +70,7 @@ export async function replay(run, signal, publish) {
       await publish(state('running', progress));
       signal.throwIfAborted();
       const next = ['login', 'key'].includes(step.type) ? playbook.steps[index + 1] ?? null : null;
-      if (step.type === 'say') {
-        say.push(step.text);
-      } else if (await replayStep(tabId, step, next, signal) === 'pause') {
+      if (await replayStep(tabId, step, next, signal) === 'pause') {
         signal.throwIfAborted();
         return { ...state('paused', loginPrompt), resume: { tabId, playbook, index: index + 1, progress, pause } };
       }
@@ -82,7 +79,7 @@ export async function replay(run, signal, publish) {
     }
     return state('finished', 'Finished');
   } catch (error) {
-    return cancelledOrFailed(signal, progress, error.message, say);
+    return cancelledOrFailed(signal, progress, error.message);
   }
 }
 
@@ -101,12 +98,9 @@ export function wait(ms, signal) {
   });
 }
 
-export function cancelledOrFailed(signal, progress, reason, say) {
-  const output = { say };
-  if (signal?.reason === 'Stopped' || signal?.reason === navigationStop) {
-    return { status: 'stopped', message: signal.reason, ...output };
-  }
-  return { status: 'failed', message: [progress, signal?.reason || reason].filter(Boolean).join(' — '), ...output };
+export function cancelledOrFailed(signal, progress, reason) {
+  if (signal?.reason === 'Stopped' || signal?.reason === navigationStop) return { status: 'stopped', message: signal.reason };
+  return { status: 'failed', message: [progress, signal?.reason || reason].filter(Boolean).join(' — ') };
 }
 
 async function poll(deadline, signal, attempt) {

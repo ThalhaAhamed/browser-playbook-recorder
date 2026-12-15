@@ -50,7 +50,7 @@ Use the **Run a playbook** and **Record a playbook** tabs to switch workflows. Y
 3. Do the walkthrough in that tab: click, type, scroll and move between pages.
    - **One tab only:** MIA's browser has one tab, so only the tab where you clicked **Record** is recorded. A link that opens a new tab is saved as opening its page in the same tab. While another tab is in front, the panel says "Only the recorded tab is captured. Go back to it to keep recording."
 4. Click **Stop**. To throw the recording away instead, click **Discard recording**.
-5. Review **Playbook steps**. You can edit, delete or reorder steps, and **Add Say step** adds a line for Mia to say.
+5. Review **Playbook steps**. You can edit, delete or reorder steps.
 6. Click **Preview** to replay the unsaved steps in this browser, in a new tab. Progress shows under the button, and **Stop preview** ends it. If it pauses at a sign-in page, sign in yourself and click **Continue**. Nothing is saved or sent to MeetStream, so you can fix a step and preview again.
    To watch each step, set **Preview pause between steps (seconds)** (0 to 10, default 0) before you click Preview. It slows down Preview only; to slow Mia down, use Pacing in the Run tab.
 
@@ -69,7 +69,7 @@ Video player steps replay too: a click on the timeline (recorded as a time such 
 
 If a page script opened a new tab and its page is unknown, the click is kept with the warning "This link opened a new tab. MIA's browser has one tab; re-record it so it opens in the same tab."
 
-**Pacing:** to slow Mia down between steps, use **Pace Mia between steps** on the Run tab (see below). That is the recommended way. A **Say** step is for a line Mia should speak in the meeting before the next step. **Add a Say step before each page** adds short lines you can edit or delete before saving.
+**Pacing:** to slow Mia down between steps, use **Pace Mia between steps** on the Run tab (see below). That is the recommended way. The panel no longer adds Say steps; saved playbooks that already have them keep working.
 
 **Updating a saved playbook:** save under the same name to the same agent and the button reads **Replace playbook on agent**. The confirmation says which playbook it replaces, and **Restore last backup** undoes it.
 
@@ -93,7 +93,7 @@ Mia runs saved playbooks in her own cloud browser and shares it in the call. Mee
 Click **Run a playbook**. The tab guides you through five steps. Only the current step is open; finished steps collapse to one line with **Change**, and later steps unlock in order.
 
 1. **Agent:** choose the agent. **Refresh agents** reloads the list and keeps your choices when they still exist. If an older version of this extension set the agent up to run walkthroughs in your own browser, click **Set up agent for MIA's browser** and confirm. That removes the old instructions from the agent's system prompt.
-   - **Pacing:** the line under the agent shows the current pause, such as "Pacing: 0 s". Click **Change** to open **Pace Mia between steps**, enter whole seconds from 0 to 10, and click **Apply to agent**. After a confirmation, the extension adds one marked pacing line to the agent's system prompt that asks Mia to pause that long after each step. 0 removes the line. This is the recommended way to slow Mia down; use Say steps for lines Mia should speak.
+   - **Pacing:** the line under the agent shows the current pause, such as "Pacing: 0 s". Click **Change** to open **Pace Mia between steps**, enter whole seconds from 0 to 10, and click **Apply to agent**. After a confirmation, the extension adds one marked pacing line to the agent's system prompt that asks Mia to pause that long after each step. 0 removes the line. This is the recommended way to slow Mia down.
    - **Recovery:** the next line shows "Recovery: on" or "off". Click **Change**, tick **If a step's target isn't found, let Mia look for the closest match**, and click **Apply to agent**. After a confirmation, one marked recovery block in the system prompt asks Mia to click the closest visible match and say what she clicked, or tell the meeting which step failed and stop. Untick and apply to remove it.
 2. **Playbook:** choose a saved playbook. The line under it shows "Starts at" and the page it opens first. To change that page, click **Edit**, change **Start website**, and click **Save website**. Only the first page changes, and it is saved to the agent after a confirmation.
 3. **Meeting:** the open Google Meet tab is picked up on its own, or paste the meeting link. If several meetings are open, paste the link for yours.

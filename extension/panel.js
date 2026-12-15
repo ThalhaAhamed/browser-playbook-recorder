@@ -1,6 +1,6 @@
 import { maxSteps, validatePlaybook, webUrl } from './core/playbook.js';
 import { dropdownFallbackWarning, dropdownWarning, positionWarning } from './core/convert.js';
-import { addPageSays, draftDescription, nextDescription } from './lib/describe.js';
+import { draftDescription, nextDescription } from './lib/describe.js';
 import { hasSignIn, loginNamePattern, newLoginFor, referencedLogins, singleSignIn } from './lib/logins.js';
 import { launchIsTerminal, launchKey, launchStatus, meetingTabsQuery, resolveMeeting } from './lib/meet-launch.js';
 
@@ -245,8 +245,6 @@ function updateControls() {
   showHint('save-hint', recording ? saveHint : '');
   byId('restore').disabled = savingPassword || acting || createsAgent() || !backupAgents.has(selectAgent.value);
   destination.disabled = acting;
-  byId('add-say').disabled = acting || recordingAction || Boolean(recording?.active) || conversionError;
-  byId('add-page-says').disabled = byId('add-say').disabled || !steps.some((step, index) => step.type === 'open' && index > 0);
   runAgent.disabled = acting || Boolean(launchAction);
   runPlaybook.disabled = !savedPlaybooks.length;
   renderStartSite();
@@ -468,7 +466,7 @@ function renderDestination() {
 }
 
 const titles = { open: 'Open page', click: 'Click', type: 'Type', key: 'Press keys', scroll: 'Scroll',
-  wait_for: 'Wait', say: 'Say', login: 'Log in' };
+  wait_for: 'Wait', login: 'Log in' };
 
 const positionOnly = step => step.type === 'click' && Boolean(step.selector?.includes(':nth-of-type('));
 
@@ -572,7 +570,6 @@ function renderSteps() {
         field('Timeout (ms)', timeout);
         break;
       }
-      case 'say': text('text', 'Text to say', 'textarea'); break;
       case 'login': text('name', 'Login name'); break;
     }
     if (fallbackSteps.has(step)) {
@@ -605,7 +602,7 @@ function renderSteps() {
       steps.splice(index, 1);
       renderSteps();
       updateControls();
-      (stepList.children[Math.min(index, steps.length - 1)]?.querySelector('input, select, textarea') ?? byId('add-say')).focus();
+      (stepList.children[Math.min(index, steps.length - 1)]?.querySelector('input, select, textarea') ?? byId('steps-title')).focus();
     });
     row.append(actions);
     return row;
@@ -1188,17 +1185,6 @@ chrome.runtime.onMessage.addListener(message => {
     ' Filled in. Click Save password on the Logins tab.' : message.ok ?
       ' Filled in, but the save could not be confirmed. Check the Logins tab.' : ' Type the password on the Logins tab.';
   finishPasswordSave(item, status, text);
-});
-byId('add-page-says').addEventListener('click', () => {
-  steps = addPageSays(steps);
-  renderSteps();
-  updateControls();
-});
-byId('add-say').addEventListener('click', () => {
-  steps.push({ type: 'say', text: '' });
-  renderSteps();
-  updateControls();
-  stepList.lastElementChild?.querySelector('textarea')?.focus();
 });
 form.addEventListener('submit', event => {
   event.preventDefault();

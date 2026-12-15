@@ -4,7 +4,7 @@ For installation and agent setup, see the [root README](../README.md).
 
 ## One tab only
 
-MIA's browser runs a playbook in one tab, so recording follows only the tab where you clicked **Record**. Actions in other tabs are not recorded, and the panel says so while another tab is in front.
+MIA's browser runs a playbook in one tab, so recording follows only the tab where you clicked **Record**. Actions in other tabs are not recorded, and the panel says so while another tab is in front. The panel has no Say steps; Pacing in the Run tab slows Mia down, and saved playbooks with Say steps still validate.
 
 A link that opens a new tab (`target="_blank"`, Ctrl-click, Command-click or middle-click) is saved as opening its page in the same tab. A tab that a page script opens is paired with the click just before it: a known page becomes an open step, and an unknown one keeps the click with a warning to re-record it. Preview never switches tabs. In the Agent step of the Run tab, **Refresh agents** reloads the agent list and keeps the selected agent and playbook when they are still available. Under it, **Recovery** adds or removes its own marked block in the agent's system prompt (like Pacing), and every other agent write keeps that block byte for byte.
 

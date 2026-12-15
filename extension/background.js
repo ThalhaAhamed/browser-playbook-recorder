@@ -54,13 +54,13 @@ async function controlMeetLaunch(message) {
 enqueue(async () => {
   const state = await runnerState();
   if (state?.status === 'running') {
-    await publishRun(cancelledOrFailed(null, state.message, 'The browser interrupted replay.', state.say));
+    await publishRun(cancelledOrFailed(null, state.message, 'The browser interrupted replay.'));
   }
 }).catch(() => {});
 
 async function beginRun(run) {
   const task = { tabId: run.tabId, controller: new AbortController(), progress: run.progress };
-  await publishRun({ status: 'running', message: run.progress ?? 'Starting…', say: run.say });
+  await publishRun({ status: 'running', message: run.progress ?? 'Starting…' });
   activeRun = task;
   const { signal } = task.controller;
   void replay(run, signal, state => {
@@ -68,7 +68,7 @@ async function beginRun(run) {
     return publishRun(state);
   }).then(result => enqueue(async () => {
     try {
-      await publishRun(signal.aborted ? cancelledOrFailed(signal, task.progress, '', run.say) : result);
+      await publishRun(signal.aborted ? cancelledOrFailed(signal, task.progress, '') : result);
     } finally {
       activeRun = undefined;
     }
@@ -84,10 +84,10 @@ async function startRun(playbook, pause) {
   validatePlaybook(playbook);
   if (playbook.steps[0].type === 'open') {
     const fresh = await chrome.tabs.create({ windowId: tab?.windowId, url: 'about:blank' });
-    return beginRun({ tabId: fresh.id, playbook, index: 0, say: [], pause: previewPause(pause) });
+    return beginRun({ tabId: fresh.id, playbook, index: 0, pause: previewPause(pause) });
   }
   if (!webUrl(tab?.url)) throw new Error('Open an HTTP or HTTPS page to run a playbook.');
-  await beginRun({ tabId: tab.id, playbook, index: 0, say: [], pause: previewPause(pause) });
+  await beginRun({ tabId: tab.id, playbook, index: 0, pause: previewPause(pause) });
 }
 
 async function continueRun() {
@@ -95,7 +95,7 @@ async function continueRun() {
   if (activeRun || state?.status !== 'paused') throw new Error('No sign-in step is waiting.');
   const tab = await chrome.tabs.get(state.resume.tabId);
   assertOutsideMeeting(tab.url, tab.pendingUrl);
-  await beginRun({ ...state.resume, say: state.say });
+  await beginRun(state.resume);
 }
 
 async function stopRun(reason, tabId) {
@@ -107,7 +107,7 @@ async function stopRun(reason, tabId) {
   if (state?.status !== 'paused' || (tabId !== undefined && state.resume.tabId !== tabId)) return;
   const controller = new AbortController();
   controller.abort(reason);
-  await publishRun(cancelledOrFailed(controller.signal, state.resume.progress, '', state.say));
+  await publishRun(cancelledOrFailed(controller.signal, state.resume.progress, ''));
 }
 
 const recorderAttachTimeout = 10_000;

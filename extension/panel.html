@@ -42,7 +42,7 @@
             <label>Pace Mia between steps (seconds)
               <input class="input" id="mia-pacing-seconds" type="number" value="0" min="0" max="10" step="1" aria-describedby="mia-pacing-help mia-pacing-status">
             </label>
-            <p class="helper" id="mia-pacing-help">Asks Mia in her prompt to pause after each step. This is the recommended way to slow Mia down; use Say steps for lines she should speak. 0 turns it off.</p>
+            <p class="helper" id="mia-pacing-help">Asks Mia in her prompt to pause after each step. This is the recommended way to slow Mia down. 0 turns it off.</p>
             <div class="actions">
               <button class="btn" id="mia-pacing-apply" type="button" disabled>Apply to agent</button>
             </div>
@@ -176,11 +176,8 @@
           </div>
           <section aria-labelledby="steps-title">
             <header>
-              <h2 id="steps-title">Playbook steps</h2>
-              <button class="btn" id="add-say" type="button" title="Mia says a line you write before the next step.">Add Say step</button>
-              <button class="btn" id="add-page-says" type="button" title="Adds a short 'Next, the ... page.' line before each new page so Mia pauses between pages.">Add a Say step before each page</button>
+              <h2 id="steps-title" tabindex="-1">Playbook steps</h2>
             </header>
-            <p class="helper" id="say-help">A Say step makes Mia speak a line in the meeting before the next step. To slow Mia down between steps, use Pace Mia between steps on the Run tab.</p>
             <p id="conversion-error" role="alert" hidden></p>
             <ol id="steps"></ol>
           </section>

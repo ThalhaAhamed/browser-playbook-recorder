@@ -51,19 +51,3 @@ test('does not overwrite a description the person wrote', () => {
   assert.equal(nextDescription('', true, 'draft'), 'draft');
   assert.equal(nextDescription('old draft', false, 'draft'), 'draft');
 });
-
-test('adds a Say step before each later page, once', async () => {
-  const { addPageSays } = await import('../lib/describe.js');
-  const steps = [
-    { type: 'open', url: 'https://www.dreamteam.ai/' },
-    { type: 'click', selector: '#menu' },
-    { type: 'open', url: 'https://www.dreamteam.ai/blog/introducing-dreamteam' },
-    { type: 'open', url: 'https://www.linkedin.com/sharing/share-offsite/?url=x' },
-    { type: 'open', url: 'https://www.dreamteam.ai/pricing' }
-  ];
-  const paced = addPageSays(steps);
-  assert.deepEqual(paced.filter(step => step.type === 'say').map(step => step.text),
-    ['Next, the introducing dreamteam page.', 'Next, linkedin.com.', 'Next, dreamteam.ai.']);
-  assert.equal(paced[0].type, 'open');
-  assert.deepEqual(addPageSays(paced), paced);
-});

@@ -4,6 +4,11 @@ import { availablePlaybookName, createAgentWithPlaybook, descriptionLimit, descr
   savePlaybook, miaPacing, miaRecovery, setAgentPacing, setAgentRecovery, toolCredentialsWarning, updatePacingPrompt,
   updateRecoveryPrompt } from '../lib/save-browser.js';
 
+test('the validator still accepts Say steps that agents already have', async () => {
+  const { validatePlaybook } = await import('../core/playbook.js');
+  assert.doesNotThrow(() => validatePlaybook({ name: 'with-say', description: '', steps: [{ type: 'say', text: 'Hello' }] }));
+});
+
 const existing = { name: 'existing', description: '', steps: [{ type: 'say', text: 'Earlier playbook' }] };
 const added = { name: 'new-playbook', description: '', steps: [{ type: 'say', text: 'New playbook' }] };
 const id = 'agent-001';
