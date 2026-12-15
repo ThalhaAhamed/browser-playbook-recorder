@@ -116,3 +116,10 @@ test('a malformed CSS selector is shown in the failed walkthrough status', testO
   const state = await run.panel.$eval('#run-status', status => status.dataset.state);
   assert.equal(state, 'error');
 });
+
+test('pacing saved before the highlight switch keeps the highlight on', async () => {
+  const { normalizePacing } = await import('../lib/runner.js');
+  assert.deepEqual(normalizePacing({ enabled: true, seconds: 2 }), { enabled: true, seconds: 2, highlight: true });
+  assert.deepEqual(normalizePacing(undefined), { enabled: true, seconds: 1.5, highlight: true });
+  assert.equal(normalizePacing({ enabled: true, seconds: 1, highlight: false }).highlight, false);
+});

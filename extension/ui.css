@@ -80,7 +80,7 @@ section, form, label, .recording-controls, .meet-controls, #pacing-controls, #sa
 .field-group { gap: 4px; }
 .field-group:not(:has(> :not([hidden], p:empty))) { display: none; }
 label { min-width: 0; color: var(--color-muted); font-size: 12.5px; font-weight: 600; }
-#pacing-controls label:first-child { display: flex; align-items: center; }
+label:has(> input[type="checkbox"]) { display: flex; align-items: center; }
 small, .helper, #meet-launch-agent { color: var(--color-muted); }
 .meet-steps { display: grid; margin: 0; padding: 0; list-style: none; }
 .meet-step { position: relative; display: grid; grid-template-columns: 24px minmax(0, 1fr); column-gap: 10px; row-gap: 6px; padding-bottom: 16px; }

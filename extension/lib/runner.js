@@ -13,7 +13,9 @@ export const pacingSetting = 'presenterPacing';
 
 export function normalizePacing(value) {
   const seconds = Number.isFinite(value?.seconds) ? value.seconds : 1.5;
-  return { enabled: value?.enabled !== false, seconds: Math.min(5, Math.max(0, Math.round(seconds * 2) / 2)) };
+  // Settings saved before the highlight switch existed keep the highlight on.
+  return { enabled: value?.enabled !== false, seconds: Math.min(5, Math.max(0, Math.round(seconds * 2) / 2)),
+    highlight: value?.highlight !== false };
 }
 
 function wait(ms, signal) {
@@ -88,7 +90,7 @@ export async function replay(run, signal, publish) {
       if (step.type === 'say') {
         say.push(step.text);
       } else if (step.type === 'open_tab') {
-        tabs[step.child] = await followLink(targetId, step, signal, pacing.enabled, windowId);
+        tabs[step.child] = await followLink(targetId, step, signal, pacing.enabled && pacing, windowId);
         if (step.modified && playbook.steps[index + 1]?.type !== 'switch_tab') {
           await switchTab(targetId, windowId, signal);
         }
@@ -98,7 +100,7 @@ export async function replay(run, signal, publish) {
         delete tabs[step.tab];
         await chrome.tabs.remove(targetId);
       } else {
-        const result = await replayStep(targetId, step, next, signal, pacing.enabled, windowId, source === 'manual');
+        const result = await replayStep(targetId, step, next, signal, pacing.enabled && pacing, windowId, source === 'manual');
         if (result?.pauseMessage) {
           signal.throwIfAborted();
           return { ...state('paused', result.pauseMessage), resume: resume(index + 1) };
@@ -239,7 +241,8 @@ async function replayStep(tabId, step, next, signal, paced, windowId, allowAi = 
       allowed_domains: remembered.allowed_domains, origin: frameUrl.origin } : null;
     try {
       [injection] = await chrome.scripting.executeScript({
-        target, func: actOnPage, args: [step, next, presentation, loginFields, loginSubmitted], injectImmediately: true
+        target, func: actOnPage, args: [step, next, presentation, loginFields, loginSubmitted, null, paced?.highlight !== false],
+        injectImmediately: true
       });
     } catch (error) {
       signal.throwIfAborted();
@@ -261,7 +264,8 @@ async function replayStep(tabId, step, next, signal, paced, windowId, allowAi = 
       for (const child of frames) {
         if (child.frameId === 0 || child.errorOccurred || !webUrl(child.url)) continue;
         const [probe] = await chrome.scripting.executeScript({
-          target: { tabId, documentIds: [child.documentId] }, func: actOnPage, args: [step, next, presentation]
+          target: { tabId, documentIds: [child.documentId] }, func: actOnPage,
+          args: [step, next, presentation, null, false, null, paced?.highlight !== false]
         }).catch(() => []);
         signal.throwIfAborted();
         if (probe?.result && probe.result !== 'pending') {
@@ -444,7 +448,7 @@ function cancelPresentation(id) {
 }
 
 // Runs in the main frame's isolated world. Return pending only before delivering an action.
-function actOnPage(step, next, presentation, remembered, loginSubmitted, healing) {
+function actOnPage(step, next, presentation, remembered, loginSubmitted, healing, highlight = true) {
   if (document.readyState === 'loading') return 'pending';
   function visible(node) {
     const { width, height } = node.getBoundingClientRect();
@@ -525,8 +529,11 @@ function actOnPage(step, next, presentation, remembered, loginSubmitted, healing
     presentations.set(presentation, controller);
     try {
       try {
-        document.documentElement.append(overlay);
-        updateHighlight();
+        // Without the highlight, the paced pause before acting stays.
+        if (highlight) {
+          document.documentElement.append(overlay);
+          updateHighlight();
+        }
         await waitOnPage(600, signal);
       } finally {
         if (frame !== undefined) cancelAnimationFrame(frame);

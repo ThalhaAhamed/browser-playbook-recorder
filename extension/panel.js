@@ -35,6 +35,7 @@ const meetSource = byId('meet-source');
 const meetLinkInput = byId('meet-link');
 const pacingEnabled = byId('pacing-enabled');
 const pacingSeconds = byId('pacing-seconds');
+const highlightEnabled = byId('highlight-enabled');
 const stepList = byId('steps');
 const form = byId('playbook');
 const destination = byId('destination');
@@ -152,14 +153,18 @@ function selectMode(selectedTab) {
 }
 
 function renderPacing(value) {
-  const { enabled, seconds } = normalizePacing(value);
+  const { enabled, seconds, highlight } = normalizePacing(value);
   pacingEnabled.checked = enabled;
   pacingSeconds.value = seconds;
   pacingSeconds.disabled = !enabled;
+  // The highlight is only drawn during a paced replay.
+  highlightEnabled.checked = highlight;
+  highlightEnabled.disabled = !enabled;
 }
 
 function savePacing() {
-  const pacing = normalizePacing({ enabled: pacingEnabled.checked, seconds: pacingSeconds.valueAsNumber });
+  const pacing = normalizePacing({ enabled: pacingEnabled.checked, seconds: pacingSeconds.valueAsNumber,
+    highlight: highlightEnabled.checked });
   renderPacing(pacing);
   pacingWrite = storage.set({ [pacingSetting]: pacing });
   void pacingWrite.catch(() => {});
@@ -1094,6 +1099,7 @@ byId('meet-here').addEventListener('click', () => {
 });
 pacingEnabled.addEventListener('change', savePacing);
 pacingSeconds.addEventListener('change', savePacing);
+highlightEnabled.addEventListener('change', savePacing);
 byId('run-start').addEventListener('click', () => {
   previewing = false;
   void controlRunner('start');

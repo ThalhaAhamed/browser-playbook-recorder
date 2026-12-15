@@ -2662,6 +2662,7 @@ test('presentation pacing defaults on, outlines targets, and types one character
   const { panel, tab } = run;
   assert.equal(await panel.$eval('#pacing-enabled', field => field.checked), true);
   assert.equal(await panel.$eval('#pacing-seconds', field => field.valueAsNumber), 1.5);
+  assert.deepEqual(await panel.$eval('#highlight-enabled', field => [field.checked, field.disabled]), [true, false]);
   await run.press('run-start');
   await tab.waitForSelector('[data-playbook-highlight]');
   assert.deepEqual(await tab.$eval('[data-playbook-highlight]', element => {
@@ -2678,6 +2679,26 @@ test('presentation pacing defaults on, outlines targets, and types one character
   assert.deepEqual(events.slice(-5).map(([type, , value]) => [type, value]),
     [['input', 'a'], ['input', 'ab'], ['input', 'abc'], ['change', 'abc'], ['enter', 'abc']]);
   assert.equal(await tab.$eval('#field', field => field.value), 'abc');
+});
+
+test('Highlight what\'s clicked off keeps the paced pause but draws no box', { timeout: 45_000 }, async t => {
+  const run = await setupRunner(t, [{ type: 'click', selector: '#first' }], presentationFixture, { useDefaultPacing: true });
+  if (!run) return;
+  const { panel, tab } = run;
+  await run.press('highlight-enabled');
+  await panel.waitForFunction(async () => (await chrome.storage.local.get('presenterPacing')).presenterPacing?.highlight === false);
+  await panel.reload();
+  await panel.waitForFunction(() => !document.getElementById('highlight-enabled').checked);
+  await panel.waitForSelector('#run-agent option[value="fixture-agent"]');
+  await panel.select('#run-agent', 'fixture-agent');
+  await panel.select('#run-playbook', '0');
+  await tab.bringToFront();
+  const pressedAt = await tab.evaluate(() => performance.now());
+  await run.press('run-start');
+  await run.status('Finished');
+  const events = await tab.evaluate(() => window.events);
+  assert.deepEqual(events.map(([type]) => type), ['first']);
+  assert.ok(events[0][1] - pressedAt >= 550, 'the click still waits for the 600 ms paced pause');
 });
 
 test('paced typing submits its own field after the page moves focus', { timeout: 45_000 }, async t => {
@@ -2732,6 +2753,7 @@ test('switching presentation pacing off persists and keeps immediate replay', { 
   await panel.waitForFunction(async () => (await chrome.storage.local.get('presenterPacing')).presenterPacing?.seconds === 2.5);
   await run.press('pacing-enabled');
   await panel.waitForFunction(async () => (await chrome.storage.local.get('presenterPacing')).presenterPacing?.enabled === false);
+  assert.equal(await panel.$eval('#highlight-enabled', field => field.disabled), true);
   await panel.reload();
   await panel.waitForFunction(() => document.getElementById('pacing-seconds').disabled);
   assert.equal(await panel.$eval('#pacing-seconds', field => field.valueAsNumber), 2.5);
