@@ -289,6 +289,37 @@ test('under the step limit, keyboard dropdown choices stay keyboard steps', () =
   assert.doesNotMatch(report.join('\n'), /stay within/);
 });
 
+test('a repeated choice in one dropdown keeps only the last, across keyboard and type forms', () => {
+  const clicks = Array.from({ length: 49 }, (_, i) => ({ type: 'click', selectors: [[`button#b${i}`]], offsetX: 1, offsetY: 1 }));
+  const choose = (value, enabledBefore) =>
+    ({ type: 'change', selectors: [['select#size']], value, option: { index: enabledBefore, count: 40, enabledBefore } });
+  const { playbook, report } = mapRecording({ title: 'form', steps: [...clicks, choose('Small', 1), choose('Huge', 31)] }, flags);
+  assert.equal(playbook.steps.length, maxSteps);
+  assert.deepEqual(playbook.steps.at(-1), { type: 'type', selector: 'select#size', text: 'Huge' });
+  assert.equal(playbook.steps.filter(step => step.selector === 'select#size').length, 1);
+  assert.match(report[49], /— merged — A later choice in the same dropdown replaces this one\./);
+});
+
+test('a dropdown choice is replaced by identity when a released modifier inserts a step before it', () => {
+  const { playbook, report } = mapRecording({ title: 'form', steps: [
+    { type: 'keyDown', key: 'Shift' },
+    { type: 'change', selectors: [['input#city']], value: 'BOSTON' },
+    { type: 'change', selectors: [['select#size']], value: 'Small', option: { index: 0, count: 3, enabledBefore: 0 } },
+    { type: 'keyUp', key: 'Shift' },
+    { type: 'change', selectors: [['select#size']], value: 'Large', option: { index: 1, count: 3, enabledBefore: 1 } }
+  ] }, flags);
+  assert.deepEqual(playbook.steps, [
+    { type: 'key', keys: 'Shift' },
+    { type: 'type', selector: 'input#city', text: 'BOSTON' },
+    { type: 'click', selector: 'select#size' },
+    { type: 'key', keys: 'Home' },
+    { type: 'key', keys: 'ArrowDown' },
+    { type: 'key', keys: 'Enter' }
+  ]);
+  assert.match(report[1], /— converted/);
+  assert.match(report[2], /— merged — A later choice in the same dropdown replaces this one\./);
+});
+
 test('a native select choice becomes a type step with the option label; custom dropdowns are still dropped', () => {
   const { playbook, report } = mapRecording({ steps: [
     { type: 'navigate', url: 'https://example.com/dropdown' },

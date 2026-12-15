@@ -216,14 +216,19 @@ export function mapRecording(recording, { name, description, login } = {}) {
         }
         if (nativeSelect(step)) {
           if (typeof step.value !== 'string' || !step.value.trim()) return drop(index, 'Expected a dropdown choice.');
+          // A later choice in the same dropdown replaces the one just before it, whichever form either took.
+          // The earlier block is found by identity: a released modifier can insert a step before it.
+          if (dropdown?.selector === selector && steps.at(-1) === dropdown.last) {
+            record(sources.get(dropdown.first), 'merged', 'A later choice in the same dropdown replaces this one.');
+            steps.splice(steps.indexOf(dropdown.first));
+          }
           const arrows = step.option?.enabledBefore;
           // Older recordings lack the option position; very long lists keep the type step.
           if (!Number.isSafeInteger(arrows) || arrows < 0 || arrows > maxDropdownArrows) {
-            return add(index, { type: 'type', selector, text: step.value }, dropdownWarning);
-          }
-          if (dropdown?.selector === selector && steps.at(-1) === dropdown.last) {
-            record(sources.get(steps[dropdown.start]), 'merged', 'A later choice in the same dropdown replaces this one.');
-            steps.splice(dropdown.start);
+            const typed = { type: 'type', selector, text: step.value };
+            add(index, typed, dropdownWarning);
+            dropdown = { selector, first: typed, last: typed };
+            return;
           }
           const opener = steps.at(-1);
           const openerIndex = sources.get(opener);
@@ -235,12 +240,12 @@ export function mapRecording(recording, { name, description, login } = {}) {
           // Home reaches the first enabled option; ArrowDown, like Chrome, skips disabled ones.
           const keys = [{ type: 'key', keys: 'Home' }, ...Array.from({ length: arrows }, () => ({ type: 'key', keys: 'ArrowDown' })),
             { type: 'key', keys: 'Enter' }];
-          const start = steps.length;
+          const click = { type: 'click', selector };
           // Verified in MIA's browser, so this is a note, not a warning.
-          add(index, { type: 'click', selector }, `saved as keyboard steps (click, Home, down x ${arrows}, Enter).`);
+          add(index, click, `saved as keyboard steps (click, Home, down x ${arrows}, Enter).`);
           steps.push(...keys);
-          dropdown = { selector, start, last: keys.at(-1) };
-          keyboardChoices.push({ index, click: steps[start], length: keys.length + 1, arrows, type: { type: 'type', selector, text: step.value } });
+          dropdown = { selector, first: click, last: keys.at(-1) };
+          keyboardChoices.push({ index, click, length: keys.length + 1, arrows, type: { type: 'type', selector, text: step.value } });
           return;
         }
         if (step.type === 'change' && !canType(step)) return drop(index, 'Select changes are unsupported.');

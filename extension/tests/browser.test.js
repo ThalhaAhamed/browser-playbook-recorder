@@ -1522,6 +1522,17 @@ test('paced dropdown type and keyboard steps pick their options, and a missing o
   assert.deepEqual(await run.tab.evaluate(() => [document.getElementById('dropdown').value, document.title]), ['2', 'changed 2']);
 });
 
+test('dropdown keys the page cancels do not change the choice', { timeout: 45_000 }, async t => {
+  const run = await setupRunner(t, [
+    { type: 'click', selector: '#dropdown' }, { type: 'key', keys: 'Home' }, { type: 'key', keys: 'ArrowDown' },
+    { type: 'key', keys: 'ArrowDown' }, { type: 'key', keys: 'Enter' }
+  ], () => dropdownPage().replace('<select id="dropdown"', '<select id="dropdown" onkeydown="event.preventDefault()"'));
+  if (!run) return;
+  await run.press('run-start');
+  await run.status('Finished');
+  assert.deepEqual(await run.tab.evaluate(() => [document.getElementById('dropdown').value, document.title]), ['', 'Dropdown']);
+});
+
 const meetingUrl = 'https://meet.google.com/abc-defg-hij';
 const meetingWarning = 'Switch to the tab you want to share, not the meeting tab.';
 
@@ -2352,6 +2363,30 @@ test('Teams commands run only in the meeting, and listening stops after leaving 
   await backdateListener(run, 'meetingSeenAt', 61_000);
   await checkListeningNow(run);
   await waitPanelText(run.panel, '#meet-notice', 'Stopped listening because the meeting tab left the meeting.');
+});
+
+test('a Teams command does not run when the call ends during the agent lookup', { timeout: 45_000 }, async t => {
+  const run = await setupMeetListener(t, { url: teamsLink });
+  if (!run) return;
+  // Hold the worker's agent lookup until the test has left the call.
+  await launchWorker(run, () => {
+    const answer = globalThis.fetch;
+    const gate = new Promise(resolve => { globalThis.releaseAgent = resolve; });
+    globalThis.agentAsked = false;
+    globalThis.fetch = async (...args) => { globalThis.agentAsked = true; await gate; return answer(...args); };
+  });
+  await openChat(run.meet, []);
+  await settleMeet(400);
+  await chatRow(run.meet, 'run local-runner');
+  for (let tries = 0; !await launchWorker(run, () => globalThis.agentAsked); tries++) {
+    assert.ok(tries < 100, 'The command never looked up the agent.');
+    await settleMeet(100);
+  }
+  await run.meet.evaluate(() => history.pushState(null, '', '/v2/'));
+  await settleMeet();
+  await launchWorker(run, () => globalThis.releaseAgent());
+  await waitPanelText(run.panel, '#meet-notice', 'Ignored: the meeting ended before the walkthrough could start.');
+  assert.equal(await clickCount(run), 0);
 });
 
 test('Listen refuses a Teams tab that is not in the meeting', { timeout: 45_000 }, async t => {

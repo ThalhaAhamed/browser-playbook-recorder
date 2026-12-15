@@ -716,7 +716,8 @@ function actOnPage(step, next, presentation, remembered, loginSubmitted, healing
       ctrlKey: held.has('Control'), metaKey: held.has('Meta'), shiftKey: held.has('Shift'), altKey: held.has('Alt')
     }));
     for (const modifier of held) event('keydown', modifier);
-    if (event('keydown', key) && !held.size && (key === 'Enter' || key === ' ')) {
+    const allowed = event('keydown', key);
+    if (allowed && !held.size && (key === 'Enter' || key === ' ')) {
       const isEnter = key === 'Enter';
       if (target.matches('button, input:is([type=button], [type=submit], [type=reset])') ||
           (isEnter && target.matches('a[href]'))) target.click();
@@ -731,6 +732,8 @@ function actOnPage(step, next, presentation, remembered, loginSubmitted, healing
       held.delete(modifier);
       event('keyup', modifier);
     }
+    // Whether the page let the key's default action happen.
+    return allowed;
   }
 
   let target;
@@ -862,8 +865,9 @@ function actOnPage(step, next, presentation, remembered, loginSubmitted, healing
     }
     case 'key': {
       const field = document.activeElement;
-      pressKeys(step.keys);
-      if (field instanceof HTMLSelectElement && !field.multiple && document.activeElement === field) {
+      // A page that cancels the key handles it itself, so the dropdown is not moved a second time.
+      const allowed = pressKeys(step.keys);
+      if (allowed && field instanceof HTMLSelectElement && !field.multiple && document.activeElement === field) {
         chooseByKey(field, step.keys, next);
       }
       break;

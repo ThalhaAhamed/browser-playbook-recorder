@@ -287,6 +287,10 @@ async function runFromMeeting({ name, listenerId }, sender) {
       } catch {
         return publishListening({ ...listener, notice: 'Could not check the agent; nothing ran.' });
       }
+      // The Teams call can end during the agent lookup; check again right before running.
+      if (!await meetingActive(listener)) {
+        return publishListening({ ...listener, notice: 'Ignored: the meeting ended before the walkthrough could start.' });
+      }
       const demo = await chrome.tabs.get(listener.demoTabId);
       if ([demo.url, demo.pendingUrl].some(isMeetingPage)) {
         return stopListening(listener, 'Stopped listening because the demo tab opened a meeting.');
