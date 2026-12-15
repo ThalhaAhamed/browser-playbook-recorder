@@ -2353,6 +2353,8 @@ for (const { platform, url, target, inApp } of [
     await run.meet.evaluate(path => history.pushState(null, '', path), inApp);
     await settleMeet();
     await chatRow(run.meet, 'run other');
+    // The previous run already shows Finished, so wait for this run's click instead.
+    await run.tab.waitForFunction(() => document.getElementById('other').dataset.clicks === '1', { polling: 100 });
     await run.status('Finished');
     assert.equal(await clickCount(run, '#other'), 1);
     assert.equal(await run.panel.$eval('#meet-status', node => node.textContent), 'Listening on Demo fixture.');
