@@ -2525,6 +2525,36 @@ test('a new senderless Meet row starts the demo while old messages, unknown name
     assert.equal(await clickCount(run), 1);
   });
 
+test('participant names, video tiles and captions do not start a playbook; chat still does', { timeout: 45_000 }, async t => {
+  const run = await setupMeetListener(t);
+  if (!run) return;
+  await run.meet.evaluate(() => {
+    const regions = [
+      ['div', { role: 'list', 'aria-label': 'Participants' }],
+      ['div', { 'aria-label': 'People' }],
+      ['div', { 'data-participant-id': 'guest' }],
+      ['div', { 'data-tid': 'roster-list' }],
+      ['div', { class: 'participants-section-container' }],
+      ['div', { class: 'video-avatar__avatar' }],
+      ['div', { 'aria-label': 'Captions' }],
+      ['div', { 'data-tid': 'closed-caption-renderer' }]
+    ];
+    for (const [tag, attributes] of regions) {
+      const region = document.createElement(tag);
+      for (const [name, value] of Object.entries(attributes)) region.setAttribute(name, value);
+      const label = document.createElement('span');
+      label.textContent = 'run local-runner';
+      region.append(label);
+      document.body.append(region);
+    }
+  });
+  await settleMeet(1_500);
+  assert.equal(await clickCount(run), 0);
+  await popup(run.meet, 'run local-runner');
+  await run.status('Finished');
+  assert.equal(await clickCount(run), 1);
+});
+
 test('accepts a fresh Meet command 500ms after the chat composer appears', { timeout: 45_000 }, async t => {
   const run = await setupMeetListener(t);
   if (!run) return;
