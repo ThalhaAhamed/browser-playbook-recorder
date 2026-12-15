@@ -48,7 +48,7 @@ Use the **Run a playbook** and **Record a playbook** tabs to switch workflows. Y
 1. Open the web page where the walkthrough starts.
 2. In the side panel, select **Record a playbook**, then click **Record**.
 3. Do the walkthrough in that tab: click, type, scroll and move between pages.
-   - **More than one tab:** open the next tab from a link in a recorded tab (Ctrl-click, middle-click, or a link that opens a new tab). The status shows "Recording 2 tabs", and switching between those tabs is recorded too. Tabs you open yourself (Ctrl+T, the **+** button, or the address bar) are not recorded.
+   - **One tab only:** MIA's browser has one tab, so only the tab where you clicked **Record** is recorded. A link that opens a new tab is saved as opening its page in the same tab. While another tab is in front, the panel says "Only the recorded tab is captured. Go back to it to keep recording."
 4. Click **Stop**. To throw the recording away instead, click **Discard recording**.
 5. Review **Playbook steps**. You can edit, delete or reorder steps, and **Add Say step** adds a line for Mia to say.
 6. Click **Preview** to replay the unsaved steps in this browser, in a new tab. Progress shows under the button, and **Stop preview** ends it. If it pauses at a sign-in page, sign in yourself and click **Continue**. Nothing is saved or sent to MeetStream, so you can fix a step and preview again.
@@ -66,7 +66,7 @@ Video player steps replay too: a click on the timeline (recorded as a time such 
 
 **Save destination** is shown from the start, so you can pick it before you record.
 
-A **multi-tab recording** is saved as one tab, because MIA's browser runs a playbook in one tab: a link that opened a new tab opens in the same tab, and switching back to a tab reopens the last page it showed. Anything typed or scrolled on that page before you left it is not restored.
+If a page script opened a new tab and its page is unknown, the click is kept with the warning "This link opened a new tab. MIA's browser has one tab; re-record it so it opens in the same tab."
 
 **Pacing:** to slow Mia down between steps, use **Pace Mia between steps** on the Run tab (see below). That is the recommended way. A **Say** step is for a line Mia should speak in the meeting before the next step. **Add a Say step before each page** adds short lines you can edit or delete before saving.
 
@@ -102,7 +102,7 @@ Saving a playbook or pacing to an agent that still has the old instructions for 
 
 ## What it records and what it saves blank
 
-- **Records:** clicks, typing, page navigation, scrolling and a few keys (Enter, Tab, Escape and shortcuts), in the starting tab and in tabs opened from its links.
+- **Records:** clicks, typing, page navigation, scrolling and a few keys (Enter, Tab, Escape and shortcuts), in the tab where you clicked **Record** only.
 - **Menus opened by hover:** a playbook cannot hover. A click on a link that can only be found by its position (for example inside a dropdown menu) is saved as **Open page** with that link's address.
 - **Saves blank:** passwords, one-time codes, PINs and card codes, when the recorder recognises the field from its type, name, label or autocomplete hint. Other fields keep typed values, so review a recording for secrets before saving.
 - **Sign-in password:** held in Chrome's memory for at most 10 minutes for the Logins tab. It never enters the recording.
@@ -114,7 +114,7 @@ Saving a playbook or pacing to an agent that still has the old instructions for 
 flowchart LR
   subgraph EXT["Chrome extension (Manifest V3)"]
     CS["Content script<br/>captures clicks, typing,<br/>scrolls and keys"]
-    BG["Service worker<br/>tracks tabs, records steps,<br/>replays previews"]
+    BG["Service worker<br/>tracks the recorded tab,<br/>records steps, replays previews"]
     SP["Side panel<br/>review, preview,<br/>save and send Mia"]
   end
   CORE["src/core<br/>convert and validate<br/>(shared code)"]
@@ -141,7 +141,7 @@ flowchart LR
 | Platform | MeetStream MIA API (agents, playbooks, bots) and Google Meet |
 | CI | GitHub Actions |
 
-The extension records one tab, plus any tabs opened from links in it, converts the steps with the same code as the CLI (`src/core/`), and saves a one-tab playbook through the MeetStream API:
+The extension records one tab, converts the steps with the same code as the CLI (`src/core/`), and saves a one-tab playbook through the MeetStream API:
 
 - **Test key**, the agent lists and save checks read agents. [`GET /api/v1/mia`](https://docs.meetstream.ai/guides/mia/mia-api-guide#get-apiv1mia)
 - **Save as NEW agent** creates an agent. [`POST /api/v1/mia`](https://docs.meetstream.ai/guides/mia/mia-api-guide#post-apiv1mia)
@@ -225,7 +225,7 @@ The tests are offline. They use mocked API responses and a local page for Chrome
 | "Could not find … on this page" | The target is not on the page any more. Edit the step's **Target by** to visible text or a stable selector, or record it again. Use **Preview** to check before saving. |
 | "Found …, but it stayed hidden" | The target only appears after a hover, an open menu or more scrolling. Add a click that opens the menu first, or record the step again. |
 | "Found …, but it stayed disabled" | The page needs something done first, such as filling a required field. |
-| A second tab was not recorded | Only tabs opened from a link in a recorded tab join the recording. Open it with Ctrl-click or middle-click instead of Ctrl+T. |
+| A second tab was not recorded | Recording follows only the tab where you clicked **Record**. Do the walkthrough in that tab; a link that opens a new tab is saved as opening its page there. |
 | A site ignores clicks during Preview | Some sites ignore clicks that a script makes. Edit or delete that step, or try it with Mia in her browser. |
 | The playbook name is rejected | Use 1–40 lowercase letters, digits, `-` or `_`, starting with a letter or digit, for example `billing-demo`. |
 | "Filled in, but the save could not be confirmed" | Open the agent's Logins tab. If the login does not show a saved password, click **Save password**. |

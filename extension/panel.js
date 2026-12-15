@@ -6,7 +6,7 @@ import { launchIsTerminal, launchKey, launchStatus, meetingTabsQuery, resolveMee
 
 // Passcodes stay out of the panel, which may be visible in a shared window.
 const shownLink = link => link.split('?')[0];
-import { convertForReview, flattenRecording, privateWarning } from './lib/review.js';
+import { convertForReview, privateWarning } from './lib/review.js';
 import { availablePlaybookName, createAgentWithPlaybook, descriptionLength, descriptionLimit, descriptionTooLong,
   fitDescription, formatPlaybookName, hasMyBrowserBlock, keySetting, miaClient, removeMyBrowserSetup, restoreLastBackup, savePlaybook,
   miaPacing, setAgentPacing, toolCredentialsWarning, validMiaPacing } from './lib/save-browser.js';
@@ -84,7 +84,6 @@ const option = (label, value) => new Option(label, value);
 const shortId = id => id.length > 8 ? `${id.slice(0, 8)}…` : id;
 const agentLabel = config => `${config.AgentName || 'Unnamed agent'} (${shortId(config.AgentConfigID)})`;
 // A multi-tab recording is saved as one tab so MIA's browser can run it.
-const multiTab = () => recording?.tabCount > 1 && !recording.routeError;
 const createsAgent = () => destination.value === 'new';
 // The typed name is converted to the saved format; an empty field has no name yet.
 const savedName = () => playbookName.value.trim() ? formatPlaybookName(playbookName.value) : '';
@@ -444,7 +443,6 @@ async function refreshBackups() {
 
 function renderDestination() {
   const isNew = createsAgent();
-  byId('flatten-note').hidden = !multiTab();
   byId('agent-name-label').hidden = byId('agent-name-help').hidden = !isNew || !recording;
   byId('agent-label').textContent = isNew ? 'Template agent' : 'Existing agent';
   selectAgent.options[0].textContent = isNew ? 'Choose a template agent' : 'Choose an agent';
@@ -593,8 +591,7 @@ function renderReview() {
   let message = '';
   let fallbacks = [];
   try {
-    if (recording.routeError) throw new Error(recording.routeError);
-    ({ steps, report: lines, fallbacks = [] } = convertForReview(multiTab() ? flattenRecording(recording) : recording, login || undefined));
+    ({ steps, report: lines, fallbacks = [] } = convertForReview(recording, login || undefined));
   } catch (error) {
     steps = [];
     conversionError = true;
@@ -627,8 +624,10 @@ function renderRecording(value) {
   byId('save-review').hidden = !recording;
   byId('save-empty').hidden = Boolean(recording);
   byId('recording-status').textContent = recording?.active
-    ? `Recording ${recording.tabCount > 1 ? recording.tabCount + ' tabs' : 'one tab'} · ${recording.steps.length} captured steps`
+    ? `Recording · ${recording.steps.length} captured steps`
     : recording?.notice || (recording ? 'Recording stopped. Review your playbook steps.' : 'Ready to record the active tab.');
+  byId('other-tab-notice').textContent = recording?.active && recording.elsewhere
+    ? 'Only the recorded tab is captured. Go back to it to keep recording.' : '';
   if (!recording || recording.active) {
     previewing = false;
     setStatus('preview-status', '');

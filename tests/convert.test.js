@@ -4,7 +4,7 @@ import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'n
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
-import { dropdownFallbackWarning, mapRecording, positionWarning } from '../src/core/convert.js';
+import { dropdownFallbackWarning, mapRecording, newTabWarning, positionWarning } from '../src/core/convert.js';
 import { maxSteps } from '../src/core/playbook.js';
 
 const fixture = name => JSON.parse(readFileSync(new URL('./fixtures/' + name + '.json', import.meta.url), 'utf8'));
@@ -241,6 +241,17 @@ test('a click saved only by its position on the page warns that MIA may not find
     { type: 'click', text: 'Go' }
   ]);
   assert.equal(report[1], '2. click — converted — ' + positionWarning);
+  assert.equal(report[2], '3. click — converted');
+});
+
+test('a click that opened a new tab to an unknown page keeps the click with a one-tab warning', () => {
+  const { playbook, report } = mapRecording({ title: 'popup', steps: [
+    { type: 'navigate', url: 'https://example.com/' },
+    { type: 'click', selectors: [['aria/Open report'], ['#report']], opensTab: true },
+    { type: 'click', selectors: [['aria/Next'], ['#next']] }
+  ] }, flags);
+  assert.deepEqual(playbook.steps.slice(1), [{ type: 'click', text: 'Open report' }, { type: 'click', text: 'Next' }]);
+  assert.equal(report[1], '2. click — converted — ' + newTabWarning);
   assert.equal(report[2], '3. click — converted');
 });
 

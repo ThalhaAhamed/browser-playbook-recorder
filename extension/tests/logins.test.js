@@ -119,6 +119,7 @@ globalThis.chrome = {
     get: async id => ({ id, windowId: 1, status: 'complete' }),
     onUpdated: on('updated'), onRemoved: on('removed'), onActivated: on('activated'), onDetached: on('detached')
   },
+  windows: { WINDOW_ID_NONE: -1, onFocusChanged: on('windowFocus') },
   webNavigation: { onCommitted: on('committed'), onCompleted: on('completed'), onHistoryStateUpdated: on('history'),
     onReferenceFragmentUpdated: on('fragment'), onCreatedNavigationTarget: on('createdTarget') },
   alarms: { create: async name => { alarms.add(name); }, clear: async name => alarms.delete(name), onAlarm: on('alarm') }

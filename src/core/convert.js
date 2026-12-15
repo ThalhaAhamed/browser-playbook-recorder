@@ -52,6 +52,7 @@ const openingDropdown = 'Opening the dropdown is part of choosing the option.';
 export const dropdownFallbackWarning = `Saved as a type step to stay within ${maxSteps} steps. MIA's browser cannot choose this dropdown option, but Preview can still choose it in this browser.`;
 const maxDropdownArrows = 30;
 // A click found only by its place in the page (an icon-only button with no label or class) has nothing MIA's browser can match.
+export const newTabWarning = "This link opened a new tab. MIA's browser has one tab; re-record it so it opens in the same tab.";
 export const positionWarning = "Warning: this click is saved only by its position on the page, so MIA's browser may not find it. Test it with Preview, or re-record it.";
 
 function navigations(step) {
@@ -278,7 +279,8 @@ export function mapRecording(recording, { name, description, login } = {}) {
         }
         if (step.waitForTarget === true) steps.push({ type: 'wait_for', ...target });
         const position = target.selector?.includes(':nth-of-type(') ? positionWarning : '';
-        return add(index, { type: 'click', ...target }, [warning, position].filter(Boolean).join(' '));
+        const newTab = step.opensTab === true ? newTabWarning : '';
+        return add(index, { type: 'click', ...target }, [warning, position, newTab].filter(Boolean).join(' '));
       }
       case 'keyDown': {
         if (typeof step.key !== 'string' || (!step.key.trim() && step.key !== ' ')) return drop(index, 'Missing key.');

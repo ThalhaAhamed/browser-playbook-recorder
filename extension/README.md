@@ -2,13 +2,11 @@
 
 For installation and agent setup, see the [root README](../README.md).
 
-## Record a multi-tab walkthrough
+## One tab only
 
-1. Open the starting page and select **Record a playbook**. Start recording with that page active.
-2. Follow an ordinary link that opens a new tab in the same window. You can use a link with `target="_blank"`, Ctrl-click (Command-click on macOS), or middle-click. Wait for the linked page to load before interacting, then switch among walkthrough tabs as needed.
-3. Select **Stop**, review the steps, give it a name, and save it to an agent.
+MIA's browser runs a playbook in one tab, so recording follows only the tab where you clicked **Record**. Actions in other tabs are not recorded, and the panel says so while another tab is in front.
 
-MIA's browser runs a playbook in one tab, so the steps are saved as one tab: a link that opened a new tab opens in the same tab, and switching back reopens the last page that tab showed. Tabs you open separately are ignored. In the Agent step of the Run tab, **Refresh agents** reloads the agent list and keeps the selected agent and playbook when they are still available.
+A link that opens a new tab (`target="_blank"`, Ctrl-click, Command-click or middle-click) is saved as opening its page in the same tab. A tab that a page script opens is paired with the click just before it: a known page becomes an open step, and an unknown one keeps the click with a warning to re-record it. Preview never switches tabs. In the Agent step of the Run tab, **Refresh agents** reloads the agent list and keeps the selected agent and playbook when they are still available.
 
 ## Build
 
@@ -24,7 +22,7 @@ MIA's browser runs a playbook in one tab, so the steps are saved as one tab: a l
 
 ## Recorder
 
-- It tracks the starting tab and links that open walkthrough tabs in the same window. Recording covers each tracked tab's main frame. Hover and drag are not recorded.
+- It records the starting tab's main frame only. Hover and drag are not recorded.
 - It uses CSS selectors for ambiguous clicks, adds waits for click targets that appear late, and keeps click-driven History API navigation in the click step.
 - Fields the classifier recognises as secret (by type, name, id, placeholder, label or autocomplete) are recorded as blank `aria/Password` (sign-in password) or `aria/Secret` (one-time code, PIN or card) steps. A field seen once as a password stays secret after a show-password toggle. Unrecognised fields keep their typed values.
 

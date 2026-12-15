@@ -114,8 +114,9 @@ const recorderAttachTimeout = 10_000;
 const recorderFlushTimeout = 750;
 let initialAttachment;
 const reattachments = new Map();
-const linkGestures = new Map();
-const recordedTab = (recording, tabId) => recording.tabs?.[tabId];
+// When the latest click was recorded, to pair it with a tab a page script opens (window.open).
+let lastClickAt = 0;
+const recordedTab = (recording, tabId) => recording.tabId === tabId ? recording.tab : undefined;
 
 async function waitForRecorderPage(request, signal) {
   signal.throwIfAborted();
@@ -189,7 +190,6 @@ async function reattach(recording, documentId) {
     await enqueue(async () => {
       const current = await getRecording();
       if (!controller.signal.aborted && current?.active && current.id === recording.id) {
-        if (current.tabCount > 1) current.routeError = 'The recorder could not attach to a walkthrough tab.';
         await stop(current, 'Recording stopped because the recorder could not attach to the page.');
       }
     });
@@ -199,9 +199,8 @@ async function reattach(recording, documentId) {
 }
 
 function append(recording, step, tab, passwordField) {
-  if (recording.tabCount > 1) step.tab = tab.ref;
   const previous = recording.steps.at(-1);
-  if (step.type === 'scroll' && previous?.type === 'scroll' && previous.tab === step.tab &&
+  if (step.type === 'scroll' && previous?.type === 'scroll' &&
       JSON.stringify(previous.selectors) === JSON.stringify(step.selectors)) {
     recording.steps[recording.steps.length - 1] = step;
   } else {
@@ -261,7 +260,7 @@ async function start() {
   if (!initial) throw new Error('Open an HTTP or HTTPS page to start recording.');
   const recording = {
     id: crypto.randomUUID(), active: true, title: 'MIA recording', steps: [initial],
-    tabs: { [tab.id]: { ref: 0 } }, windowId: tab.windowId, activeRef: 0, tabCount: 1,
+    tabId: tab.id, tab: {}, windowId: tab.windowId,
     titles: tab.status === 'complete' && tab.title ? [tab.title] : []
   };
   const controller = new AbortController();
@@ -282,43 +281,36 @@ async function start() {
 }
 
 async function stop(recording, notice, detachedTabId) {
-  const attachments = new Map(reattachments);
-  for (const { controller } of attachments.values()) controller.abort();
-  linkGestures.clear();
+  const { tabId, tab } = recording;
+  const attachment = reattachments.get(tabId);
+  attachment?.controller.abort();
   recording.active = false;
-  const tabs = Object.entries(recording.tabs);
-  const pending = await Promise.all(tabs.map(async ([id, recorded]) => {
-    const tabId = Number(id);
-    const attachment = attachments.get(tabId);
-    const activationPending = attachment?.documentId === recorded.documentId && attachment?.activationSent === false;
-    try {
-      const entries = await waitForRecorderPage(async () => {
-        const tab = await chrome.tabs.get(tabId);
-        return deactivate({ id: recording.id, tabId }, tab.windowId === recording.windowId && tabId !== detachedTabId);
-      }, AbortSignal.timeout(recorderFlushTimeout));
-      return entries ?? (activationPending ? [] : undefined);
-    } catch (error) {
-      // A new document that never received Activate has no final changes to flush.
-      if (activationPending && /Receiving end does not exist/i.test(error?.message)) return [];
-      return undefined;
-    }
-  }));
-  const flushed = pending.every(Array.isArray);
-  pending.forEach((entries, index) => entries?.forEach(entry => {
-    if (entry?.step) append(recording, entry.step, tabs[index][1], entry.passwordField);
-  }));
-  if (recording.steps.some(step => step.gestureId)) {
-    recording.routeError ??= 'A link intended to open a tab could not be confirmed. Record the route again in one window.';
+  const activationPending = attachment?.documentId === tab.documentId && attachment?.activationSent === false;
+  let entries;
+  try {
+    entries = await waitForRecorderPage(async () => {
+      const current = await chrome.tabs.get(tabId);
+      return deactivate({ id: recording.id, tabId }, current.windowId === recording.windowId && tabId !== detachedTabId);
+    }, AbortSignal.timeout(recorderFlushTimeout));
+    entries ??= activationPending ? [] : undefined;
+  } catch (error) {
+    // A new document that never received Activate has no final changes to flush.
+    entries = activationPending && /Receiving end does not exist/i.test(error?.message) ? [] : undefined;
   }
-  for (const step of recording.steps) delete step.gestureId;
+  const flushed = Array.isArray(entries);
+  entries?.forEach(entry => {
+    if (entry?.step) append(recording, entry.step, tab, entry.passwordField);
+  });
   if (notice) recording.notice = notice;
   else if (!flushed) recording.notice = 'Recording stopped. Some final changes could not be saved.';
   // An incomplete recording may be missing a later password change, so discard its pending credential.
-  if (recording.tabCount > 1 || recording.routeError || !flushed || !(await storage.get(credentialKey))[credentialKey]?.username) {
+  if (!flushed || !(await storage.get(credentialKey))[credentialKey]?.username) {
     await forgetCredential();
   }
-  delete recording.tabs;
+  delete recording.tabId;
+  delete recording.tab;
   delete recording.windowId;
+  delete recording.elsewhere;
   await store(recording);
 }
 
@@ -357,7 +349,7 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
         return { ok: true, expiresAt: target.expiresAt };
       }
       if (target.handedOff) return {};
-      if (recording.tabCount > 1 || recording.routeError || !singleSignIn(recording)) return {};
+      if (!singleSignIn(recording)) return {};
       const pending = (await storage.get(credentialKey))[credentialKey];
       // The credential must come from the one password-typed field the recording holds.
       if (pending && (pending.recordingId !== recording.id || pending.field !== recording.passwordFields[0])) return {};
@@ -391,19 +383,7 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
     if (message.kind === 'recorder.secret') tab.afterSecret = true;
     else {
       append(recording, message.step, tab, message.passwordField);
-      if (message.link?.selector) {
-        const url = makeStep({ type: 'navigate', url: message.link.url, afterSecret: tab.afterSecret })?.url;
-        if (url) {
-          message.step.gestureId = crypto.randomUUID();
-          const now = Date.now();
-          const pending = (linkGestures.get(sender.tab.id) ?? []).filter(link => link.expires >= now);
-          pending.push({
-            recordingId: recording.id, url, selector: message.link.selector, modified: message.link.modified,
-            afterSecret: tab.afterSecret === true, gestureId: message.step.gestureId, expires: now + 2_000
-          });
-          linkGestures.set(sender.tab.id, pending);
-        }
-      }
+      if (message.step?.type === 'click') lastClickAt = Date.now();
     }
     await store(recording);
   }).then(() => message.kind === 'login.open' ? openLogins(message) : undefined)
@@ -420,7 +400,7 @@ chrome.runtime.onConnect.addListener(port => {
     if (!sender?.tab || sender.frameId !== 0) return;
     enqueue(async () => {
       const recording = await getRecording();
-      if (!recording?.active || recording.tabCount > 1 || !recordedTab(recording, sender.tab.id) ||
+      if (!recording?.active || !recordedTab(recording, sender.tab.id) ||
           sender.tab.windowId !== recording.windowId || message?.id !== recording.id) return;
       // The capture stays in session storage until it expires or the dashboard prefill takes it.
       await keepCredential(storage, message);
@@ -455,31 +435,19 @@ function navigation(details, reinject) {
     if (!tab) return;
     const tracked = await chrome.tabs.get(details.tabId).catch(() => null);
     if (tracked?.windowId !== recording.windowId) return;
-    if (tab.awaitingCommit && details.url === 'about:blank') return;
     const step = makeStep({ type: 'navigate', url: details.url, afterSecret: tab.afterSecret });
     if (!step || isMeetingPage(details.url)) {
-      if (recording.tabCount > 1) recording.routeError = 'A walkthrough tab reached a page the extension cannot record.';
       return stop(recording, 'Recording stopped on a page Chrome does not allow the extension to record.');
     }
-    const firstChildPage = tab.awaitingCommit;
     if (reinject) {
       if (tab.documentId === details.documentId) return;
       tab.documentId = details.documentId;
-      tab.awaitingCommit = false;
       tab.afterSecret = false;
     }
-    if (firstChildPage) {
-      if (reinject) {
-        await store(recording);
-        void reattach({ id: recording.id, tabId: details.tabId, windowId: recording.windowId }, details.documentId);
-      }
-      return;
-    }
-    // A click often scrolls its target into view, so look past this tab's trailing scrolls for the step that navigated.
+    // A click often scrolls its target into view, so look past trailing scrolls for the step that navigated.
     let at = recording.steps.length - 1;
-    while (recording.steps[at]?.type === 'scroll' && (recording.steps[at].tab ?? 0) === tab.ref) at--;
-    const last = recording.steps[at];
-    const previous = (last?.tab ?? 0) === tab.ref ? last : undefined;
+    while (recording.steps[at]?.type === 'scroll') at--;
+    const previous = recording.steps[at];
     const followsClick = !reinject || qualifiers.includes('client_redirect');
     const continuesChain = followsClick && previous?.fromClick === true;
     const trigger = continuesChain ? recording.steps[at - 1] : previous;
@@ -509,65 +477,40 @@ chrome.webNavigation.onCommitted.addListener(details => navigation(details, true
 chrome.webNavigation.onHistoryStateUpdated.addListener(details => navigation(details, false));
 chrome.webNavigation.onReferenceFragmentUpdated.addListener(details => navigation(details, false));
 
-function selectRecordedTab(recording, tab) {
-  if (tab.ref === recording.activeRef) return;
-  append(recording, { type: 'switch_tab' }, tab);
-  recording.activeRef = tab.ref;
-}
-
+// MIA's browser has one tab. Content saves a link that opens a new tab as opening its page; a tab a page
+// script opens (window.open) is paired here with the click just before it.
+// shortcut: a tab event that arrives before its click message is missed, so that click replays as a plain click.
 chrome.webNavigation.onCreatedNavigationTarget.addListener(details => {
   if (details.sourceFrameId !== 0) return;
   enqueue(async () => {
     const recording = await getRecording();
-    const source = recording?.active && recordedTab(recording, details.sourceTabId);
-    if (!source) return;
-    const pending = linkGestures.get(details.sourceTabId);
-    if (!pending?.length) return;
-    const url = makeStep({ type: 'navigate', url: details.url, afterSecret: source.afterSecret })?.url;
-    const linkIndex = pending.findIndex(link => link.recordingId === recording.id && link.expires >= Date.now() && link.url === url);
-    if (linkIndex < 0) return;
-    const [link] = pending.splice(linkIndex, 1);
-    if (!pending.length) linkGestures.delete(details.sourceTabId);
-    const child = await chrome.tabs.get(details.tabId).catch(() => null);
-    if (child?.windowId !== recording.windowId) {
-      recording.routeError = 'The link did not open a usable tab in the recording window.';
-      return stop(recording, recording.routeError);
-    }
-    const index = recording.steps.findIndex(step => step.gestureId === link.gestureId);
-    if (index < 0) return;
-    if (isMeetingPage(link.url)) {
-      recording.routeError = 'Meeting tabs cannot be recorded as part of a walkthrough.';
-      return stop(recording, recording.routeError);
-    }
-    if (recording.tabCount === 1) {
-      for (const step of recording.steps) step.tab = 0;
-    }
-    const tab = { ref: recording.tabCount++, awaitingCommit: true };
-    recording.tabs[child.id] = tab;
-    recording.steps[index] = { type: 'open_tab', tab: source.ref, child: tab.ref,
-      selector: link.selector, url: link.url, modified: link.modified,
-      // The URL was stripped of its query and fragment after a secret; replay compares it the same way.
-      ...(link.afterSecret ? { afterSecret: true } : {}) };
-    if (child.active) selectRecordedTab(recording, tab);
-    await forgetCredential();
-    const frame = await chrome.webNavigation.getFrame({ tabId: child.id, frameId: 0 }).catch(() => null);
-    if (webUrl(frame?.url) && !isMeetingPage(frame.url) && !frame.errorOccurred) {
-      tab.documentId = frame.documentId;
-      tab.awaitingCommit = false;
-    }
+    const tab = recording?.active && recordedTab(recording, details.sourceTabId);
+    if (!tab || Date.now() - lastClickAt > 2_000) return;
+    let at = recording.steps.length - 1;
+    while (recording.steps[at]?.type === 'scroll') at--;
+    const click = recording.steps[at];
+    if (click?.type !== 'click' || click.opensTab) return;
+    const page = !isMeetingPage(details.url) && makeStep({ type: 'navigate', url: details.url, afterSecret: tab.afterSecret });
+    if (page) recording.steps[at] = page;
+    else click.opensTab = true;
+    lastClickAt = 0;
     await store(recording);
-    if (tab.documentId) void reattach({ id: recording.id, tabId: child.id, windowId: recording.windowId }, tab.documentId);
   }).catch(() => {});
 });
 
-chrome.tabs.onActivated.addListener(({ tabId, windowId }) => {
-  enqueue(async () => {
-    const recording = await getRecording();
-    const tab = recording?.active && recordedTab(recording, tabId);
-    if (!tab || recording.windowId !== windowId || tab.ref === recording.activeRef) return;
-    selectRecordedTab(recording, tab);
-    await store(recording);
-  }).catch(() => {});
+// Actions in other tabs are not recorded; the panel says so while another tab is in front.
+async function checkRecordedTabInFront() {
+  const recording = await getRecording();
+  if (!recording?.active) return;
+  const [front] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+  const elsewhere = Boolean(front) && front.id !== recording.tabId;
+  if (elsewhere === Boolean(recording.elsewhere)) return;
+  recording.elsewhere = elsewhere;
+  await store(recording);
+}
+chrome.tabs.onActivated.addListener(() => enqueue(checkRecordedTabInFront).catch(() => {}));
+chrome.windows.onFocusChanged.addListener(windowId => {
+  if (windowId !== chrome.windows.WINDOW_ID_NONE) enqueue(checkRecordedTabInFront).catch(() => {});
 });
 
 chrome.tabs.onDetached.addListener(tabId => {
@@ -575,8 +518,7 @@ chrome.tabs.onDetached.addListener(tabId => {
     await stopRun('The walkthrough tab moved to another window.', tabId);
     const recording = await getRecording();
     if (!recording?.active || !recordedTab(recording, tabId)) return;
-    recording.routeError = 'Moving a walkthrough tab to another window is unsupported.';
-    await stop(recording, recording.routeError, tabId);
+    await stop(recording, 'Recording stopped because the recorded tab moved to another window.', tabId);
   }).catch(() => {});
 });
 // Page titles after load feed the drafted playbook description.
@@ -594,16 +536,6 @@ chrome.tabs.onRemoved.addListener(tabId => {
   enqueue(async () => {
     await stopRun('The replay tab closed.', tabId);
     const recording = await getRecording();
-    const tab = recording?.active && recordedTab(recording, tabId);
-    if (!tab) return;
-    if (Object.keys(recording.tabs).length > 1) {
-      // Keep recording in the remaining tabs; the tab Chrome activates next records its own switch.
-      delete recording.tabs[tabId];
-      append(recording, { type: 'close_tab' }, tab);
-      if (recording.activeRef === tab.ref) recording.activeRef = undefined;
-      await store(recording);
-    } else {
-      await stop(recording, 'Recording tab closed.');
-    }
+    if (recording?.active && recordedTab(recording, tabId)) await stop(recording, 'Recording tab closed.');
   }).catch(() => {});
 });

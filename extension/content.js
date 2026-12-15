@@ -224,8 +224,8 @@
       }
       return field;
     };
-    const emit = (step, passwordField, link) => {
-      if (step) chrome.runtime.sendMessage({ kind: 'recorder.step', id, step, passwordField, link }).catch(() => {});
+    const emit = (step, passwordField) => {
+      if (step) chrome.runtime.sendMessage({ kind: 'recorder.step', id, step, passwordField }).catch(() => {});
     };
     const add = (type, handle) => document.addEventListener(type, event => {
       if (event.isTrusted) handle(event, event.composedPath()[0]);
@@ -277,6 +277,9 @@
       if (event.type === 'auxclick' && !newTab) return;
       if (newTab) {
         for (const field of dirty) flush(field);
+        // MIA's browser has one tab, so a link that opens a new tab is saved as opening its page here.
+        const page = makeStep({ type: 'navigate', url: anchor.href, afterSecret });
+        if (page) return emit(page);
       }
       // A label triggers a second click on its associated form control.
       if (target.control) return;
@@ -298,10 +301,9 @@
         }
       }
       lastClick = performance.now();
-      const link = newTab && { url: makeStep({ type: 'navigate', url: anchor.href, afterSecret })?.url,
-        modified, selector: shortSelector(anchor) };
-      emit(makeStep({ type: 'click', field, textEntry, preferCss: needsClickSelector(target, field), waitForTarget }),
-        undefined, link || undefined);
+      const step = makeStep({ type: 'click', field, textEntry, preferCss: needsClickSelector(target, field), waitForTarget });
+      if (step && newTab) step.opensTab = true;
+      emit(step);
     };
     add('click', click);
     add('auxclick', click);
