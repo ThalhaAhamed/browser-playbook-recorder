@@ -104,21 +104,27 @@ async function startListening(agent, source, playbookName) {
     throw new Error('Wait for the meeting tab to finish opening.');
   }
   let opened;
-  if (start) {
-    // The meeting checks pass first, so a failed Listen never leaves an extra tab behind.
-    const fresh = await chrome.tabs.create({ windowId: demo?.windowId, url: start });
-    await waitForTabLoad(fresh.id, 'The demo website did not finish loading.');
-    demo = await chrome.tabs.get(fresh.id);
-    if (!webUrl(demo.url) || isMeetingPage(demo.url)) throw new Error('Open the HTTP or HTTPS tab you want to share.');
-    opened = `Opened ${new URL(demo.url).host} as the demo tab. Share it in ${meetingPlatform(link)}.`;
+  let fresh;
+  try {
+    if (start) {
+      // The meeting checks pass first; a later failure closes the tab opened here.
+      fresh = await chrome.tabs.create({ windowId: demo?.windowId, url: start });
+      await waitForTabLoad(fresh.id, 'The demo website did not finish loading.');
+      demo = await chrome.tabs.get(fresh.id);
+      if (!webUrl(demo.url) || isMeetingPage(demo.url)) throw new Error('Open the HTTP or HTTPS tab you want to share.');
+      opened = `Opened ${new URL(demo.url).host} as the demo tab. Share it in ${meetingPlatform(link)}.`;
+    }
+    const listener = {
+      active: true, id: crypto.randomUUID(), demoTabId: demo.id, demoTitle: demo.title || 'Untitled tab', meetTabId: meeting.id,
+      code, link, documentId: frame.documentId, agentId: agent.AgentConfigID, ...(opened ? { opened } : {}),
+      playbookNames: [...new Set([...agent.Agent.playbooks, ...routes].map(playbook => playbook.name))], recent: {}
+    };
+    await attachToMeeting(listener);
+    await publishListening(listener);
+  } catch (error) {
+    if (fresh) await chrome.tabs.remove(fresh.id).catch(() => {});
+    throw error;
   }
-  const listener = {
-    active: true, id: crypto.randomUUID(), demoTabId: demo.id, demoTitle: demo.title || 'Untitled tab', meetTabId: meeting.id,
-    code, link, documentId: frame.documentId, agentId: agent.AgentConfigID, ...(opened ? { opened } : {}),
-    playbookNames: [...new Set([...agent.Agent.playbooks, ...routes].map(playbook => playbook.name))], recent: {}
-  };
-  await attachToMeeting(listener);
-  await publishListening(listener);
 }
 
 async function controlMeetLaunch(message) {

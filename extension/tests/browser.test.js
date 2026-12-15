@@ -2361,6 +2361,24 @@ for (const listenFrom of ['blank', 'meet']) {
     });
 }
 
+test('a failed Listen closes the demo tab it opened', { timeout: 45_000 }, async t => {
+  const run = await setupMeetListener(t, { listenFrom: 'blank' });
+  if (!run) return;
+  await run.press('meet-listen');
+  await waitPanelText(run.panel, '#meet-notice', 'Stopped listening.');
+  for (const page of await run.browser.pages()) if (page.url().startsWith(run.base)) await page.close();
+  await launchWorker(run, () => {
+    const executeScript = chrome.scripting.executeScript.bind(chrome.scripting);
+    chrome.scripting.executeScript = options => options.files?.includes('lib/meet.js')
+      ? Promise.reject(new Error('Fixture injection failure')) : executeScript(options);
+  });
+  await run.tab.bringToFront();
+  await run.press('meet-listen');
+  await waitPanelText(run.panel, '#meet-notice', 'Could not listen in the meeting tab.');
+  await run.panel.waitForFunction(async base => !(await chrome.tabs.query({})).some(tab => tab.url?.startsWith(base)),
+    { polling: 100 }, run.base);
+});
+
 test('Listen and Run keep their errors when the playbook has no start website', { timeout: 45_000 }, async t => {
   const run = await setupMeetListener(t);
   if (!run) return;
