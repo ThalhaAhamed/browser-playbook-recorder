@@ -31,16 +31,39 @@ const getListening = async () => (await storage.get('meetListening')).meetListen
 const getLocalRoutes = async () => (await chrome.storage.local.get(localRoutesKey))[localRoutesKey] ?? [];
 const publishListening = meetListening => storage.set({ meetListening });
 
-async function attachToMeeting(listener) {
-  const { meetTabId: tabId, documentId } = listener;
-  const [injection] = await chrome.scripting.executeScript({
+// Zoom and Teams web clients run the meeting UI, chat included, in an iframe on their own origin.
+function isMeetingFrame(value, code) {
+  const url = webUrl(value);
+  if (url?.protocol !== 'https:' || url.port) return false;
+  if (code.startsWith('zoom:')) return /^(?:[a-z0-9-]+\.)?zoom\.us$/.test(url.hostname);
+  if (code.startsWith('teams:')) return ['teams.microsoft.com', 'teams.live.com'].includes(url.hostname);
+  return url.hostname === 'meet.google.com';
+}
+
+async function attachFrame(listener, documentId) {
+  const tabId = listener.meetTabId;
+  await chrome.scripting.executeScript({
     target: { tabId, documentIds: [documentId] }, files: ['lib/meet.js'], world: 'ISOLATED', injectImmediately: true
   });
-  if (injection?.frameId !== 0) throw new Error('Could not listen in the meeting tab.');
-  const attached = await chrome.tabs.sendMessage(tabId, {
-    kind: 'meet.attach', listenerId: listener.id, names: listener.playbookNames
-  }, { documentId });
-  if (!attached) throw new Error('Could not listen in the meeting tab.');
+  return chrome.tabs.sendMessage(tabId, { kind: 'meet.attach', listenerId: listener.id, names: listener.playbookNames },
+    { documentId });
+}
+
+async function attachToMeeting(listener) {
+  if (!await attachFrame(listener, listener.documentId).catch(() => false)) {
+    throw new Error('Could not listen in the meeting tab.');
+  }
+  const frames = await chrome.webNavigation.getAllFrames({ tabId: listener.meetTabId }).catch(() => null) ?? [];
+  await Promise.all(frames.filter(frame => frame.frameId !== 0 && frame.documentId && isMeetingFrame(frame.url, listener.code))
+    .map(frame => attachFrame(listener, frame.documentId).catch(() => {})));
+}
+
+async function onMeetingFrameLoaded(details) {
+  if (details.frameId === 0) return;
+  const listener = await getListening();
+  if (listener?.active && details.tabId === listener.meetTabId && isMeetingFrame(details.url, listener.code)) {
+    await attachFrame(listener, details.documentId).catch(() => {});
+  }
 }
 
 async function startListening(agent, source) {
@@ -98,8 +121,8 @@ async function controlMeetLaunch(message) {
 async function stopListening(listener, notice = 'Stopped listening.') {
   if (!listener?.active) return;
   await publishListening({ notice });
-  void chrome.tabs.sendMessage(listener.meetTabId, { kind: 'meet.detach', listenerId: listener.id },
-    { documentId: listener.documentId }).catch(() => {});
+  // No frame target: every attached frame of the meeting tab gets the detach.
+  void chrome.tabs.sendMessage(listener.meetTabId, { kind: 'meet.detach', listenerId: listener.id }).catch(() => {});
 }
 
 async function onListeningNavigation(details, reinject) {
@@ -129,9 +152,10 @@ async function onListeningNavigation(details, reinject) {
 async function runFromMeeting({ name, listenerId }, sender) {
   const request = await enqueue(async () => {
     const listener = await getListening();
-    if (!listener?.active || listener.id !== listenerId || sender.frameId !== 0 || sender.tab?.id !== listener.meetTabId ||
-        sender.documentId !== listener.documentId || !inMeeting(sender.url, listener.code) ||
-        !listener.playbookNames.includes(name)) return;
+    const fromTop = sender.frameId === 0 && sender.documentId === listener.documentId && inMeeting(sender.url, listener.code);
+    const fromChatFrame = sender.frameId !== 0 && isMeetingFrame(sender.url, listener.code);
+    if (!listener?.active || listener.id !== listenerId || sender.tab?.id !== listener.meetTabId ||
+        !(fromTop || fromChatFrame) || !listener.playbookNames.includes(name)) return;
     if ((await getRecording())?.active) return stopListening(listener, 'Stopped listening because recording started.');
     const now = Date.now();
     if (Object.hasOwn(listener.recent, name) && now - listener.recent[name] < 10_000) return;
@@ -529,7 +553,8 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
     controlMeetLaunch(message).then(() => reply({ ok: true }), error => reply({ error: error.message }));
     return true;
   }
-  if (fromTab && message.kind === 'meet.run') {
+  // runFromMeeting checks the frame: the top meeting document or a chat frame on the platform's origin.
+  if (sender.tab && message.kind === 'meet.run') {
     runFromMeeting(message, sender).then(() => reply({ ok: true }), () => reply({ ok: false }));
     return true;
   }
@@ -713,6 +738,7 @@ function navigation(details, reinject) {
 }
 
 chrome.webNavigation.onCommitted.addListener(details => navigation(details, true));
+chrome.webNavigation.onCompleted.addListener(details => void onMeetingFrameLoaded(details));
 chrome.webNavigation.onHistoryStateUpdated.addListener(details => navigation(details, false));
 chrome.webNavigation.onReferenceFragmentUpdated.addListener(details => navigation(details, false));
 

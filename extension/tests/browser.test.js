@@ -2274,6 +2274,44 @@ for (const { platform, url, target, inApp } of [
   });
 }
 
+test('Zoom chat in a late same-origin iframe starts one run; a cross-origin iframe is ignored', { timeout: 45_000 }, async t => {
+  const run = await setupMeetListener(t, { url: 'https://app.zoom.us/wc/87150426398/join?pwd=fixturepass' });
+  if (!run) return;
+  const addFrame = src => run.meet.evaluate(src => new Promise(resolve => setTimeout(() => {
+    const frame = document.createElement('iframe');
+    frame.src = src;
+    frame.onload = resolve;
+    document.body.append(frame);
+  }, 300)), src);
+  // The web client creates the meeting iframe after joining, so the listener must attach late.
+  await addFrame('/wc/87150426398/join?ref_from=launch&from=pwa');
+  // A cross-origin frame, even on another meeting platform's origin, is never attached.
+  await addFrame('https://meet.google.com/cross-origin-chat');
+  const zoomFrame = run.meet.frames().find(frame => frame.url().includes('ref_from=launch'));
+  const crossFrame = run.meet.frames().find(frame => frame.url().includes('cross-origin-chat'));
+  await settleMeet(500);
+  await openChat(crossFrame, []);
+  await openChat(zoomFrame, []);
+  await settleMeet(400);
+  await chatRow(crossFrame, 'run other');
+  await chatRow(zoomFrame, 'run local-runner');
+  await run.status('Finished');
+  assert.equal(await clickCount(run), 1);
+  // The same command seen again, in another frame within 10 seconds, does not run twice.
+  await openChat(run.meet, []);
+  await settleMeet(400);
+  await chatRow(run.meet, 'run local-runner');
+  await chatRow(zoomFrame, 'run local-runner');
+  await settleMeet(500);
+  assert.equal(await clickCount(run), 1);
+  assert.equal(await clickCount(run, '#other'), 0);
+  await run.press('meet-listen');
+  await waitPanelText(run.panel, '#meet-notice', 'Stopped listening.');
+  await chatRow(zoomFrame, 'run other');
+  await settleMeet(500);
+  assert.equal(await clickCount(run, '#other'), 0);
+});
+
 test('listening for a pasted room requires that room to be open', { timeout: 45_000 }, async t => {
   const run = await setupMeetListener(t);
   if (!run) return;
