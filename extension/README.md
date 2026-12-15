@@ -8,6 +8,8 @@ MIA's browser runs a playbook in one tab, so recording follows only the tab wher
 
 A link that opens a new tab (`target="_blank"`, Ctrl-click, Command-click or middle-click) is saved as opening its page in the same tab. A tab that a page script opens is paired with the click just before it: a known page becomes an open step, and an unknown one keeps the click with a warning to re-record it. Preview never switches tabs. In the Agent step of the Run tab, **Refresh agents** reloads the agent list and keeps the selected agent and playbook when they are still available.
 
+**Preview pause between steps (seconds)** in the Record tab (whole seconds 0 to 10, stored locally as `previewPause`, never sent to MeetStream) waits between Preview steps only. The wait is outside each step's timeout, and Stop ends it at once.
+
 ## Build
 
 `node extension/build.mjs` copies the shared converter and playbook code from `src/core/` into `extension/core/`. Run it after every change to `src/core/`, then reload the extension in `chrome://extensions`.

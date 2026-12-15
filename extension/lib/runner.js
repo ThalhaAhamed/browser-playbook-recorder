@@ -4,6 +4,9 @@ const timeout = 5_000;
 const targetTimeout = 15_000;
 const stepTimeouts = { open: 30_000, click: targetTimeout, type: targetTimeout };
 const loginPrompt = 'Sign in on the page, then choose Continue';
+// A local Preview setting only: whole seconds to wait between steps, 0 to 10; anything else is 0.
+export const previewPauseKey = 'previewPause';
+export const previewPause = value => Number.isInteger(value) && value >= 0 && value <= 10 ? value : 0;
 export const navigationStop = 'Stopped: the tab was navigated away during the walkthrough.';
 // A page's own history.back() right after a replayed click or key press is not the user navigating away.
 const pageActions = new Map();
@@ -56,6 +59,7 @@ function stepLabel(step) {
 // Preview replays an unsaved draft in one tab; a sign-in step pauses until the user chooses Continue.
 export async function replay(run, signal, publish) {
   const { tabId, playbook, say } = run;
+  const pause = previewPause(run.pause);
   const total = playbook.steps.length;
   let progress = run.progress;
   const state = (status, message) => ({ status, message, say });
@@ -71,13 +75,29 @@ export async function replay(run, signal, publish) {
         say.push(step.text);
       } else if (await replayStep(tabId, step, next, signal) === 'pause') {
         signal.throwIfAborted();
-        return { ...state('paused', loginPrompt), resume: { tabId, playbook, index: index + 1, progress } };
+        return { ...state('paused', loginPrompt), resume: { tabId, playbook, index: index + 1, progress, pause } };
       }
+      // The pause sits between steps, outside each step's timeout; Stop ends it at once.
+      if (pause && index < total - 1) await wait(pause * 1_000, signal);
     }
     return state('finished', 'Finished');
   } catch (error) {
     return cancelledOrFailed(signal, progress, error.message, say);
   }
+}
+
+function wait(ms, signal) {
+  return new Promise((resolve, reject) => {
+    const stop = () => {
+      clearTimeout(timer);
+      reject(signal.reason);
+    };
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', stop);
+      resolve();
+    }, ms);
+    signal.addEventListener('abort', stop, { once: true });
+  });
 }
 
 export function cancelledOrFailed(signal, progress, reason, say) {

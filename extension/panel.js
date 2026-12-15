@@ -7,6 +7,7 @@ import { launchIsTerminal, launchKey, launchStatus, meetingTabsQuery, resolveMee
 // Passcodes stay out of the panel, which may be visible in a shared window.
 const shownLink = link => link.split('?')[0];
 import { convertForReview, privateWarning } from './lib/review.js';
+import { previewPause, previewPauseKey } from './lib/runner.js';
 import { availablePlaybookName, createAgentWithPlaybook, descriptionLength, descriptionLimit, descriptionTooLong,
   fitDescription, formatPlaybookName, hasMyBrowserBlock, keySetting, miaClient, removeMyBrowserSetup, restoreLastBackup, savePlaybook,
   miaPacing, setAgentPacing, toolCredentialsWarning, validMiaPacing } from './lib/save-browser.js';
@@ -236,6 +237,7 @@ function updateControls() {
   byId('preview').textContent = previewRunning ? 'Stop preview' : 'Preview';
   byId('preview').disabled = previewRunning ? runnerAction : !recording || Boolean(recording.active) ||
     conversionError || !steps.length || running || runnerAction || recordingAction || acting;
+  byId('preview-pause').disabled = running || runnerAction;
   byId('preview-continue').hidden = runner?.status !== 'paused';
   byId('preview-continue').disabled = runnerAction;
   showHint('save-hint', recording ? saveHint : '');
@@ -887,7 +889,8 @@ async function controlRunner(action, playbook) {
   runnerError = '';
   renderRunner(runner);
   try {
-    const result = await chrome.runtime.sendMessage({ kind: `runner.${action}`, ...(playbook ? { playbook } : {}) });
+    const pause = previewPause(byId('preview-pause').valueAsNumber);
+    const result = await chrome.runtime.sendMessage({ kind: `runner.${action}`, ...(playbook ? { playbook, pause } : {}) });
     if (!result?.ok) throw new Error(result?.error || 'Runner did not respond.');
   } catch (error) {
     runnerError = error.message;
@@ -1048,6 +1051,11 @@ byId('preview').addEventListener('click', () => {
   void controlRunner('start', { name: 'preview', description: '', steps });
 });
 byId('preview-continue').addEventListener('click', () => controlRunner('continue'));
+byId('preview-pause').addEventListener('change', event => {
+  const pause = previewPause(event.target.valueAsNumber);
+  event.target.value = String(pause);
+  void storage.set({ [previewPauseKey]: pause });
+});
 document.addEventListener('visibilitychange', refreshVisibleMeetStatus);
 window.addEventListener('focus', refreshVisibleMeetStatus);
 meetSource.addEventListener('change', () => {
@@ -1132,6 +1140,7 @@ chrome.storage.onChanged.addListener((changes, area) => {
 });
 
 const initial = await chrome.storage.session.get(['recording', 'runner']);
+byId('preview-pause').value = String(previewPause((await storage.get(previewPauseKey))[previewPauseKey]));
 renderSavedPlaybooks();
 if (initial.recording?.active) selectMode(byId('show-record'));
 renderRecording(initial.recording);

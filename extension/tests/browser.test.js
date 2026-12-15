@@ -1380,6 +1380,90 @@ test('a recorded dropdown choice replays as keyboard steps and fires change', { 
   assert.deepEqual(await replayed.evaluate(() => [document.getElementById('dropdown').value, document.title]), ['2', 'changed 2']);
 });
 
+const pausePage = async () => `<!doctype html><title>Pause</title>
+  <script>window.clicks = [];</script>
+  <button id="a" onclick="clicks.push(Date.now())">A</button>
+  <button id="b" onclick="clicks.push(Date.now())">B</button>`;
+
+// A stopped three-step recording (open, click, click) for Preview, with the pause field set as a person would.
+async function pausedPreview(t, seconds) {
+  const run = await setupRunner(t, [{ type: 'open', url: '/' }], pausePage);
+  if (!run) return;
+  const { panel, base, press } = run;
+  await press('show-record');
+  await panel.evaluate(base => chrome.storage.session.set({ recording: { id: 'paused-preview', active: false, steps: [
+    { type: 'navigate', url: base + '/' },
+    { type: 'click', selectors: [['button#a']], offsetX: 1, offsetY: 1 },
+    { type: 'click', selectors: [['button#b']], offsetX: 1, offsetY: 1 }] } }), base);
+  await panel.waitForSelector('#preview:enabled', storedStep);
+  await panel.evaluate(seconds => {
+    const field = document.getElementById('preview-pause');
+    field.value = String(seconds);
+    field.dispatchEvent(new Event('change'));
+  }, seconds);
+  await panel.waitForFunction(async seconds => (await chrome.storage.local.get('previewPause')).previewPause === seconds,
+    storedStep, seconds);
+  return run;
+}
+
+test('Preview waits the chosen pause between steps, none after the last, and locks the field while running', { timeout: 45_000 }, async t => {
+  const run = await pausedPreview(t, 2);
+  if (!run) return;
+  const { browser, panel, tab } = run;
+  const started = Date.now();
+  await run.press('preview');
+  await panel.waitForSelector('#preview-pause:disabled', storedStep);
+  await panel.waitForFunction(() => document.querySelector('#preview-status').textContent.includes('Finished'), { polling: 50, timeout: 15_000 });
+  const finished = Date.now();
+  const replayed = (await browser.pages()).at(-1);
+  assert.notEqual(replayed, tab);
+  const clicks = await replayed.evaluate(() => window.clicks);
+  assert.equal(clicks.length, 2);
+  // Two pauses of 2 s sit between the three steps.
+  assert.ok(clicks[0] - started >= 2_000, `First click after ${clicks[0] - started} ms.`);
+  assert.ok(clicks[1] - clicks[0] >= 2_000, `Clicks ${clicks[1] - clicks[0]} ms apart.`);
+  assert.ok(finished - started >= 4_000);
+  assert.ok(finished - clicks[1] < 1_500, `Finished ${finished - clicks[1]} ms after the last step.`);
+  assert.equal(await panel.$eval('#preview-pause', field => field.disabled), false);
+});
+
+test('Stop during a Preview pause stops at once', { timeout: 45_000 }, async t => {
+  const run = await pausedPreview(t, 10);
+  if (!run) return;
+  const { browser, panel, base } = run;
+  await run.press('preview');
+  // The open step has loaded the page, so the run now sits in its 10 s pause.
+  await panel.waitForFunction(async () => (await chrome.storage.session.get('runner')).runner?.status === 'running', storedStep);
+  let replayed;
+  const deadline = Date.now() + 10_000;
+  while (!replayed && Date.now() < deadline) {
+    for (const page of await browser.pages()) if (page.url().startsWith(base)
+      && await page.evaluate(() => document.readyState === 'complete' && Array.isArray(window.clicks)).catch(() => false)) replayed = page;
+    if (!replayed) await new Promise(resolve => setTimeout(resolve, 50));
+  }
+  assert.ok(replayed, 'Preview opened the page.');
+  await new Promise(resolve => setTimeout(resolve, 500));
+  const stopped = Date.now();
+  await run.press('preview');
+  await panel.waitForFunction(async () => (await chrome.storage.session.get('runner')).runner?.status === 'stopped', { polling: 20, timeout: 5_000 });
+  assert.ok(Date.now() - stopped < 500, `Stopped after ${Date.now() - stopped} ms.`);
+  assert.deepEqual(await replayed.evaluate(() => window.clicks), []);
+});
+
+test('an invalid stored Preview pause shows as 0', { timeout: 45_000 }, async t => {
+  const run = await setupRunner(t, [{ type: 'open', url: '/' }], pausePage);
+  if (!run) return;
+  const { panel } = run;
+  // A valid value is read back, so the 0s below come from validation, not the field's default.
+  for (const [stored, shown] of [[4, '4'], ['3', '0'], [4, '4'], [2.5, '0'], [4, '4'], [11, '0'], [4, '4'], [-1, '0']]) {
+    await panel.evaluate(stored => chrome.storage.local.set({ previewPause: stored }), stored);
+    await panel.reload();
+    // Agents load after the panel has read the pause.
+    await panel.waitForSelector('#run-agent option[value="fixture-agent"]', storedStep);
+    await panel.waitForFunction(shown => document.getElementById('preview-pause').value === shown, storedStep, shown);
+  }
+});
+
 test('each dropdown that falls back under the step limit shows the note on its step, and the banner counts them', { timeout: 45_000 }, async t => {
   const run = await setupRunner(t, [{ type: 'open', url: '/' }], dropdownPage);
   if (!run) return;

@@ -3,7 +3,7 @@ import { clearCredential, credentialKey, keepCredential, loginNamePattern, logIn
 import { launchKey, meetingTabsQuery, refreshMeetingStatus, resolveMeeting, sendToMeeting } from './lib/meet-launch.js';
 import { validatePlaybook, webUrl } from './core/playbook.js';
 import { assertOutsideMeeting, cancelledOrFailed, isMeetingPage, navigationStop, pageActionInFlight, recentPageAction,
-  replay } from './lib/runner.js';
+  previewPause, replay } from './lib/runner.js';
 import { keySetting } from './lib/save-browser.js';
 import { removeRetiredData } from './lib/retired-data.js';
 
@@ -76,7 +76,7 @@ async function beginRun(run) {
 }
 
 // Preview replays the unsaved draft. One that opens its own website starts in a new tab.
-async function startRun(playbook) {
+async function startRun(playbook, pause) {
   if ((await getRecording())?.active) throw new Error('Stop the current recording first.');
   if (activeRun || (await runnerState())?.status === 'paused') throw new Error('Stop the current run first.');
   const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
@@ -84,10 +84,10 @@ async function startRun(playbook) {
   validatePlaybook(playbook);
   if (playbook.steps[0].type === 'open') {
     const fresh = await chrome.tabs.create({ windowId: tab?.windowId, url: 'about:blank' });
-    return beginRun({ tabId: fresh.id, playbook, index: 0, say: [] });
+    return beginRun({ tabId: fresh.id, playbook, index: 0, say: [], pause: previewPause(pause) });
   }
   if (!webUrl(tab?.url)) throw new Error('Open an HTTP or HTTPS page to run a playbook.');
-  await beginRun({ tabId: tab.id, playbook, index: 0, say: [] });
+  await beginRun({ tabId: tab.id, playbook, index: 0, say: [], pause: previewPause(pause) });
 }
 
 async function continueRun() {
@@ -322,7 +322,7 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
     return true;
   }
   if (fromPanel && ['runner.start', 'runner.stop', 'runner.continue'].includes(message.kind)) {
-    enqueue(() => message.kind === 'runner.start' ? startRun(message.playbook)
+    enqueue(() => message.kind === 'runner.start' ? startRun(message.playbook, message.pause)
       : message.kind === 'runner.continue' ? continueRun() : stopRun('Stopped'))
       .then(() => reply({ ok: true }), error => reply({ error: error.message }));
     return true;

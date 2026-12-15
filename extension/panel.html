@@ -182,6 +182,10 @@
             <ul id="report-lines"></ul>
           </details>
           <div class="field-group">
+            <label>Preview pause between steps (seconds)
+              <input class="input" id="preview-pause" type="number" value="0" min="0" max="10" step="1" aria-describedby="preview-pause-help">
+            </label>
+            <small id="preview-pause-help">Slows down Preview only. To slow Mia down, use Pacing in the Run tab.</small>
             <button class="btn" id="preview" type="button" aria-describedby="preview-status" disabled>Preview</button>
             <button class="btn" id="preview-continue" type="button" hidden>Continue</button>
             <p id="preview-status" role="status" data-state="neutral"></p>

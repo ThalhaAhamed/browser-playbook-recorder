@@ -52,6 +52,7 @@ Use the **Run a playbook** and **Record a playbook** tabs to switch workflows. Y
 4. Click **Stop**. To throw the recording away instead, click **Discard recording**.
 5. Review **Playbook steps**. You can edit, delete or reorder steps, and **Add Say step** adds a line for Mia to say.
 6. Click **Preview** to replay the unsaved steps in this browser, in a new tab. Progress shows under the button, and **Stop preview** ends it. If it pauses at a sign-in page, sign in yourself and click **Continue**. Nothing is saved or sent to MeetStream, so you can fix a step and preview again.
+   To watch each step, set **Preview pause between steps (seconds)** (0 to 10, default 0) before you click Preview. It slows down Preview only; to slow Mia down, use Pacing in the Run tab.
 
 Video player steps replay too: a click on the timeline (recorded as a time such as "0:39") jumps the video to that time. Chrome does not let a replayed click start playback with sound or enter fullscreen, so **Pause** with nothing playing and **Exit fullscreen** outside fullscreen count as done.
 
