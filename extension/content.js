@@ -28,6 +28,21 @@
         const selector = `${tag}[${attribute}=${CSS.escape(value)}]`;
         if (unique(selector)) return selector;
       }
+      // Icon-only controls (a video's play button) have no text; their label or own class finds them
+      // in MIA's browser where a long position path does not. A toggle's label flips (Pause/Play), so it is skipped.
+      // A page link keeps its position path, which the converter turns into opening its page (hover menus).
+      const pageLink = element.matches('a[href]:not([href^="#"], [href^="javascript:" i])');
+      const label = element.getAttribute('aria-label');
+      if (!pageLink && label && !/[\x00-\x1f\x7f]/.test(label) && !element.matches('[aria-pressed], [aria-expanded]')) {
+        const selector = `${tag}[aria-label="${label.replace(/["\\]/g, '\\$&')}"]`;
+        if (unique(selector)) return selector;
+      }
+      for (const name of pageLink ? [] : element.classList) {
+        // State (is-active), framework (w-inline-block) and generated (css-1x2y) classes change between loads.
+        if (/\d|^(?:w|is|has)-|(?:^|[-_])(?:active|current|selected|open|shown?|hidden|hover|focus|disabled|checked|playing|paused)$/i.test(name)) continue;
+        const selector = `${tag}.${CSS.escape(name)}`;
+        if (unique(selector)) return selector;
+      }
     }
     if (unique(tag)) return tag;
     const parts = [];

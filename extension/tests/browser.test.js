@@ -392,6 +392,86 @@ test('records and replays a dashboard with client-side routing, late controls an
     assert.equal(await fixture.$eval(edit.selector, element => element.closest('tr').rowIndex), 1);
   });
 
+test('records icon-only video controls by their class or label, not their position, and replays them',
+  { timeout: 45_000 }, async t => {
+    const loaded = await launchExtension(t);
+    if (!loaded) return;
+    const { browser, extensionId } = loaded;
+    // Modeled on dreamteam.ai/product: a Pause/Play toggle and a replay link, both icon-only with href="#".
+    // A page link with a unique class but a repeated href keeps its position path, so it still converts to open.
+    const html = `<!doctype html><meta charset="utf-8"><title>Demo</title>
+      <style>[role=button] { display: inline-block; width: 30px; height: 30px; background: #333 }</style>
+      <nav><a href="/other">Other</a><a href="/next" class="nav_link">Next</a></nav>
+      <section><a href="#" class="w-inline-block">Top</a></section>
+      <section><div class="walk_stage">
+        <a role="button" aria-label="Pause" aria-pressed="false" href="#" class="walk_pause w-inline-block"><img alt=""></a>
+        <a role="button" aria-label="Play this again" href="#" class="w-inline-block"><img alt=""></a>
+        <output id="state">playing</output><output id="replays">0</output>
+      </div></section>
+      <footer><a href="/next">Next</a></footer>
+      <script>
+        const toggle = document.querySelector('.walk_pause');
+        toggle.addEventListener('click', event => {
+          event.preventDefault();
+          const paused = toggle.getAttribute('aria-pressed') !== 'true';
+          toggle.setAttribute('aria-pressed', paused);
+          toggle.setAttribute('aria-label', paused ? 'Play' : 'Pause');
+          state.value = paused ? 'paused' : 'playing';
+        });
+        document.querySelector('[aria-label="Play this again"]').addEventListener('click', event => {
+          event.preventDefault();
+          replays.value = Number(replays.value) + 1;
+        });
+      </script>`;
+    const server = createServer((_request, response) => {
+      response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }).end(html);
+    });
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    t.after(() => {
+      server.close();
+      server.closeAllConnections();
+    });
+    const url = `http://127.0.0.1:${server.address().port}/`;
+    const panel = await browser.newPage();
+    await panel.goto(`chrome-extension://${extensionId}/panel.html`);
+    const fixture = await browser.newPage();
+    await fixture.goto(url);
+    await fixture.bringToFront();
+    assert.deepEqual(await panel.evaluate(() => chrome.runtime.sendMessage({ kind: 'recorder.start' })), { ok: true });
+
+    await fixture.click('.walk_pause');
+    await fixture.click('[aria-label="Play this again"]');
+    await panel.waitForFunction(async () => (await chrome.storage.session.get('recording')).recording.steps
+      .filter(step => step.type === 'click').length === 2, { polling: 50, timeout: 5_000 });
+    await fixture.click('.nav_link');
+    await panel.waitForFunction(async () => (await chrome.storage.session.get('recording')).recording.steps
+      .some(step => step.type === 'navigate' && step.url.endsWith('/next')), { polling: 50, timeout: 5_000 });
+    assert.deepEqual(await panel.evaluate(() => chrome.runtime.sendMessage({ kind: 'recorder.stop' })), { ok: true });
+    const { steps, report } = await panel.evaluate(async () => {
+      const { recording } = await chrome.storage.session.get('recording');
+      const { convertForReview } = await import(chrome.runtime.getURL('lib/review.js'));
+      return convertForReview(recording);
+    });
+    assert.deepEqual(steps, [
+      { type: 'open', url },
+      { type: 'click', selector: 'a.walk_pause' },
+      { type: 'click', selector: 'a[aria-label="Play this again"]' },
+      { type: 'open', url: url + 'next' }
+    ]);
+    assert.equal(report.some(line => line.includes('position')), false);
+    steps.pop();
+
+    const replay = await browser.newPage();
+    const messages = [];
+    const passed = await checkPlaybook({ name: 'video', description: 'Pause and replay the demo', steps }, {
+      launch: async () => ({ newPage: async () => replay, close: async () => {} }),
+      log: message => messages.push(message)
+    });
+    assert.equal(passed, true, messages.join('\n'));
+    assert.deepEqual(await replay.evaluate(() => [state.value, replays.value]), ['paused', '1']);
+  });
+
 async function startReportsRecording(t) {
   const loaded = await launchExtension(t);
   if (!loaded) return;

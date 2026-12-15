@@ -4,7 +4,7 @@ import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'n
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
-import { dropdownFallbackWarning, mapRecording } from '../src/core/convert.js';
+import { dropdownFallbackWarning, mapRecording, positionWarning } from '../src/core/convert.js';
 import { maxSteps } from '../src/core/playbook.js';
 
 const fixture = name => JSON.parse(readFileSync(new URL('./fixtures/' + name + '.json', import.meta.url), 'utf8'));
@@ -214,6 +214,34 @@ test('a positional form submit that navigates stays a click', () => {
     { type: 'navigate', url: 'https://example.com/done', fromClick: true }
   ] }, flags);
   assert.deepEqual(playbook.steps.map(step => step.type), ['open', 'click']);
+});
+
+test('an icon-only play toggle saved by its own class is a plain click without a warning', () => {
+  // dreamteam.ai/product: <a role=button aria-label="Pause" aria-pressed href="#" class="product-walk_pause w-inline-block">
+  const { playbook, report } = mapRecording({ title: 'video', steps: [
+    { type: 'navigate', url: 'https://www.dreamteam.ai/product' },
+    { type: 'click', selectors: [['aria/Play'], ['a.product-walk_pause']], preferCss: true },
+    { type: 'click', selectors: [['aria/Play this again'], ['a[aria-label="Play this again"]']], preferCss: true }
+  ] }, flags);
+  assert.deepEqual(playbook.steps.slice(1), [
+    { type: 'click', selector: 'a.product-walk_pause' },
+    { type: 'click', selector: 'a[aria-label="Play this again"]' }
+  ]);
+  assert.deepEqual(report.slice(1), ['2. click — converted', '3. click — converted']);
+});
+
+test('a click saved only by its position on the page warns that MIA may not find it', () => {
+  const { playbook, report } = mapRecording({ title: 'video', steps: [
+    { type: 'navigate', url: 'https://www.dreamteam.ai/product' },
+    { type: 'click', selectors: [['aria/Play'], ['section:nth-of-type(3) > div > a:nth-of-type(1)']], preferCss: true },
+    { type: 'click', selectors: [['aria/Go'], ['text/Go'], ['section:nth-of-type(3) > button']] }
+  ] }, flags);
+  assert.deepEqual(playbook.steps.slice(1), [
+    { type: 'click', selector: 'section:nth-of-type(3) > div > a:nth-of-type(1)' },
+    { type: 'click', text: 'Go' }
+  ]);
+  assert.equal(report[1], '2. click — converted — ' + positionWarning);
+  assert.equal(report[2], '3. click — converted');
 });
 
 test('a native dropdown choice becomes click, Home, ArrowDown and Enter, merging the clicks that opened it', () => {
