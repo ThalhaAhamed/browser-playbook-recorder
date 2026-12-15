@@ -2263,12 +2263,17 @@ test('clears the listening setup warning after selecting another agent', { timeo
 
 const teamsLink = 'https://teams.microsoft.com/l/meetup-join/19%3ameeting_NjQ4ZGQ3YTEtZmFrZS1maXh0dXJl%40thread.v2/0' +
   '?context=' + encodeURIComponent(JSON.stringify({ Tid: '11111111-2222-3333-4444-555555555555' }));
+// Matches the live Teams client: the Leave button sits in the top document's "Calling controls" group.
 const addTeamsCallControls = page => page.evaluate(() => {
+  const group = document.createElement('div');
+  group.id = 'horizontalEnd';
+  group.setAttribute('role', 'group');
+  group.setAttribute('aria-label', 'Calling controls');
   const leave = document.createElement('button');
-  leave.setAttribute('data-tid', 'hangup-main-btn');
-  leave.setAttribute('aria-label', 'Leave (Ctrl+Shift+H)');
+  leave.id = 'hangup-button';
   leave.textContent = 'Leave';
-  document.body.append(leave);
+  group.append(leave);
+  document.body.append(group);
 });
 // Fires the listening check now instead of waiting for the one-minute alarm.
 const checkListeningNow = run => launchWorker(run, () => chrome.alarms.create('meet-listen-check', { when: Date.now() }));
@@ -2331,7 +2336,7 @@ for (const { platform, url, target, inApp } of [
     target: 'Zoom: https://zoom.us/j/87150426398', inApp: '/wc/87150426398/join?pwd=fixturepass' },
   { platform: 'Microsoft Teams', url: teamsLink,
     target: 'Microsoft Teams: https://teams.microsoft.com/l/meetup-join/19%3Ameeting_NjQ4ZGQ3YTEtZmFrZS1maXh0dXJl%40thread.v2/0',
-    inApp: '/v2/?meetingjoin=true' }
+    inApp: '/v2/meet/meet-now' }
 ]) {
   test(`${platform} web client chat starts the demo and its tab is never used as the demo`, { timeout: 45_000 }, async t => {
     const run = await setupMeetListener(t, { url });

@@ -45,20 +45,20 @@ const listenAlarm = 'meet-listen-check';
 const idleLimit = 3 * 60 * 60_000;
 const leftMeetingGrace = 60_000;
 
-// Teams can drop the meeting id from its URL after joining; visible call controls show the meeting is still on.
-// shortcut: guessed Teams markers (Leave / hang-up buttons); update them if the live client uses others.
+// Teams drops the meeting id from its URL after joining (teams.live.com/v2/meet/meet-now), so the call's
+// Leave button in the top document shows the meeting is still on (live client: #hangup-button in "Calling controls").
 function teamsCallControls() {
-  const controls = '[data-tid*="hangup" i], [id*="hangup" i], button[aria-label^="Leave" i], button[title^="Leave" i], ' +
-    'button[aria-label^="Hang up" i]';
+  const controls = '#hangup-button, [role="group"][aria-label="Calling controls" i], [data-tid*="hangup" i]';
   return [...document.querySelectorAll(controls)].some(element => element.getClientRects().length > 0);
 }
 
-// A Teams tab is in the meeting while a frame URL carries the meeting id or a Teams frame shows call controls.
+// A Teams tab is in the meeting while a frame URL carries the meeting id or its top document shows the call controls.
 async function meetingActive({ code, meetTabId }) {
   if (!code.startsWith('teams:')) return true;
   const frames = await chrome.webNavigation.getAllFrames({ tabId: meetTabId }).catch(() => null) ?? [];
   if (frames.some(frame => meetingCode(frame.url) === code)) return true;
-  const documentIds = frames.filter(frame => frame.documentId && isMeetingFrame(frame.url, code)).map(frame => frame.documentId);
+  const documentIds = frames.filter(frame => frame.frameId === 0 && frame.documentId && isMeetingFrame(frame.url, code))
+    .map(frame => frame.documentId);
   if (!documentIds.length) return false;
   const results = await chrome.scripting.executeScript({ target: { tabId: meetTabId, documentIds }, func: teamsCallControls })
     .catch(() => []);
