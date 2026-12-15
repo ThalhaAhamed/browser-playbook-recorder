@@ -242,7 +242,10 @@ async function saveStartWebsite() {
       });
     } else {
       const id = runAgent.value;
-      await navigator.locks.request(`mia-agent:${id}`, async () => {
+      // The worker takes the local routes lock to start a run or listening, so holding it through the
+      // PUT and read-back keeps both from starting until this save ends.
+      await navigator.locks.request(localRoutesKey, () => navigator.locks.request(`mia-agent:${id}`, async () => {
+        await assertIdle('changing the start website');
         const api = await client();
         const current = (await api.get(id)).Agent?.playbooks?.find(item => item?.name === playbook.name);
         if (!current) throw new Error('This playbook is no longer on the agent. Refresh agents and try again.');
@@ -260,7 +263,7 @@ async function saveStartWebsite() {
             return confirmed;
           }
         });
-      });
+      }));
       await refreshAgents(true);
     }
     setStatus('start-url-status', 'Start website saved.', 'success');

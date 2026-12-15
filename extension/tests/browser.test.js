@@ -2638,6 +2638,49 @@ test('Start website edits only the first step of an agent playbook, after confir
     [{ type: 'open', url: 'https://example.test/other-start' }, { type: 'click', selector: '#other' }]);
 });
 
+test('a run started during a slow agent Start website save waits until the save ends', { timeout: 45_000 }, async t => {
+  const run = await setupRunner(t, [{ type: 'open', url: '/start' }, { type: 'click', selector: '#go' }],
+    () => '<title>Start fixture</title><button id="go">Go</button>', { allowSetup: true });
+  if (!run) return;
+  const { panel, tab, base } = run;
+  // Hold the agent PUT open and log when it and the run start finish.
+  await panel.evaluate(() => {
+    const answer = globalThis.fetch;
+    globalThis.order = [];
+    globalThis.fetch = async (url, options) => {
+      if (options?.method !== 'PUT') return answer(url, options);
+      order.push('put');
+      await new Promise(resolve => { globalThis.releasePut = resolve; });
+      const response = await answer(url, options);
+      order.push('put done');
+      return response;
+    };
+  });
+  await panel.bringToFront();
+  await panel.$eval('#start-url', input => {
+    input.value = 'https://example.test/new-start';
+    input.dispatchEvent(new Event('input'));
+  });
+  await run.press('start-save');
+  await panel.waitForSelector('#confirm[open]');
+  await panel.$eval('#confirm-action', button => button.click());
+  await panel.waitForFunction(() => globalThis.releasePut, storedStep);
+  // A forced start, as from a second panel: the worker must not begin it mid-save.
+  await tab.bringToFront();
+  await panel.evaluate(playbook => {
+    chrome.runtime.sendMessage({ kind: 'runner.start', playbook }).then(reply => order.push('run ' + JSON.stringify(reply)));
+  }, { name: 'local-runner', description: 'Offline runner test', steps: [{ type: 'open', url: base + '/start' }, { type: 'click', selector: '#go' }] });
+  await settleMeet(1_000);
+  assert.deepEqual(await panel.evaluate(() => order), ['put']);
+  assert.equal(await panel.evaluate(async () => (await chrome.storage.session.get('runner')).runner?.status), undefined);
+  await panel.evaluate(() => globalThis.releasePut());
+  await waitPanelText(panel, '#start-url-status', 'Start website saved.');
+  await panel.waitForFunction(() => order.length === 3, storedStep);
+  assert.deepEqual(await panel.evaluate(() => order), ['put', 'put done', 'run {"ok":true}']);
+  await run.status('Finished');
+  assert.equal((await savedAgent(panel)).Agent.playbooks[0].steps[0].url, 'https://example.test/new-start');
+});
+
 test('Start website saves a My Browser route locally and is locked while a run is active', { timeout: 45_000 }, async t => {
   const run = await setupRunner(t, [{ type: 'click', selector: '#slow' }],
     () => '<title>Route fixture</title><p>No target here</p>');

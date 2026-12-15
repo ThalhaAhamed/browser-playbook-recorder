@@ -655,14 +655,13 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
   const fromPanel = sender.url === panel;
   const fromTab = sender.tab && sender.frameId === 0;
   if (fromPanel && ['meet.start', 'meet.stop'].includes(message.kind)) {
-    enqueue(async () => {
-      // Starting takes the local routes lock, so a panel edit's idle check and write cannot interleave with it.
-      if (message.kind === 'meet.start') {
-        return navigator.locks.request(localRoutesKey,
-          () => startListening(message.agent, message.source ?? { kind: 'open' }, message.playbookName));
-      }
-      return stopListening(await getListening());
-    }).then(() => reply({ ok: true }), error => reply({ error: error.message }));
+    // Starting waits for the local routes lock before queueing, so a panel save's idle check and writes
+    // (an agent save's PUT included) cannot interleave with it, and Stop is not held up meanwhile.
+    (message.kind === 'meet.start'
+      ? navigator.locks.request(localRoutesKey, () => enqueue(
+        () => startListening(message.agent, message.source ?? { kind: 'open' }, message.playbookName)))
+      : enqueue(async () => stopListening(await getListening())))
+      .then(() => reply({ ok: true }), error => reply({ error: error.message }));
     return true;
   }
   if (fromPanel && ['meet.launch', 'meet.launchStatus'].includes(message.kind)) {
@@ -675,14 +674,11 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
     return true;
   }
   if (fromPanel && ['runner.start', 'runner.stop', 'runner.continue'].includes(message.kind)) {
-    enqueue(() => {
-      if (message.kind === 'runner.start') {
-        return navigator.locks.request(localRoutesKey,
-          () => startRun(message.playbook, message.routeName, message.preview, message.agentId, message.logins));
-      }
-      if (message.kind === 'runner.continue') return continueRun();
-      return stopRun('Stopped');
-    }).then(() => reply({ ok: true }), error => reply({ error: error.message }));
+    (message.kind === 'runner.start'
+      ? navigator.locks.request(localRoutesKey, () => enqueue(
+        () => startRun(message.playbook, message.routeName, message.preview, message.agentId, message.logins)))
+      : enqueue(() => message.kind === 'runner.continue' ? continueRun() : stopRun('Stopped')))
+      .then(() => reply({ ok: true }), error => reply({ error: error.message }));
     return true;
   }
   if (fromPanel && message.kind === 'vault.remember') {
