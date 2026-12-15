@@ -1474,6 +1474,47 @@ test('save destination shows before recording and Preview replays the unsaved dr
     assert.equal(await panel.$eval('#save-fields', node => node.hidden), false);
   });
 
+const dropdownPage = () => `<title>Dropdown</title>
+  <select id="dropdown" onchange="document.title = 'changed ' + this.value">
+    <option value="" disabled selected>Please select an option</option>
+    <option value="1">Option 1</option>
+    <option value="2">Option 2</option>
+  </select>`;
+
+test('a recorded dropdown choice replays by its option label and fires change', { timeout: 45_000 }, async t => {
+  const run = await setupRunner(t, [{ type: 'say', text: 'Unused' }], dropdownPage);
+  if (!run) return;
+  const { browser, panel, tab } = run;
+  await tab.bringToFront();
+  await run.press('record');
+  await panel.waitForFunction(() => document.querySelector('#recording-status').textContent.startsWith('Recording one tab'), storedStep);
+  // Real keyboard input: the recorder ignores synthetic events. ArrowDown picks the first enabled option.
+  await tab.focus('#dropdown');
+  await tab.keyboard.press('ArrowDown');
+  await tab.waitForFunction(() => document.title === 'changed 1', { polling: 100 });
+  await run.press('stop');
+  await panel.waitForSelector('#preview:enabled', storedStep);
+  assert.deepEqual(await panel.evaluate(async () => (await chrome.storage.session.get('recording')).recording.steps
+    .filter(step => step.type === 'change').map(step => step.value)), ['Option 1']);
+  assert.equal(await panel.$eval('#dropdown-warning', node => node.hidden), false);
+  await run.press('preview');
+  await panel.waitForFunction(() => document.querySelector('#preview-status').textContent.includes('Finished'), storedStep);
+  const replayed = (await browser.pages()).at(-1);
+  assert.notEqual(replayed, tab);
+  assert.deepEqual(await replayed.evaluate(() => [document.getElementById('dropdown').value, document.title]), ['1', 'changed 1']);
+});
+
+test('a paced dropdown step picks its option, and a missing option stops with a clear error', { timeout: 45_000 }, async t => {
+  const run = await setupRunner(t, [
+    { type: 'type', selector: '#dropdown', text: 'Option 1' },
+    { type: 'type', selector: '#dropdown', text: 'Nope' }
+  ], dropdownPage, { useDefaultPacing: true });
+  if (!run) return;
+  await run.press('run-start');
+  await run.status('Could not find the option "Nope" in that dropdown.');
+  assert.deepEqual(await run.tab.evaluate(() => [document.getElementById('dropdown').value, document.title]), ['1', 'changed 1']);
+});
+
 const meetingUrl = 'https://meet.google.com/abc-defg-hij';
 const meetingWarning = 'Switch to the tab you want to share, not the meeting tab.';
 

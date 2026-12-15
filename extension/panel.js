@@ -1,4 +1,5 @@
 import { validatePlaybook, webUrl } from './core/playbook.js';
+import { dropdownWarning } from './core/convert.js';
 import { addPageSays, draftDescription, nextDescription } from './lib/describe.js';
 import { hasSignIn, loginNamePattern, newLoginFor, referencedLogins, singleSignIn } from './lib/logins.js';
 import { flattenRecording, localRoutesKey, reviewRoute, validateRoute } from './lib/local-routes.js';
@@ -721,6 +722,8 @@ function renderReview() {
   const hasPrivate = !localRecording() && lines.some(line => /cloud browser may not reach/i.test(line));
   byId('private-warning').hidden = !hasPrivate;
   byId('private-warning').textContent = privateWarning;
+  // Saving stays allowed; the warning only matters for playbooks MIA's browser runs.
+  byId('dropdown-warning').hidden = localRecording() || !lines.some(line => line.includes(dropdownWarning));
   renderSteps();
 }
 

@@ -24,12 +24,14 @@ test('maps supported Recorder steps and reports every input in order', () => {
     { type: 'wait_for', text: 'Ready', timeout_ms: 1234 },
     { type: 'wait_for', selector: '#result' },
     { type: 'wait_for', selector: '#done' },
+    { type: 'type', selector: 'select#size', text: 'large' },
     { type: 'scroll', direction: 'up', amount: 'line' }
   ]);
   assert.equal(report.length, recording.steps.length);
   assert.match(report[0], /dropped — Viewport/);
   for (const index of [3, 8, 9, 11, 13, 14, 16]) assert.match(report[index], /— merged/);
-  for (const index of [6, 20, 21, 22, 23, 24, 25, 26, 27, 28, 30]) {
+  assert.match(report[25], /— converted — MIA's browser has not been verified choosing dropdown options/);
+  for (const index of [6, 20, 21, 22, 23, 24, 26, 27, 28, 30]) {
     assert.match(report[index], /— dropped-with-warning/);
   }
 });
@@ -188,4 +190,20 @@ test('opens the destination of a navigating link click that is only identified b
     { type: 'open', url: 'https://example.com/webcasts' },
     { type: 'click', selector: 'nav > div > a:nth-of-type(3)' }
   ]);
+});
+
+test('a native select choice becomes a type step with the option label; custom dropdowns are still dropped', () => {
+  const { playbook, report } = mapRecording({ steps: [
+    { type: 'navigate', url: 'https://example.com/dropdown' },
+    { type: 'change', selectors: [['aria/Choose[role="combobox"]'], ['select#dropdown']], value: 'Option 1' },
+    { type: 'change', selectors: [['div[role=combobox]']], value: 'Custom' },
+    { type: 'change', selectors: [['select#empty']], value: '' }
+  ] }, flags);
+  assert.deepEqual(playbook.steps, [
+    { type: 'open', url: 'https://example.com/dropdown' },
+    { type: 'type', selector: 'select#dropdown', text: 'Option 1' }
+  ]);
+  assert.match(report[1], /converted — MIA's browser has not been verified choosing dropdown options/);
+  assert.match(report[2], /dropped-with-warning — Select changes are unsupported\./);
+  assert.match(report[3], /dropped-with-warning — Expected a dropdown choice\./);
 });

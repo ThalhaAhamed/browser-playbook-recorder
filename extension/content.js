@@ -228,7 +228,9 @@
         return makeStep({ type: 'change', field });
       }
       if (element.matches('input[type=file], input[type=hidden]')) return;
-      const value = element.isContentEditable ? element.innerText : element.value;
+      // A dropdown choice is kept as the option's visible label, which replay matches first.
+      const value = element.isContentEditable ? element.innerText
+        : element.matches('select:not([multiple])') ? (element.selectedOptions[0]?.label ?? element.value).trim() : element.value;
       if (element.matches(usernameFields)) {
         username = value;
         usernameInput = element;

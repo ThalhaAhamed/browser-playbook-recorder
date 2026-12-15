@@ -291,6 +291,7 @@ async function replayStep(tabId, step, next, signal, paced, windowId, allowAi = 
     else restorePageAction(tabId, previousAction);
     if (injection?.result === 'http-error') throw new Error('The page returned an HTTP error.');
     if (injection?.result === 'invalid-selector') throw new Error('Invalid selector: ' + step.selector);
+    if (injection?.result === 'missing-option') throw new Error(`Could not find the option "${step.text}" in that dropdown.`);
     if (injection?.result === 'invalid-link') throw new Error('The link to the next walkthrough tab changed.');
     if (!injection?.result) {
       if (login) return 'pause';
@@ -769,6 +770,23 @@ function actOnPage(step, next, presentation, remembered, loginSubmitted, healing
     }
     case 'type': {
       const field = target;
+      if (field instanceof HTMLSelectElement) {
+        // A dropdown choice: the option's visible label, else its value.
+        if (field.matches(':disabled') || !field.options.length) return 'pending';
+        const options = [...field.options];
+        const option = options.find(item => item.label.trim() === step.text.trim()) ??
+          options.find(item => item.value === step.text);
+        if (!option) return 'missing-option';
+        const choose = () => {
+          if (!healing) field.focus?.({ preventScroll: true });
+          field.selectedIndex = option.index;
+          field.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+          field.dispatchEvent(new Event('change', { bubbles: true }));
+          return 'done';
+        };
+        field.scrollIntoView({ block: 'center', inline: 'center' });
+        return presentation ? present(field, choose) : choose();
+      }
       if (field.matches(':disabled, [readonly]')) return 'pending';
       if (field.matches('input[type=password]')) throw new Error('Sign in manually.');
       if (presentation) {

@@ -35,10 +35,19 @@ function topFrame(step) {
     (step.frame === undefined || (Array.isArray(step.frame) && step.frame.length === 0));
 }
 
+const selectTag = /(?:^|[\s>/])select(?=$|[\s#.\[:/])/i;
+
 function canType(step) {
   return step?.type === 'change' && topFrame(step) &&
-    !selectors(step).some(value => /(?:^|[\s>/])select(?=$|[\s#.\[:/])|\[role=["']?(?:combobox|listbox)\b/i.test(value));
+    !selectors(step).some(value => selectTag.test(value) || /\[role=["']?(?:combobox|listbox)\b/i.test(value));
 }
+
+// A native <select> (its CSS selector names the tag) replays as a type step whose text is the chosen option.
+function nativeSelect(step) {
+  return step?.type === 'change' && topFrame(step) && selectTag.test(css(step) ?? '');
+}
+
+export const dropdownWarning = "MIA's browser has not been verified choosing dropdown options; test it with Preview in this browser first.";
 
 function navigations(step) {
   return Array.isArray(step?.assertedEvents)
@@ -180,6 +189,10 @@ export function mapRecording(recording, { name, description, login } = {}) {
         if (redactedClick && !selector) {
           previous = undefined;
           return drop(index, 'Skipped a redacted field click without a replayable selector.');
+        }
+        if (nativeSelect(step)) {
+          if (typeof step.value !== 'string' || !step.value.trim()) return drop(index, 'Expected a dropdown choice.');
+          return add(index, { type: 'type', selector, text: step.value }, dropdownWarning);
         }
         if (step.type === 'change' && !canType(step)) return drop(index, 'Select changes are unsupported.');
         if (!text && !selector) return drop(index, 'No supported text, aria or CSS selector.');
