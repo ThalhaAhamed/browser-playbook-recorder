@@ -1,6 +1,7 @@
 import { makeStep } from './lib/recorder.js';
 import { allowsHost, clearCredential, credentialKey, keepCredential, loginNamePattern, logInsUrl, singleSignIn, takeCredential } from './lib/logins.js';
-import { launchKey, inMeeting, meetingCode, meetingTabsQuery, refreshMeetingStatus, resolveMeeting, sendToMeeting } from './lib/meet-launch.js';
+import { launchKey, inMeeting, meetingCode, meetingPlatform, meetingTabsQuery, refreshMeetingStatus, resolveMeeting,
+  sendToMeeting } from './lib/meet-launch.js';
 import { validatePlaybook, webUrl } from './core/playbook.js';
 import { assertOutsideMeeting, cancelledOrFailed, isMeetingPage, navigationStop, normalizePacing, pacingSetting,
   replay } from './lib/runner.js';
@@ -66,7 +67,14 @@ async function onMeetingFrameLoaded(details) {
   }
 }
 
-async function startListening(agent, source) {
+// A playbook's website is its leading open step. Meeting pages are never used as a demo.
+function startUrl(playbook) {
+  const step = playbook?.steps?.[0];
+  const url = step?.type === 'open' && webUrl(step.url);
+  return url && !isMeetingPage(url.href) ? url.href : undefined;
+}
+
+async function startListening(agent, source, playbookName) {
   if ((await getRecording())?.active) throw new Error('Stop the current recording first.');
   if ((await getListening())?.active) throw new Error('Stop listening before choosing another meeting or demo tab.');
   if (!agent?.AgentConfigID) throw new Error('Choose an agent with saved playbooks.');
@@ -75,9 +83,15 @@ async function startListening(agent, source) {
     throw new Error('The chosen agent has no saved playbooks.');
   }
   if (!hasCurrentMyBrowserSetup(agent, routes)) throw new Error('Set up this agent for my browser first.');
-  const [demo] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
-  assertOutsideMeeting(demo?.url, demo?.pendingUrl);
-  if (!webUrl(demo?.url)) throw new Error('Open the HTTP or HTTPS tab you want to share.');
+  let [demo] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+  const usable = webUrl(demo?.url) && ![demo.url, demo.pendingUrl].some(isMeetingPage);
+  const playbooks = [...agent.Agent.playbooks, ...routes];
+  const start = usable ? undefined
+    : [playbooks.find(item => item?.name === playbookName), ...playbooks].map(startUrl).find(Boolean);
+  if (!usable && !start) {
+    assertOutsideMeeting(demo?.url, demo?.pendingUrl);
+    throw new Error('Open the HTTP or HTTPS tab you want to share.');
+  }
   const tabs = await chrome.tabs.query(meetingTabsQuery);
   const link = resolveMeeting(source, tabs);
   const code = meetingCode(link);
@@ -89,9 +103,18 @@ async function startListening(agent, source) {
   if (!frame?.documentId || !inMeeting(frame.url, code)) {
     throw new Error('Wait for the meeting tab to finish opening.');
   }
+  let opened;
+  if (start) {
+    // The meeting checks pass first, so a failed Listen never leaves an extra tab behind.
+    const fresh = await chrome.tabs.create({ windowId: demo?.windowId, url: start });
+    await waitForTabLoad(fresh.id, 'The demo website did not finish loading.');
+    demo = await chrome.tabs.get(fresh.id);
+    if (!webUrl(demo.url) || isMeetingPage(demo.url)) throw new Error('Open the HTTP or HTTPS tab you want to share.');
+    opened = `Opened ${new URL(demo.url).host} as the demo tab. Share it in ${meetingPlatform(link)}.`;
+  }
   const listener = {
     active: true, id: crypto.randomUUID(), demoTabId: demo.id, demoTitle: demo.title || 'Untitled tab', meetTabId: meeting.id,
-    code, link, documentId: frame.documentId, agentId: agent.AgentConfigID,
+    code, link, documentId: frame.documentId, agentId: agent.AgentConfigID, ...(opened ? { opened } : {}),
     playbookNames: [...new Set([...agent.Agent.playbooks, ...routes].map(playbook => playbook.name))], recent: {}
   };
   await attachToMeeting(listener);
@@ -263,7 +286,8 @@ async function startRun(playbook, routeName, preview) {
     return beginRun({ source: 'manual', tabId: fresh.id, windowId: fresh.windowId, tabs: { 0: fresh.id }, playbook: route, index: 0, say: [] });
   }
   validatePlaybook(playbook);
-  if (preview === 'agent' && playbook.steps[0].type === 'open') {
+  // A playbook that opens its own website runs in a new tab unless a web page is already in front.
+  if (playbook.steps[0].type === 'open' && (preview === 'agent' || !webUrl(tab?.url))) {
     const fresh = await chrome.tabs.create({ windowId: tab?.windowId, url: 'about:blank' });
     return beginRun({ source: 'manual', tabId: fresh.id, playbook, index: 0, say: [] });
   }
@@ -453,18 +477,22 @@ async function openLogins({ name, agentId, recordingId, ownerRecordingId, reques
   if (!loginNamePattern.test(name ?? '') || !/^[a-z0-9_-]+$/i.test(agentId ?? '')) throw new Error('Invalid login.');
   const tab = await chrome.tabs.create({ url: logInsUrl(agentId) });
   await enqueue(() => storage.set({ [prefillTarget]: { tabId: tab.id, name, recordingId, ownerRecordingId, requestId } }));
-  await new Promise((resolve, reject) => {
+  await waitForTabLoad(tab.id, 'The Logins tab did not load.');
+  await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ['prefill.js'] });
+}
+
+function waitForTabLoad(id, message) {
+  return new Promise((resolve, reject) => {
     const finish = error => {
       clearTimeout(timer);
       chrome.tabs.onUpdated.removeListener(done);
       if (error) reject(error); else resolve();
     };
-    const done = (tabId, change) => { if (tabId === tab.id && change.status === 'complete') finish(); };
-    const timer = setTimeout(() => finish(new Error('The Logins tab did not load.')), 30_000);
+    const done = (tabId, change) => { if (tabId === id && change.status === 'complete') finish(); };
+    const timer = setTimeout(() => finish(new Error(message)), 30_000);
     chrome.tabs.onUpdated.addListener(done);
-    chrome.tabs.get(tab.id).then(current => { if (current.status === 'complete') finish(); }, finish);
+    chrome.tabs.get(id).then(current => { if (current.status === 'complete') finish(); }, finish);
   });
-  await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ['prefill.js'] });
 }
 
 async function start() {
@@ -544,7 +572,7 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
   const fromTab = sender.tab && sender.frameId === 0;
   if (fromPanel && ['meet.start', 'meet.stop'].includes(message.kind)) {
     enqueue(async () => {
-      if (message.kind === 'meet.start') return startListening(message.agent, message.source ?? { kind: 'open' });
+      if (message.kind === 'meet.start') return startListening(message.agent, message.source ?? { kind: 'open' }, message.playbookName);
       return stopListening(await getListening());
     }).then(() => reply({ ok: true }), error => reply({ error: error.message }));
     return true;

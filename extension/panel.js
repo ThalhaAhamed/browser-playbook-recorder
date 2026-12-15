@@ -1,4 +1,4 @@
-import { validatePlaybook } from './core/playbook.js';
+import { validatePlaybook, webUrl } from './core/playbook.js';
 import { addPageSays, draftDescription, nextDescription } from './lib/describe.js';
 import { hasSignIn, loginNamePattern, newLoginFor, referencedLogins, singleSignIn } from './lib/logins.js';
 import { flattenRecording, localRoutesKey, reviewRoute, validateRoute } from './lib/local-routes.js';
@@ -170,6 +170,77 @@ function savePacing() {
   void pacingWrite.catch(() => {});
 }
 
+const startSite = byId('start-site');
+const startUrlInput = byId('start-url');
+const startSave = byId('start-save');
+let startKey = '';
+let startSaving = false;
+const selectedRunPlaybook = () => localRun() ?? savedPlaybooks[runPlaybook.value];
+const startOf = playbook => playbook?.steps?.[0]?.type === 'open' ? playbook.steps[0].url : '';
+
+function renderStartSite(running) {
+  const playbook = selectedRunPlaybook();
+  startSite.hidden = !playbook;
+  // Reset the field only when the selection or its saved website changes, never while typing.
+  const key = playbook ? runPlaybook.value + '\n' + startOf(playbook) : '';
+  if (key !== startKey) {
+    startKey = key;
+    startUrlInput.value = startOf(playbook);
+  }
+  const busy = Boolean(running || runnerAction || listening?.active || listenAction || acting || startSaving);
+  startUrlInput.disabled = busy;
+  const value = startUrlInput.value.trim();
+  startSave.disabled = busy || !webUrl(value) || value === startOf(playbook);
+}
+
+function checkStartUrl() {
+  const value = startUrlInput.value.trim();
+  setStatus('start-url-status', value && !webUrl(value)
+    ? 'Enter an http:// or https:// address without a user name or password.' : '', 'error');
+  updateControls();
+}
+
+// Only the leading open step changes; other steps, the login and other playbooks stay as saved.
+async function saveStartWebsite() {
+  const playbook = selectedRunPlaybook();
+  const url = webUrl(startUrlInput.value.trim())?.href;
+  if (!playbook || !url) return;
+  const steps = structuredClone(playbook.steps);
+  if (steps[0]?.type === 'open') steps[0] = { ...steps[0], url };
+  else steps.unshift({ type: 'open', url });
+  const updated = { ...structuredClone(playbook), steps };
+  const route = localRun();
+  startSaving = true;
+  setStatus('start-url-status', 'Saving…', 'waiting');
+  updateControls();
+  let showedDialog = false;
+  try {
+    if (route) {
+      validateRoute(updated);
+      const routes = (await storage.get(localRoutesKey))[localRoutesKey] ?? [];
+      if (!routes.some(item => item.name === route.name)) throw new Error('The local playbook could not be found.');
+      await storage.set({ [localRoutesKey]: routes.map(item => item.name === route.name ? updated : item) });
+      localRoutes = localRoutes.map(item => item.name === route.name ? updated : item);
+    } else {
+      const id = runAgent.value;
+      await navigator.locks.request(`mia-agent:${id}`, async () => savePlaybook(validatePlaybook(updated), {
+        id, api: await client(), storage, routes: localRoutes, replace: true, confirm: info => {
+          showedDialog = true;
+          return confirmChange('existing', info);
+        }
+      }));
+      await refreshAgents(true);
+    }
+    setStatus('start-url-status', 'Start website saved.', 'success');
+  } catch (error) {
+    setStatus('start-url-status', error.message === 'Save cancelled.' ? '' : error.message, 'error');
+  } finally {
+    startSaving = false;
+    updateControls();
+    if (showedDialog) startSave.focus();
+  }
+}
+
 function updateControls() {
   const running = runner?.status === 'running' || runner?.status === 'paused';
   const local = runLocation.value === 'local';
@@ -219,6 +290,7 @@ function updateControls() {
   byId('add-page-says').disabled = byId('add-say').disabled || !steps.some((step, index) => step.type === 'open' && index > 0);
   runAgent.disabled = running || runnerAction || listening?.active || listenAction || acting || Boolean(launchAction);
   runPlaybook.disabled = running || runnerAction || !(savedPlaybooks.length || localRoutes.length);
+  renderStartSite(running);
   runLocation.disabled = running || runnerAction || listening?.active || listenAction || acting;
   const runHint = stopRecordingHint ||
     (!route && !agent ? (localRoutes.length ? 'Choose an agent or a local playbook.' : 'Choose an agent.')
@@ -450,7 +522,7 @@ function renderListening(value) {
     setMeetFlowVisible(true);
   }
   byId('meet-listen').textContent = value?.active ? 'Stop listening' : 'Listen for Mia in the meeting';
-  byId('meet-status').textContent = value?.active ? `Listening on ${value.demoTitle}.` : '';
+  byId('meet-status').textContent = value?.active ? (value.opened ? value.opened + ' ' : '') + `Listening on ${value.demoTitle}.` : '';
   const notice = value?.notice;
   const state = listenError || (notice && !notice.startsWith('Ignored:')) ? 'error'
     : value?.active ? 'waiting' : 'neutral';
@@ -996,7 +1068,8 @@ async function toggleListening() {
   renderListening(listening);
   try {
     const result = await chrome.runtime.sendMessage(listening?.active ? { kind: 'meet.stop' } :
-      { kind: 'meet.start', agent: selectedRunAgent(), source: meetingSource() });
+      { kind: 'meet.start', agent: selectedRunAgent(), source: meetingSource(),
+        playbookName: localRun()?.name ?? savedPlaybooks[runPlaybook.value]?.name });
     if (!result?.ok) throw new Error(result?.error || 'Could not change the listening state.');
   } catch (error) {
     listenError = error.message;
@@ -1087,7 +1160,12 @@ runAgent.addEventListener('change', () => {
   clearListenSetupWarning();
   renderSavedPlaybooks();
 });
-runPlaybook.addEventListener('change', updateControls);
+runPlaybook.addEventListener('change', () => {
+  setStatus('start-url-status', '', 'neutral');
+  updateControls();
+});
+startUrlInput.addEventListener('input', checkStartUrl);
+startSave.addEventListener('click', () => void saveStartWebsite());
 for (const input of locationInputs) input.addEventListener('change', updateControls);
 meetSteps.forEach((step, index) => step.querySelector('.step-change')?.addEventListener('click', () => {
   openStep = openStep === index ? -1 : index;

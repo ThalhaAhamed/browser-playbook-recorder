@@ -1343,8 +1343,10 @@ async function setupRunner(t, playbook, respond, {
         if (options?.method === 'GET') return Response.json({ agent_configs: [agent, ...additionalAgents] });
         if (options?.method === 'PUT' && canSetUp) {
           const body = JSON.parse(options.body);
-          if (body.agent_config_id === agent.AgentConfigID && body.model && body.agent) {
-            agent = { ...agent, Model: body.model, Agent: body.agent, UpdatedAt: 'fixture-' + ++revision };
+          // A playbook save to an agent without the My Browser block sends no model.
+          if (body.agent_config_id === agent.AgentConfigID && body.agent) {
+            globalThis.fixturePuts = (globalThis.fixturePuts ?? 0) + 1;
+            agent = { ...agent, Model: body.model ?? agent.Model, Agent: body.agent, UpdatedAt: 'fixture-' + ++revision };
             return new Response(null, { status: 200 });
           }
         }
@@ -1823,8 +1825,10 @@ test('refuses to continue a paused playbook in a Google Meet tab', { timeout: 45
   assert.equal(await run.tab.$eval('h1', node => node.textContent), 'Meeting fixture');
 });
 
-async function setupMeetListener(t, { prepare, routes, checkSetup = false, waitForTarget = false, url } = {}) {
+async function setupMeetListener(t, { prepare, routes, checkSetup = false, waitForTarget = false, url, listenFrom } = {}) {
   const steps = [{ type: 'click', selector: '#ready' }];
+  // listenFrom: 'blank' or 'meet' makes Listen open the playbook's start website as the demo tab.
+  if (listenFrom) steps.unshift({ type: 'open', url: '/' });
   if (waitForTarget) steps.unshift({ type: 'wait_for', selector: '#unblock' });
   const run = await setupRunner(t, steps, () => `
     <title>Demo fixture</title>
@@ -1861,9 +1865,11 @@ async function setupMeetListener(t, { prepare, routes, checkSetup = false, waitF
     return (await response.json()).agent_configs[0];
   });
   await setMeetingFixtureAgent(run, fixtureAgent);
-  await run.tab.bringToFront();
+  if (listenFrom === 'blank') await run.tab.goto('about:blank');
+  await (listenFrom === 'meet' ? meet : run.tab).bringToFront();
   await run.press('meet-listen');
-  await waitPanelText(run.panel, '#meet-status', 'Listening on Demo fixture.');
+  await waitPanelText(run.panel, '#meet-status', (listenFrom
+    ? `Opened ${new URL(run.base).host} as the demo tab. Share it in Google Meet. ` : '') + 'Listening on Demo fixture.');
   assert.equal(await run.panel.$eval('#meet-status', node => getComputedStyle(node, '::before').content), '""');
   await meet.bringToFront();
   return { ...run, meet, fixtureAgent };
@@ -2310,6 +2316,137 @@ test('Zoom chat in a late same-origin iframe starts one run; a cross-origin ifra
   await chatRow(zoomFrame, 'run other');
   await settleMeet(500);
   assert.equal(await clickCount(run, '#other'), 0);
+});
+
+for (const listenFrom of ['blank', 'meet']) {
+  test(`Listen from a ${listenFrom === 'blank' ? 'non-web' : 'meeting'} tab opens the playbook's website as the demo tab`,
+    { timeout: 45_000 }, async t => {
+      const run = await setupMeetListener(t, { listenFrom });
+      if (!run) return;
+      const pages = await run.browser.pages();
+      const demo = pages.find(page => page !== run.tab && page.url() === run.base + '/');
+      assert.ok(demo, 'a demo tab was opened at the start website');
+      assert.equal(run.meet.url(), meetingUrl);
+      assert.deepEqual(await run.panel.evaluate(async () => {
+        const { meetListening } = await chrome.storage.session.get('meetListening');
+        const demo = await chrome.tabs.get(meetListening.demoTabId);
+        return [demo.url.endsWith('/'), meetListening.demoTabId === meetListening.meetTabId];
+      }), [true, false]);
+      await popup(run.meet, 'run local-runner');
+      await run.status('Finished');
+      assert.equal(await demo.$eval('#ready', button => button.dataset.clicks), '1');
+    });
+}
+
+test('Listen and Run keep their errors when the playbook has no start website', { timeout: 45_000 }, async t => {
+  const run = await setupMeetListener(t);
+  if (!run) return;
+  await run.press('meet-listen');
+  await waitPanelText(run.panel, '#meet-notice', 'Stopped listening.');
+  await run.tab.goto('about:blank');
+  await run.tab.bringToFront();
+  await run.press('meet-listen');
+  await waitPanelText(run.panel, '#meet-notice', 'Open the HTTP or HTTPS tab you want to share.');
+  assert.equal((await run.browser.pages()).filter(page => page.url().startsWith(run.base)).length, 0);
+  await run.press('run-start');
+  await run.status('Open an HTTP or HTTPS page to run a playbook.');
+});
+
+test('Run with a non-web tab in front opens the playbook website in a new tab', { timeout: 45_000 }, async t => {
+  const run = await setupRunner(t, [{ type: 'open', url: '/start' }, { type: 'click', selector: '#go' }],
+    () => '<title>Start fixture</title><button id="go" onclick="this.dataset.hit = \'yes\'">Go</button>');
+  if (!run) return;
+  await run.tab.goto('about:blank');
+  await run.tab.bringToFront();
+  await run.press('run-start');
+  await run.status('Finished');
+  const started = (await run.browser.pages()).find(page => page.url() === run.base + '/start');
+  assert.ok(started, 'the run opened its website in a new tab');
+  assert.equal(await started.$eval('#go', button => button.dataset.hit), 'yes');
+  assert.equal(run.tab.url(), 'about:blank');
+});
+
+const savedAgent = panel => panel.evaluate(async () =>
+  (await (await fetch('https://api.meetstream.ai/api/v1/mia', { method: 'GET' })).json()).agent_configs[0]);
+
+test('Start website edits only the first step of an agent playbook, after confirmation', { timeout: 45_000 }, async t => {
+  const run = await setupRunner(t, [{ type: 'open', url: '/start' }, { type: 'click', selector: '#go' }],
+    () => '<title>Start fixture</title><button id="go">Go</button>', { allowSetup: true,
+      otherPlaybooks: [{ name: 'other', description: 'Other fixture', steps: [{ type: 'click', selector: '#other' }] }] });
+  if (!run) return;
+  const { panel } = run;
+  await panel.bringToFront();
+  const before = await savedAgent(panel);
+  assert.equal(await panel.$eval('#start-url', input => input.value), run.base + '/start');
+  assert.equal(await panel.$eval('#start-save', button => button.disabled), true);
+  const type = value => panel.$eval('#start-url', (input, value) => {
+    input.value = value;
+    input.dispatchEvent(new Event('input'));
+  }, value);
+  for (const value of ['ftp://example.test/', 'https://user:secret@example.test/', 'not a url']) {
+    await type(value);
+    assert.equal(await panel.$eval('#start-save', button => button.disabled), true, value);
+    assert.match(await panel.$eval('#start-url-status', node => node.textContent), /http:\/\/ or https:\/\//);
+  }
+  await type('https://example.test/new-start');
+  assert.equal(await panel.$eval('#start-url-status', node => node.textContent), '');
+  await run.press('start-save');
+  await waitPanelText(panel, '#confirm-title', 'Replace playbook on this agent?');
+  await panel.$eval('#confirm button[value="cancel"]', button => button.click());
+  await panel.waitForFunction(() => !document.querySelector('#confirm[open]'));
+  assert.equal(await panel.evaluate(() => globalThis.fixturePuts ?? 0), 0);
+  await panel.waitForSelector('#start-save:enabled');
+  await run.press('start-save');
+  await panel.waitForSelector('#confirm[open]');
+  await panel.$eval('#confirm-action', button => button.click());
+  await waitPanelText(panel, '#start-url-status', 'Start website saved.');
+  const after = await savedAgent(panel);
+  const [beforeRunner, beforeOther] = before.Agent.playbooks;
+  const [afterRunner, afterOther] = after.Agent.playbooks;
+  assert.deepEqual(afterRunner, { ...beforeRunner, steps: [{ type: 'open', url: 'https://example.test/new-start' }, beforeRunner.steps[1]] });
+  assert.deepEqual(afterOther, beforeOther);
+  assert.equal(await panel.$eval('#run-playbook', select => select.value), '0');
+  assert.equal(await panel.$eval('#start-url', input => input.value), 'https://example.test/new-start');
+
+  // A playbook without a leading open step gets one inserted as step 1.
+  await panel.select('#run-playbook', '1');
+  assert.equal(await panel.$eval('#start-url', input => input.value), '');
+  await type('https://example.test/other-start');
+  await run.press('start-save');
+  await panel.waitForSelector('#confirm[open]');
+  await panel.$eval('#confirm-action', button => button.click());
+  await waitPanelText(panel, '#start-url-status', 'Start website saved.');
+  assert.deepEqual((await savedAgent(panel)).Agent.playbooks[1].steps,
+    [{ type: 'open', url: 'https://example.test/other-start' }, { type: 'click', selector: '#other' }]);
+});
+
+test('Start website saves a My Browser route locally and is locked while a run is active', { timeout: 45_000 }, async t => {
+  const run = await setupRunner(t, [{ type: 'click', selector: '#slow' }],
+    () => '<title>Route fixture</title><p>No target here</p>');
+  if (!run) return;
+  const { panel } = run;
+  const route = { name: 'route-fixture', description: 'Local route',
+    steps: [{ type: 'open', tab: 0, url: run.base + '/route' },
+      { type: 'open_tab', tab: 0, child: 1, url: run.base + '/child', selector: '#child' }, { type: 'click', tab: 1, selector: '#x' }] };
+  await panel.evaluate(route => chrome.storage.local.set({ localPlaybookRoutes: [route] }), route);
+  await panel.waitForSelector('#run-playbook option[value="local:route-fixture"]');
+  await panel.select('#run-playbook', 'local:route-fixture');
+  assert.equal(await panel.$eval('#start-url', input => input.value), run.base + '/route');
+  await panel.$eval('#start-url', input => {
+    input.value = 'https://example.test/route-start';
+    input.dispatchEvent(new Event('input'));
+  });
+  await run.press('start-save');
+  await waitPanelText(panel, '#start-url-status', 'Start website saved.');
+  const [saved] = await panel.evaluate(async () => (await chrome.storage.local.get('localPlaybookRoutes')).localPlaybookRoutes);
+  assert.deepEqual(saved, { ...route, steps: [{ type: 'open', tab: 0, url: 'https://example.test/route-start' }, ...route.steps.slice(1)] });
+  // While a run is active the field and button are locked.
+  await panel.select('#run-playbook', '0');
+  await run.tab.bringToFront();
+  await run.press('run-start');
+  await panel.waitForFunction(async () => (await chrome.storage.session.get('runner')).runner?.status === 'running', { polling: 100 });
+  assert.deepEqual(await panel.$eval('#start-url', input => input.disabled), true);
+  assert.deepEqual(await panel.$eval('#start-save', button => button.disabled), true);
 });
 
 test('listening for a pasted room requires that room to be open', { timeout: 45_000 }, async t => {

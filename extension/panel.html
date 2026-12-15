@@ -36,6 +36,15 @@
         <p class="helper" id="playbooks-empty" hidden></p>
         <p class="helper" id="local-run-note" hidden>My Browser playbooks open more tabs. To show every tab in the meeting, share the whole Chrome window, with the meeting in another window.</p>
       </div>
+      <div class="field-group" id="start-site" hidden>
+        <label>Start website
+          <input class="input" id="start-url" type="url" autocomplete="off" spellcheck="false" placeholder="Starts on the current page" aria-describedby="start-url-status">
+        </label>
+        <p class="helper" id="start-url-status" role="status" data-state="neutral"></p>
+        <div class="actions">
+          <button class="btn" id="start-save" type="button" disabled>Save website</button>
+        </div>
+      </div>
       <div class="actions">
         <button class="btn btn-primary" id="run-start" type="button" aria-describedby="run-hint" disabled>Run in this browser</button>
         <span id="run-actions">
