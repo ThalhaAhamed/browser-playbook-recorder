@@ -1509,15 +1509,17 @@ test('a recorded dropdown choice replays as keyboard steps and fires change', { 
   assert.deepEqual(await replayed.evaluate(() => [document.getElementById('dropdown').value, document.title]), ['2', 'changed 2']);
 });
 
-test('a paced dropdown step picks its option, and a missing option stops with a clear error', { timeout: 45_000 }, async t => {
+test('paced dropdown type and keyboard steps pick their options, and a missing option stops with a clear error', { timeout: 45_000 }, async t => {
   const run = await setupRunner(t, [
     { type: 'type', selector: '#dropdown', text: 'Option 1' },
+    { type: 'click', selector: '#dropdown' }, { type: 'key', keys: 'Home' }, { type: 'key', keys: 'ArrowDown' },
+    { type: 'key', keys: 'Enter' },
     { type: 'type', selector: '#dropdown', text: 'Nope' }
   ], dropdownPage, { useDefaultPacing: true });
   if (!run) return;
   await run.press('run-start');
-  await run.status('Could not find the option "Nope" in that dropdown.');
-  assert.deepEqual(await run.tab.evaluate(() => [document.getElementById('dropdown').value, document.title]), ['1', 'changed 1']);
+  await run.status('Could not find the option "Nope" in that dropdown.', 30_000);
+  assert.deepEqual(await run.tab.evaluate(() => [document.getElementById('dropdown').value, document.title]), ['2', 'changed 2']);
 });
 
 const meetingUrl = 'https://meet.google.com/abc-defg-hij';
