@@ -14,7 +14,7 @@ import { availablePlaybookName, createAgentWithPlaybook, descriptionLength, desc
   setAgentRunMode, toolCredentialsWarning } from './lib/save-browser.js';
 import { shouldWarnAboutVision } from './lib/vision.js';
 import { followFocusOutline } from './lib/focus-outline.js';
-import { rememberPasswordsSetting } from './lib/vault.js';
+import { noAgent, rememberPasswordsSetting } from './lib/vault.js';
 
 followFocusOutline();
 
@@ -108,6 +108,9 @@ const multiTab = () => recording?.tabCount > 1 && !recording.routeError;
 const localRecording = () => Boolean(recording?.routeError) || (multiTab() && destination.value === 'local');
 const localRun = () => localRoutes.find(route => runPlaybook.value === 'local:' + route.name);
 const createsAgent = () => !localRecording() && destination.value === 'new';
+// A draft's remembered password belongs to the selected agent, whose logins it uses (a new agent re-remembers on
+// save), else to this browser's local playbooks.
+const recordScope = () => !localRecording() && selectAgent.value ? selectAgent.value : noAgent;
 // The typed name is converted to the saved format; an empty field has no name yet.
 const savedName = () => playbookName.value.trim() ? formatPlaybookName(playbookName.value) : '';
 // An invalid stored list counts as empty here; mergePlaybook rejects it when saving.
@@ -945,14 +948,14 @@ function reviewedLoginMetadata() {
       ?.find(candidate => candidate.name === reviewedLogin) ?? { name: reviewedLogin };
 }
 
-async function rememberLogin(recordingId, login) {
+async function rememberLogin(recordingId, login, agentId = recordScope()) {
   if (!rememberPasswords || !login) return;
   const request = ++rememberRequest;
   if (login.stepMismatch) {
     setRememberStatus('Password not remembered. Use the selected login name in the Log in step.', 'error');
     return;
   }
-  const result = await chrome.runtime.sendMessage({ kind: 'vault.remember', recordingId,
+  const result = await chrome.runtime.sendMessage({ kind: 'vault.remember', recordingId, agentId,
     login: { name: login.name, allowed_domains: login.allowed_domains } })
     .catch(() => ({ reason: 'The browser could not store the password. Try again.' }));
   if (request !== rememberRequest || recordingId !== recording?.id || login.name !== loginValue()) return;
@@ -1016,7 +1019,7 @@ async function runMutation(action, trigger) {
       const rememberedLogin = reviewedLoginMetadata();
       if (action === 'new') {
         const result = await createAgentWithPlaybook(playbook, { ...args, newLogin, templateId: id, name: newAgentName.value.trim() || playbook.name });
-        await rememberLogin(recordingId, rememberedLogin);
+        await rememberLogin(recordingId, rememberedLogin, result.id);
         const toolWarning = toolCredentialsWarning(result.missingToolHeaders, { created: true });
         const savedMessage = `Playbook saved and verified on ${result.name} (${shortId(result.id)}).`;
         setStatus('save-status', toolWarning ? `${savedMessage} ${toolWarning}` : savedMessage, 'success');
@@ -1025,7 +1028,7 @@ async function runMutation(action, trigger) {
         return;
       }
       await savePlaybook(playbook, { ...args, newLogin, routes: localRoutes, replace: replacesPlaybook() });
-      await rememberLogin(recordingId, rememberedLogin);
+      await rememberLogin(recordingId, rememberedLogin, id);
       const rearm = listening?.active && listening.agentId === id;
       setStatus('save-status', 'Playbook saved and verified.' +
         (rearm ? ' Stop and restart meeting listening to use this playbook from chat.' : ''), 'success');
@@ -1066,7 +1069,8 @@ async function controlRunner(action, start) {
     if (start?.preview) await rememberReviewedLogin();
     const result = await chrome.runtime.sendMessage({
       kind: `runner.${action}`,
-      ...(action === 'start' ? start ?? (localRun() ? { routeName: localRun().name } : { playbook: savedPlaybooks[runPlaybook.value] }) : {})
+      ...(action === 'start' ? start ?? (localRun() ? { routeName: localRun().name }
+        : { playbook: savedPlaybooks[runPlaybook.value], agentId: runAgent.value, logins: selectedRunAgent()?.Agent?.logins ?? [] }) : {})
     });
     if (!result?.ok) throw new Error(result?.error || 'Runner did not respond.');
   } catch (error) {
@@ -1200,7 +1204,10 @@ byId('preview').addEventListener('click', () => {
   if (previewing && ['running', 'paused'].includes(runner?.status)) return void controlRunner('stop');
   previewing = true;
   void controlRunner('start', {
-    playbook: { name: 'preview', description: '', steps }, preview: localRecording() ? 'local' : 'agent'
+    playbook: { name: 'preview', description: '', steps }, preview: localRecording() ? 'local' : 'agent', agentId: recordScope(),
+    // The reviewed login may be new, so it is not on the agent yet.
+    logins: [reviewedLoginMetadata(), ...(agents.find(config => config.AgentConfigID === selectAgent.value)?.Agent?.logins ?? [])]
+      .filter(login => login?.name && !login.stepMismatch)
   });
 });
 byId('run-stop').addEventListener('click', () => controlRunner('stop'));

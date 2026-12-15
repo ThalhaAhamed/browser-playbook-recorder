@@ -1,7 +1,7 @@
 import { webUrl } from '../core/playbook.js';
 import { makeStep } from './recorder.js';
-import { allowsHost, secureLoginUrl } from './logins.js';
-import { load as loadPassword, rememberGeneration } from './vault.js';
+import { allowsHost, secureLoginUrl, sharedSuffix } from './logins.js';
+import { load as loadPassword, loginDomains, rememberGeneration } from './vault.js';
 import { highlightSetting } from './focus-outline.js';
 import { aiFallbackSetting, aiProviderSetting, aiProviders, defaultAiProvider, healStep } from './ai-fallback.js';
 
@@ -67,12 +67,12 @@ function stepLabel(step) {
 }
 
 export async function replay(run, signal, publish) {
-  const { source, tabId, tabs, windowId, playbook, say, pacing, healingLog = [] } = run;
+  const { source, tabId, tabs, windowId, playbook, say, pacing, healingLog = [], vault } = run;
   const total = playbook.steps.length;
   let progress = run.progress;
   const state = (status, message) => ({ status, message, say, ...(healingLog.length ? { healingLog } : {}) });
   const resume = (index, healing) => ({
-    source, tabId: healing?.tabId ?? tabId, tabs, windowId, playbook, index, progress, pacing, healingLog, healing
+    source, tabId: healing?.tabId ?? tabId, tabs, windowId, playbook, index, progress, pacing, healingLog, healing, vault
   });
   try {
     if (run.healing) {
@@ -104,7 +104,7 @@ export async function replay(run, signal, publish) {
         delete tabs[step.tab];
         await chrome.tabs.remove(targetId);
       } else {
-        const result = await replayStep(targetId, step, next, signal, pacing.enabled && pacing, windowId, source === 'manual');
+        const result = await replayStep(targetId, step, next, signal, pacing.enabled && pacing, windowId, source === 'manual', vault);
         if (result?.pauseMessage) {
           signal.throwIfAborted();
           return { ...state('paused', result.pauseMessage), resume: resume(index + 1) };
@@ -196,13 +196,22 @@ async function followLink(tabId, step, signal, paced, windowId) {
   }
 }
 
-async function replayStep(tabId, step, next, signal, paced, windowId, allowAi = false) {
+// A remembered password fills only on sites both saved with it and still allowed by the agent's login now.
+async function rememberedFor(vault, name) {
+  const remembered = await loadPassword(vault?.scope, name);
+  // Without current login metadata (local playbooks have none), the sites saved with the password apply.
+  if (!remembered || !Array.isArray(vault.logins)) return remembered;
+  const current = loginDomains(vault.logins.find(login => login.name === name)?.allowed_domains).filter(domain => !sharedSuffix(domain));
+  return { ...remembered, allowed_domains: remembered.allowed_domains.filter(domain => current.includes(domain)) };
+}
+
+async function replayStep(tabId, step, next, signal, paced, windowId, allowAi = false, vault) {
   const stepTimeout = step.type === 'wait_for' ? step.timeout_ms ?? targetTimeout
     : stepTimeouts[step.type] ?? timeout;
   const deadline = Date.now() + stepTimeout;
   const frameOptions = { tabId, frameId: 0 };
   const login = step.type === 'login';
-  const remembered = login ? await loadPassword(step.name) : null;
+  const remembered = login ? await rememberedFor(vault, step.name) : null;
   let loginSubmitted = false;
   let before;
   if (step.type === 'open') {

@@ -7,7 +7,7 @@ import { assertOutsideMeeting, cancelledOrFailed, isMeetingPage, navigationStop,
   replay } from './lib/runner.js';
 import { hasCurrentMyBrowserSetup, keySetting, miaClient } from './lib/save-browser.js';
 import { localRoutesKey, validateRoute } from './lib/local-routes.js';
-import { loginDomains, rememberGeneration, rememberPasswordsSetting, save as savePassword } from './lib/vault.js';
+import { loginDomains, noAgent, rememberGeneration, rememberPasswordsSetting, save as savePassword } from './lib/vault.js';
 
 const panel = chrome.runtime.getURL('panel.html');
 const storage = chrome.storage.session;
@@ -290,8 +290,9 @@ async function runFromMeeting({ name, listenerId }, sender) {
       }
       // A My Browser playbook starts in the shared demo tab and opens its other tabs in the same window.
       await beginRun(route
-        ? { source: 'meet', tabId: demo.id, windowId: demo.windowId, tabs: { 0: demo.id }, playbook: route, index: 0, say: [] }
-        : { source: 'meet', tabId: demo.id, playbook, index: 0, say: [] });
+        ? { source: 'meet', tabId: demo.id, windowId: demo.windowId, tabs: { 0: demo.id }, playbook: route, index: 0, say: [],
+          vault: runVault(noAgent) }
+        : { source: 'meet', tabId: demo.id, playbook, index: 0, say: [], vault: runVault(request.agentId, fresh.Agent.logins) });
     } finally {
       if (pendingMeetLookup === listenerId) pendingMeetLookup = undefined;
     }
@@ -305,6 +306,14 @@ enqueue(async () => {
     await publishRun(cancelledOrFailed(null, state.message, 'The browser interrupted replay.', state.say, state.healingLog));
   }
 }).catch(() => {});
+
+// Which remembered passwords a run may use: its agent's (or local ones), checked against current login sites.
+function runVault(agentId, logins) {
+  const scope = agentId === noAgent || /^[a-z0-9_-]+$/i.test(agentId ?? '') ? agentId : undefined;
+  return { scope, ...(Array.isArray(logins) ? {
+    logins: logins.filter(login => typeof login?.name === 'string').map(({ name, allowed_domains }) => ({ name, allowed_domains }))
+  } : {}) };
+}
 
 async function beginRun(run) {
   run.pacing ??= normalizePacing((await chrome.storage.local.get(pacingSetting))[pacingSetting]);
@@ -326,7 +335,7 @@ async function beginRun(run) {
 }
 
 // preview: 'local' replays an unsaved multi-tab draft, 'agent' an unsaved agent draft.
-async function startRun(playbook, routeName, preview) {
+async function startRun(playbook, routeName, preview, agentId, logins) {
   if ((await getRecording())?.active) throw new Error('Stop the current recording first.');
   if (activeRun || (await runnerState())?.status === 'paused') throw new Error('Stop the current run first.');
   const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
@@ -340,16 +349,17 @@ async function startRun(playbook, routeName, preview) {
     }
     validateRoute(route);
     const fresh = await chrome.tabs.create({ windowId: tab?.windowId, url: 'about:blank' });
-    return beginRun({ source: 'manual', tabId: fresh.id, windowId: fresh.windowId, tabs: { 0: fresh.id }, playbook: route, index: 0, say: [] });
+    return beginRun({ source: 'manual', tabId: fresh.id, windowId: fresh.windowId, tabs: { 0: fresh.id }, playbook: route, index: 0, say: [],
+      vault: runVault(preview === 'local' ? agentId : noAgent, preview === 'local' ? logins : undefined) });
   }
   validatePlaybook(playbook);
   // A playbook that opens its own website runs in a new tab unless a web page is already in front.
   if (playbook.steps[0].type === 'open' && (preview === 'agent' || !webUrl(tab?.url))) {
     const fresh = await chrome.tabs.create({ windowId: tab?.windowId, url: 'about:blank' });
-    return beginRun({ source: 'manual', tabId: fresh.id, playbook, index: 0, say: [] });
+    return beginRun({ source: 'manual', tabId: fresh.id, playbook, index: 0, say: [], vault: runVault(agentId, logins) });
   }
   if (!webUrl(tab?.url)) throw new Error('Open an HTTP or HTTPS page to run a playbook.');
-  await beginRun({ source: 'manual', tabId: tab.id, playbook, index: 0, say: [] });
+  await beginRun({ source: 'manual', tabId: tab.id, playbook, index: 0, say: [], vault: runVault(agentId, logins) });
 }
 
 async function continueRun() {
@@ -488,11 +498,12 @@ async function forgetCredential() {
   await chrome.alarms.clear(expiryAlarm).catch(() => {});
 }
 
-async function rememberRecordingLogin({ recordingId, login }) {
+async function rememberRecordingLogin({ recordingId, login, agentId }) {
   const options = await chrome.storage.local.get(rememberPasswordsSetting);
   if (options[rememberPasswordsSetting] !== true) return {};
   const recording = await getRecording();
   if (!loginNamePattern.test(login?.name ?? '')) return { reason: 'Choose a valid login name.' };
+  if (agentId !== noAgent && !/^[a-z0-9_-]+$/i.test(agentId ?? '')) return { reason: 'Choose an agent first.' };
   if (!recording || recording.id !== recordingId || recording.active || recording.tabCount > 1 ||
       recording.routeError || !singleSignIn(recording)) {
     return { reason: 'Record and stop a walkthrough with one sign-in first.' };
@@ -515,7 +526,7 @@ async function rememberRecordingLogin({ recordingId, login }) {
   if (!allowsHost(pending.vaultCapture.hostname, domains)) {
     return { reason: 'The recorded sign-in page is outside the selected login’s allowed sites.' };
   }
-  const saved = await savePassword(login.name, { username: pending.username, password: pending.password, allowed_domains: domains },
+  const saved = await savePassword(agentId, login.name, { username: pending.username, password: pending.password, allowed_domains: domains },
     pending.vaultCapture.generation);
   return saved ? { saved: true } : { reason: 'The password setting changed since capture. Record the sign-in again.' };
 }
@@ -649,7 +660,7 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
   }
   if (fromPanel && ['runner.start', 'runner.stop', 'runner.continue'].includes(message.kind)) {
     enqueue(() => {
-      if (message.kind === 'runner.start') return startRun(message.playbook, message.routeName, message.preview);
+      if (message.kind === 'runner.start') return startRun(message.playbook, message.routeName, message.preview, message.agentId, message.logins);
       if (message.kind === 'runner.continue') return continueRun();
       return stopRun('Stopped');
     }).then(() => reply({ ok: true }), error => reply({ error: error.message }));

@@ -70,47 +70,70 @@ async function keyTransaction(mode, action) {
   }
 }
 
-function associatedData(name, allowedDomains) {
-  return encoder.encode(JSON.stringify([name, allowedDomains]));
+// Entries are scoped to an agent id, or to "*" for local playbooks and drafts with no agent.
+// Neither ":" nor "*" can appear in an agent id or login name, so a scoped key never matches a legacy one.
+export const noAgent = '*';
+const validScope = scope => scope === noAgent || /^[a-z0-9_-]+$/i.test(scope ?? '');
+const entryKey = (scope, name) => scope + ':' + name;
+// Legacy entries (keyed by name only) authenticated [name, domains]; scoped ones bind the scope too.
+const associatedData = (...parts) => encoder.encode(JSON.stringify(parts));
+
+async function vaultKeyFor(create) {
+  let key = await keyTransaction('readonly', store => store.get(keyId));
+  if (!key && create) {
+    key = await crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+    await keyTransaction('readwrite', store => store.add(key, keyId));
+  }
+  return key;
 }
 
-export async function save(name, { username, password, allowed_domains }, capturedGeneration) {
+async function encryptEntry(key, scope, name, domains, secret) {
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const ciphertext = await crypto.subtle.encrypt(
+    { name: 'AES-GCM', iv, additionalData: associatedData(scope, name, domains) }, key,
+    encoder.encode(JSON.stringify(secret)));
+  return { iv: [...iv], ciphertext: [...new Uint8Array(ciphertext)], allowed_domains: domains };
+}
+
+export async function save(scope, name, { username, password, allowed_domains }, capturedGeneration) {
   const domains = loginDomains(allowed_domains).filter(domain => !sharedSuffix(domain));
-  if (!loginNamePattern.test(name ?? '') || typeof username !== 'string' ||
+  if (!validScope(scope) || !loginNamePattern.test(name ?? '') || typeof username !== 'string' ||
       typeof password !== 'string' || !password || !domains.length) return false;
   return locked(async () => {
     const generation = await rememberGeneration();
     if (!generation || (capturedGeneration !== undefined && generation !== capturedGeneration)) return false;
-    let key = await keyTransaction('readonly', store => store.get(keyId));
-    if (!key) {
-      key = await crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
-      await keyTransaction('readwrite', store => store.add(key, keyId));
-    }
-    const iv = crypto.getRandomValues(new Uint8Array(12));
-    const ciphertext = await crypto.subtle.encrypt(
-      { name: 'AES-GCM', iv, additionalData: associatedData(name, domains) }, key,
-      encoder.encode(JSON.stringify({ username, password })));
-    const { [vaultKey]: entries } = await storage().get(vaultKey);
-    await storage().set({ [vaultKey]: { ...entries, [name]: {
-      iv: [...iv], ciphertext: [...new Uint8Array(ciphertext)], allowed_domains: domains
-    } } });
+    const key = await vaultKeyFor(true);
+    const entry = await encryptEntry(key, scope, name, domains, { username, password });
+    const { [vaultKey]: entries = {} } = await storage().get(vaultKey);
+    // A fresh save replaces any legacy name-only entry, so it cannot be claimed by another agent later.
+    const { [name]: legacy, ...rest } = entries;
+    await storage().set({ [vaultKey]: { ...rest, [entryKey(scope, name)]: entry } });
     return true;
   });
 }
 
-export function load(name) {
+export function load(scope, name) {
   return locked(async () => {
     const generation = await rememberGeneration();
-    if (!generation) return null;
+    if (!generation || !validScope(scope) || !loginNamePattern.test(name ?? '')) return null;
     const { [vaultKey]: entries } = await storage().get(vaultKey);
-    if (!entries || !Object.hasOwn(entries, name)) return null;
-    const { iv, ciphertext, allowed_domains } = entries[name];
-    const key = await keyTransaction('readonly', store => store.get(keyId));
+    const scoped = entries && Object.hasOwn(entries, entryKey(scope, name));
+    // One-time migration: the first agent (or local run) that uses a legacy name-only entry claims it.
+    const legacy = !scoped && entries && Object.hasOwn(entries, name);
+    if (!scoped && !legacy) return null;
+    const { iv, ciphertext, allowed_domains } = entries[scoped ? entryKey(scope, name) : name];
+    const key = await vaultKeyFor(false);
     if (!key) return null;
     const plaintext = await crypto.subtle.decrypt({
-      name: 'AES-GCM', iv: Uint8Array.from(iv), additionalData: associatedData(name, allowed_domains)
+      name: 'AES-GCM', iv: Uint8Array.from(iv),
+      additionalData: scoped ? associatedData(scope, name, allowed_domains) : associatedData(name, allowed_domains)
     }, key, Uint8Array.from(ciphertext));
     const { username, password } = JSON.parse(new TextDecoder().decode(plaintext));
+    if (legacy) {
+      const { [name]: migrated, ...rest } = entries;
+      const entry = await encryptEntry(key, scope, name, allowed_domains, { username, password });
+      await storage().set({ [vaultKey]: { ...rest, [entryKey(scope, name)]: entry } });
+    }
     // Entries saved before the shared-suffix check never fill on those suffixes.
     return { username, password, allowed_domains: allowed_domains.filter(domain => !sharedSuffix(domain)), generation };
   }).catch(() => null);

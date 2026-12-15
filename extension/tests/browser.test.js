@@ -3360,11 +3360,77 @@ test('a remembered existing login finishes a saved My Browser run and a Record p
   assert.equal(run.signIns(), 3);
 });
 
+test('a legacy remembered password migrates to its agent, stays with that agent, and follows current login sites',
+  { timeout: 60_000 }, async t => {
+    const run = await recordVaultLogin(t, true, { existing: true });
+    if (!run) return;
+    const { panel, fixture, password } = run;
+    const vaultKeys = () => panel.evaluate(async () => Object.keys((await chrome.storage.local.get('passwordVault')).passwordVault ?? {}));
+    await panel.waitForFunction(async () =>
+      Boolean((await chrome.storage.local.get('passwordVault')).passwordVault?.['fixture-walkthrough:login-test']), storedStep);
+    // Replace the scoped entry with one in the pre-migration format: keyed and authenticated by login name only.
+    await panel.evaluate(async (password, host) => {
+      const key = await new Promise((resolve, reject) => {
+        const request = indexedDB.open('playbook-password-vault');
+        request.onerror = () => reject(request.error);
+        request.onsuccess = () => {
+          const db = request.result;
+          const read = db.transaction('keys', 'readonly').objectStore('keys').get('aes-gcm');
+          read.onsuccess = () => { db.close(); resolve(read.result); };
+          read.onerror = () => { db.close(); reject(read.error); };
+        };
+      });
+      const iv = crypto.getRandomValues(new Uint8Array(12));
+      const domains = [host];
+      const ciphertext = await crypto.subtle.encrypt({ name: 'AES-GCM', iv,
+        additionalData: new TextEncoder().encode(JSON.stringify(['login-test', domains])) }, key,
+      new TextEncoder().encode(JSON.stringify({ username: 'vault-fixture@example.test', password })));
+      await chrome.storage.local.set({ passwordVault: { 'login-test': {
+        iv: [...iv], ciphertext: [...new Uint8Array(ciphertext)], allowed_domains: domains } } });
+    }, password, new URL(run.url).hostname);
+    assert.deepEqual(await vaultKeys(), ['login-test']);
+
+    await panelPress(panel, 'show-run');
+    await panel.select('#run-agent', 'fixture-walkthrough');
+    await panel.select('#run-playbook', '0');
+    await fixture.bringToFront();
+    await panelPress(panel, 'run-start');
+    await waitPanelText(panel, '#run-status', 'Finished');
+    assert.equal(run.signIns(), 2);
+    assert.deepEqual(await vaultKeys(), ['fixture-walkthrough:login-test']);
+
+    // Another agent with a login of the same name does not get this password.
+    await fixture.goto(run.url);
+    await fixture.bringToFront();
+    assert.deepEqual(await panel.evaluate(() => chrome.runtime.sendMessage({ kind: 'runner.start', agentId: 'other-agent',
+      playbook: { name: 'other', description: '', steps: [{ type: 'login', name: 'login-test' }] } })), { ok: true });
+    await waitPanelText(panel, '#run-status', 'No remembered password for login-test. ' + passwordPause);
+    await panelPress(panel, 'run-stop');
+    await waitPanelText(panel, '#run-status', 'Stopped');
+
+    // The agent's login no longer allows this site: the saved sites alone do not authorize a fill.
+    await panel.evaluate(url => {
+      const agent = { AgentConfigID: 'fixture-walkthrough', AgentName: 'Fixture walkthrough', Agent: {
+        logins: [{ name: 'login-test', kind: 'password', allowed_domains: ['elsewhere.test'], start_url: url }],
+        playbooks: [{ name: 'login-test', description: '', steps: [{ type: 'open', url }, { type: 'login', name: 'login-test' }] }]
+      } };
+      globalThis.fetch = async () => Response.json({ agent_configs: [agent] });
+    }, run.url);
+    await panelPress(panel, 'run-refresh');
+    await panel.waitForFunction(() => !document.getElementById('run-refresh').disabled, storedStep);
+    await panel.select('#run-playbook', '0');
+    await fixture.bringToFront();
+    await panelPress(panel, 'run-start');
+    await waitPanelText(panel, '#run-status', "This page isn't on login-test's allowed sites. " + passwordPause);
+    assert.equal(await fixture.$eval('#password', field => field.value.length), 0);
+    assert.equal(run.signIns(), 2);
+  });
+
 test('a remembered password is not filled on a plain HTTP page', { timeout: 45_000 }, async t => {
   const run = await recordVaultLogin(t, true, { host: 'vault.test' });
   if (!run) return;
   const { panel } = run;
-  await panel.waitForFunction(async () => Boolean((await chrome.storage.local.get('passwordVault')).passwordVault?.['vault-login']),
+  await panel.waitForFunction(async () => Boolean((await chrome.storage.local.get('passwordVault')).passwordVault?.['*:vault-login']),
     storedStep);
   const preview = await run.preview('Remembered passwords are only used on HTTPS pages. ' + passwordPause);
   assert.equal(new URL(preview.url()).hostname, 'vault.test');
@@ -3402,7 +3468,7 @@ test('a new login name with spaces is normalized and expired captures show a rea
   assert.equal(await panel.$eval('#steps li:last-child input', name => name.value), 'free-password');
   await waitPanelText(panel, '#remember-login-status', 'Password remembered in this browser.');
   assert.deepEqual(await panel.evaluate(async () => Object.keys((await chrome.storage.local.get('passwordVault')).passwordVault)),
-    ['free-password']);
+    ['*:free-password']);
   assert.equal(new URL((await run.preview('Finished')).url()).pathname, '/signed-in');
 
   await panel.evaluate(async () => {
@@ -3418,7 +3484,7 @@ test('a new login name with spaces is normalized and expired captures show a rea
     'Password not remembered. The captured password expired after 10 minutes. Record the sign-in again.');
   assert.equal(await panel.$eval('#remember-login-status', status => status.hidden), false);
   assert.deepEqual(await panel.evaluate(async () => Object.keys((await chrome.storage.local.get('passwordVault')).passwordVault)),
-    ['free-password']);
+    ['*:free-password']);
 });
 
 test('a recorded password is encrypted, fills only allowed sites, stays out of agent saves, and clears on opt-out',
@@ -3426,11 +3492,11 @@ test('a recorded password is encrypted, fills only allowed sites, stays out of a
     const run = await recordVaultLogin(t, true, { newName: 'Vault Login' });
     if (!run) return;
     const { panel, fixture, password, url } = run;
-    await panel.waitForFunction(async () => Boolean((await chrome.storage.local.get('passwordVault')).passwordVault?.['vault-login']),
+    await panel.waitForFunction(async () => Boolean((await chrome.storage.local.get('passwordVault')).passwordVault?.['*:vault-login']),
       storedStep);
     const encrypted = await panel.evaluate(async password => {
       const stored = await chrome.storage.local.get(null);
-      const entry = stored.passwordVault['vault-login'];
+      const entry = stored.passwordVault['*:vault-login'];
       const key = await new Promise((resolve, reject) => {
         const request = indexedDB.open('playbook-password-vault');
         request.onerror = () => reject(request.error);
@@ -3502,7 +3568,7 @@ test('a recorded password is encrypted, fills only allowed sites, stays out of a
       await fixture.goto(page);
       await fixture.bringToFront();
       assert.deepEqual(await panel.evaluate(name => chrome.runtime.sendMessage({
-        kind: 'runner.start', playbook: { name: 'manual-sign-in', description: '', steps: [{ type: 'login', name }] }
+        kind: 'runner.start', agentId: 'vault-created', playbook: { name: 'manual-sign-in', description: '', steps: [{ type: 'login', name }] }
       }), login), { ok: true });
       await waitPanelText(panel, '#run-status', reason + passwordPause);
       assert.equal(await fixture.$eval('#password', field => field.value.length), 0);
