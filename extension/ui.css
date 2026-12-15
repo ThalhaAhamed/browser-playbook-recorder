@@ -173,6 +173,10 @@ a { color: var(--color-link); }
 .switch:focus-visible, [data-focus-outline] .switch:focus-visible { outline: none; }
 .switch:focus-visible::before { outline: 2px solid var(--color-base-content); outline-offset: 2px; }
 
+.select { text-overflow: ellipsis; }
+@media (max-width: 340px) {
+  .step-content { padding: 8px; }
+}
 @media (prefers-reduced-motion: reduce) {
   .btn, .input, .textarea, .select { transition: none; }
 }

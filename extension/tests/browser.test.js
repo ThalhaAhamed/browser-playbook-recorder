@@ -1450,6 +1450,56 @@ test('Stop during a Preview pause stops at once', { timeout: 45_000 }, async t =
   assert.deepEqual(await replayed.evaluate(() => window.clicks), []);
 });
 
+test('position-only clicks warn in a banner and on each affected step', { timeout: 45_000 }, async t => {
+  const run = await setupRunner(t, [{ type: 'open', url: '/' }], pausePage);
+  if (!run) return;
+  const { panel, base, press } = run;
+  await press('show-record');
+  await panel.evaluate(base => chrome.storage.session.set({ recording: { id: 'position-clicks', active: false, steps: [
+    { type: 'navigate', url: base + '/' },
+    { type: 'click', selectors: [['body > button:nth-of-type(1)']], offsetX: 1, offsetY: 1 },
+    { type: 'click', selectors: [['button#b']], offsetX: 1, offsetY: 1 },
+    { type: 'click', selectors: [['body > button:nth-of-type(2)']], offsetX: 1, offsetY: 1 }] } }), base);
+  await panel.waitForSelector('#preview:enabled', storedStep);
+  const position = "Warning: this click is saved only by its position on the page, so MIA's browser may not find it. Test it with Preview, or re-record it.";
+  assert.equal(await panel.$eval('#position-warning', node => !node.hidden && node.textContent),
+    "2 clicks are saved only by their position on the page, so MIA's browser may not find them. Test them with Preview, or re-record them.");
+  assert.deepEqual(await panel.$$eval('#steps > li', rows => rows.map(row => row.querySelector('p.warning')?.textContent ?? '')),
+    ['', position, '', position]);
+  // One position-only click gets the single-click text.
+  await panel.evaluate(base => chrome.storage.session.set({ recording: { id: 'one-position-click', active: false, steps: [
+    { type: 'navigate', url: base + '/' },
+    { type: 'click', selectors: [['body > button:nth-of-type(1)']], offsetX: 1, offsetY: 1 }] } }), base);
+  await panel.waitForFunction(text => document.getElementById('position-warning').textContent === text, storedStep, position);
+  await panel.evaluate(base => chrome.storage.session.set({ recording: { id: 'no-position-click', active: false, steps: [
+    { type: 'navigate', url: base + '/' }, { type: 'click', selectors: [['button#b']], offsetX: 1, offsetY: 1 }] } }), base);
+  await panel.waitForFunction(() => document.getElementById('position-warning').hidden, storedStep);
+});
+
+test('at 320 px the step-1 agent dropdown stays inside its step and ellipsizes a long label', { timeout: 45_000 }, async t => {
+  const run = await setupRunner(t, [{ type: 'click', selector: '#go' }], () => '<button id="go">Go</button>', {
+    otherAgents: [{ AgentConfigID: 'old-setup-agent', AgentName: 'Old setup agent with a long descriptive name', UpdatedAt: 'old-0',
+      Model: { system_prompt: 'Old.\n\n[browser-playbook-recorder:my-browser]\nrun\n[/browser-playbook-recorder:my-browser]' },
+      Agent: { playbooks: [] } }] });
+  if (!run) return;
+  const { panel } = run;
+  await panel.bringToFront();
+  await panel.setViewport({ width: 320, height: 800 });
+  await panel.select('#run-agent', 'old-setup-agent');
+  await panel.waitForSelector('#setup-run-agent', { visible: true });
+  const layout = await panel.evaluate(() => {
+    const select = document.getElementById('run-agent');
+    const content = select.closest('.step-content');
+    const box = content.getBoundingClientRect();
+    const style = getComputedStyle(content);
+    return { fits: document.documentElement.scrollWidth === innerWidth, padding: style.paddingLeft,
+      inside: select.getBoundingClientRect().right <= box.right - parseFloat(style.paddingRight) + 0.5,
+      ellipsis: getComputedStyle(select).textOverflow, label: select.selectedOptions[0].textContent };
+  });
+  assert.deepEqual(layout, { fits: true, padding: '8px', inside: true, ellipsis: 'ellipsis',
+    label: 'Old setup agent with a long descriptive name (old-setu…)' });
+});
+
 test('an invalid stored Preview pause shows as 0', { timeout: 45_000 }, async t => {
   const run = await setupRunner(t, [{ type: 'open', url: '/' }], pausePage);
   if (!run) return;
@@ -2292,6 +2342,8 @@ test('Start website edits only the first step of an agent playbook, after confir
   assert.equal(await panel.$eval('#start-site', node => node.checkVisibility()), false);
   await run.press('start-edit');
   assert.equal(await panel.$eval('#start-site', node => node.checkVisibility()), true);
+  // Step 2 shows one "Done" (the step's own); the open editor's toggle says Close.
+  assert.equal(await panel.$eval('#start-edit', node => node.textContent), 'Close');
   assert.equal(await panel.evaluate(() => document.activeElement.id), 'start-url');
   assert.equal(await panel.$eval('#start-url', input => input.value), run.base + '/start');
   assert.equal(await panel.$eval('#start-save', button => button.disabled), true);

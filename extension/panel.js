@@ -1,5 +1,5 @@
 import { maxSteps, validatePlaybook, webUrl } from './core/playbook.js';
-import { dropdownFallbackWarning, dropdownWarning } from './core/convert.js';
+import { dropdownFallbackWarning, dropdownWarning, positionWarning } from './core/convert.js';
 import { addPageSays, draftDescription, nextDescription } from './lib/describe.js';
 import { hasSignIn, loginNamePattern, newLoginFor, referencedLogins, singleSignIn } from './lib/logins.js';
 import { launchIsTerminal, launchKey, launchStatus, meetingTabsQuery, resolveMeeting } from './lib/meet-launch.js';
@@ -87,7 +87,6 @@ const node = (tag, text) => {
 const option = (label, value) => new Option(label, value);
 const shortId = id => id.length > 8 ? `${id.slice(0, 8)}…` : id;
 const agentLabel = config => `${config.AgentName || 'Unnamed agent'} (${shortId(config.AgentConfigID)})`;
-// A multi-tab recording is saved as one tab so MIA's browser can run it.
 const createsAgent = () => destination.value === 'new';
 // The typed name is converted to the saved format; an empty field has no name yet.
 const savedName = () => playbookName.value.trim() ? formatPlaybookName(playbookName.value) : '';
@@ -135,7 +134,7 @@ function renderStartSite() {
   const start = startOf(playbook);
   byId('start-line').hidden = !playbook;
   byId('start-summary').textContent = start ? `Starts at ${start}` : 'No start website';
-  byId('start-edit').textContent = editingStart ? 'Done' : 'Edit';
+  byId('start-edit').textContent = editingStart ? 'Close' : 'Edit';
   byId('start-edit').setAttribute('aria-expanded', String(editingStart));
   startSite.hidden = !playbook || !editingStart;
   // Reset the field only when the selection or its saved website changes, never while typing.
@@ -558,6 +557,12 @@ function renderSteps() {
       note.className = 'warning';
       row.append(note);
     }
+    // The converter warns on a click found only by its :nth-of-type position; an edited target clears the note.
+    if (step.type === 'click' && step.selector?.includes(':nth-of-type(')) {
+      const note = node('p', positionWarning);
+      note.className = 'warning';
+      row.append(note);
+    }
 
     const actions = node('div');
     actions.className = 'actions';
@@ -633,6 +638,11 @@ function renderReview() {
     : [dropdownFallbackWarning, dropdownWarning].find(text => lines.some(line => line.includes(text)));
   byId('dropdown-warning').hidden = !dropdownText;
   if (dropdownText) byId('dropdown-warning').textContent = dropdownText;
+  const positions = lines.filter(line => line.includes(positionWarning)).length;
+  byId('position-warning').hidden = !positions;
+  byId('position-warning').textContent = positions > 1
+    ? `${positions} clicks are saved only by their position on the page, so MIA's browser may not find them. Test them with Preview, or re-record them.`
+    : positionWarning;
   renderSteps();
 }
 

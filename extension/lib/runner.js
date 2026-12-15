@@ -86,8 +86,9 @@ export async function replay(run, signal, publish) {
   }
 }
 
-function wait(ms, signal) {
+export function wait(ms, signal) {
   return new Promise((resolve, reject) => {
+    signal.throwIfAborted();
     const stop = () => {
       clearTimeout(timer);
       reject(signal.reason);
