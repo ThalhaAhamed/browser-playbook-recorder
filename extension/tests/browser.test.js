@@ -1514,6 +1514,97 @@ test('at 320 px the step-1 agent dropdown stays inside its step and ellipsizes a
     label: 'Old setup agent with a long descriptive name (old-setu…)' });
 });
 
+// Every visible element stays inside the panel, and text blocks do not spill out of their own box.
+const overflowing = panel => panel.evaluate(() => {
+  const describe = el => el.id ? '#' + el.id : el.tagName.toLowerCase() + (el.className ? '.' + [...el.classList].join('.') : '');
+  const bad = [];
+  if (document.documentElement.scrollWidth > innerWidth) bad.push(`page scrolls to ${document.documentElement.scrollWidth}px`);
+  for (const el of document.querySelectorAll('body *')) {
+    if (!el.checkVisibility() || ['OPTION', 'SCRIPT'].includes(el.tagName)) continue;
+    const box = el.getBoundingClientRect();
+    if (!box.width) continue;
+    const clips = ['INPUT', 'TEXTAREA', 'SELECT'].includes(el.tagName) || getComputedStyle(el).overflowX !== 'visible';
+    if (box.right > innerWidth + 0.5 || box.left < -0.5) bad.push(`${describe(el)} spans ${Math.round(box.left)}-${Math.round(box.right)}px`);
+    else if (!clips && el.clientWidth && el.scrollWidth > el.clientWidth + 1) bad.push(`${describe(el)} text is ${el.scrollWidth}px in ${el.clientWidth}px`);
+  }
+  return bad;
+});
+
+test('long targets, URLs and names stay inside the panel at 320 and 400 px', { timeout: 90_000 }, async t => {
+  const longUrl = '/' + 'launch-video-'.repeat(15) + 'end';
+  const videoSelector = 'button[aria-label="Play the launch video: Introducing Dreamteam"]';
+  const unbroken = 'div.aVeryLongClassNameWithoutBreaksThatKeepsGoingAndGoingForeverAndEver > button:nth-of-type(3)';
+  const longName = 'Dreamteam launch demo agent with a very long descriptive name that keeps going';
+  const videoPage = async () => '<!doctype html><title>Launch</title><button aria-label="Play the launch video: Introducing Dreamteam"><svg width="16" height="16"></svg></button>';
+  const run = await setupRunner(t, [{ type: 'open', url: longUrl }, { type: 'click', selector: videoSelector }], videoPage, {
+    otherAgents: [{ AgentConfigID: 'long-agent-with-a-long-identifier', AgentName: longName, UpdatedAt: 'long-0',
+      Model: { system_prompt: 'Long.' }, Agent: { playbooks: [{ name: 'dreamteam-launch-video-walkthrough-for-the-big-meeting',
+        description: '', steps: [{ type: 'open', url: 'https://example.test' + longUrl }] }] } }] });
+  if (!run) return;
+  const { panel, base, press } = run;
+  await panel.bringToFront();
+  // Status lines that quote a target, as a failed step or save would.
+  const quote = ids => panel.evaluate((ids, unbroken, url) => {
+    for (const id of ids) Object.assign(document.getElementById(id), { hidden: false,
+      textContent: `Step 3 failed: Could not find ${unbroken} on ${url}.` }).dataset.state = 'error';
+  }, ids, unbroken, base + longUrl);
+  const check = async (name, width) => assert.deepEqual(await overflowing(panel), [], `${name} at ${width}px`);
+  // The user's case: a real recorded click on an icon-only video button.
+  const { tab } = run;
+  await tab.bringToFront();
+  await run.press('record');
+  await panel.waitForFunction(() => document.querySelector('#recording-status').textContent.startsWith('Recording · '), storedStep);
+  await tab.click('button[aria-label^="Play the launch"]');
+  await panel.waitForFunction(async () => (await chrome.storage.session.get('recording')).recording?.steps
+    ?.some(step => step.type === 'click'), storedStep);
+  await run.press('stop');
+  await panel.waitForSelector('#preview:enabled', storedStep);
+  await panel.bringToFront();
+  await press('show-record');
+  assert.ok((await panel.$$eval('#steps input', inputs => inputs.map(input => input.value)))
+    .some(value => value.includes('Introducing Dreamteam')));
+  for (const width of [320, 400]) {
+    await panel.setViewport({ width, height: 900 });
+    await check('recorded', width);
+  }
+  for (const width of [320, 400]) {
+    await panel.setViewport({ width, height: 900 });
+    // Run tab: long agent label, playbook name and Starts at URL; then the confirm dialog quoting the agent.
+    await press('show-run');
+    await panel.select('#run-agent', 'long-agent-with-a-long-identifier');
+    await panel.select('#run-playbook', '0');
+    await press('start-edit');
+    await quote(['start-url-status', 'meet-target']);
+    await check('run', width);
+    await press('start-edit');
+    await press('mia-recovery-change');
+    await panel.$eval('#mia-recovery-on', input => {
+      input.checked = true;
+      input.dispatchEvent(new Event('change'));
+    });
+    await press('mia-recovery-apply');
+    await panel.waitForSelector('#confirm[open]', storedStep);
+    await check('confirm', width);
+    await panel.$eval('#confirm button[value="cancel"]', button => button.click());
+    await press('mia-recovery-change');
+    // Record tab: step cards, position note, banners and the converter report with long targets.
+    await press('show-record');
+    await panel.evaluate(({ base, longUrl, videoSelector, unbroken }) => chrome.storage.session.set({ recording: {
+      id: 'long-' + innerWidth, active: false, steps: [
+        { type: 'navigate', url: base + longUrl },
+        { type: 'click', selectors: [[videoSelector]], offsetX: 1, offsetY: 1 },
+        { type: 'click', selectors: [[unbroken]], offsetX: 1, offsetY: 1 },
+        { type: 'change', selectors: [['select#' + 'aVeryLongDropdownIdWithoutBreaks'.repeat(3)]], value: 'Option 1' }] } }),
+      { base, longUrl, videoSelector, unbroken });
+    await panel.waitForSelector('#preview:enabled', storedStep);
+    assert.equal(await panel.$eval('#position-warning', node => node.hidden), false);
+    await check('record', width);
+    // Preview, save and conversion errors quoting a long target.
+    await quote(['preview-status', 'save-status', 'conversion-error']);
+    await check('record-errors', width);
+  }
+});
+
 test('an invalid stored Preview pause shows as 0', { timeout: 45_000 }, async t => {
   const run = await setupRunner(t, [{ type: 'open', url: '/' }], pausePage);
   if (!run) return;
