@@ -3032,7 +3032,7 @@ const signInPage = url => url.split('?')[0] === '/signed-in'
   ? '<button id="continue-here" onclick="this.textContent = \'Clicked\'">Continue here</button>'
   : '<form action="/signed-in"><input type="password" required><button>Sign in</button></form>';
 
-async function recordVaultLogin(t, enabled, { existing = false, newName = 'vault-login', host } = {}) {
+async function recordVaultLogin(t, enabled, { existing = false, newName = 'vault-login', host, allowedDomains = null } = {}) {
   const username = 'vault-fixture@example.test';
   const password = crypto.randomUUID();
   let successfulSignIns = 0;
@@ -3080,10 +3080,10 @@ async function recordVaultLogin(t, enabled, { existing = false, newName = 'vault
   await setOption(enabled);
   await panel.evaluate(() => chrome.storage.local.set({ presenterPacing: { enabled: false, seconds: 0 } }));
   if (existing) {
-    await panel.evaluate(url => {
+    await panel.evaluate((url, domains) => {
       const agent = { AgentConfigID: 'fixture-walkthrough', AgentName: 'Fixture walkthrough', Agent: {
         logins: ['login-test', 'same-host-login'].map(name => ({
-          name, kind: 'password', allowed_domains: [new URL(url).hostname], start_url: url
+          name, kind: 'password', allowed_domains: domains ?? [new URL(url).hostname], start_url: url
         })),
         playbooks: [{ name: 'login-test', description: '', steps: [
           { type: 'open', url }, { type: 'login', name: 'login-test' }
@@ -3094,7 +3094,7 @@ async function recordVaultLogin(t, enabled, { existing = false, newName = 'vault
         return Response.json({ agent_configs: [agent] });
       };
       return chrome.storage.local.set({ apiKey: 'fixture-key' });
-    }, url);
+    }, url, allowedDomains);
     await panel.waitForSelector('#agent option[value="fixture-walkthrough"]', storedStep);
     await launchWorker({ browser, panel }, () => {
       const executeScript = chrome.scripting.executeScript.bind(chrome.scripting);
@@ -3196,6 +3196,15 @@ test('remembered passwords default off and recording leaves preview sign-in manu
   assert.equal(await run.panel.$eval('#remember-login-status', status => status.hidden), true);
   assert.deepEqual(await run.panel.evaluate(() => chrome.storage.local.get(['rememberPasswords', 'passwordVault'])),
     { rememberPasswords: false });
+});
+
+test('a login whose allowed sites include a shared suffix is not remembered', { timeout: 45_000 }, async t => {
+  const run = await recordVaultLogin(t, true, { existing: true, allowedDomains: ['com', '127.0.0.1'] });
+  if (!run) return;
+  const { panel } = run;
+  await waitPanelText(panel, '#remember-login-status', 'Password not remembered. The login’s allowed sites include com, ' +
+    'which unrelated sites share. Use the site’s own domain, such as app.example.com.');
+  assert.deepEqual(await panel.evaluate(async () => (await chrome.storage.local.get('passwordVault')).passwordVault ?? {}), {});
 });
 
 test('a new login name with spaces is normalized and expired captures show a reason', { timeout: 45_000 }, async t => {

@@ -17,6 +17,15 @@ const loopbackHosts = ['localhost', '127.0.0.1', '[::1]'];
 export const secureLoginUrl = url => url?.protocol === 'https:' ||
   (url?.protocol === 'http:' && loopbackHosts.includes(normalizeHostname(url.hostname)));
 
+// Suffixes shared by unrelated sites. shortcut: a fixed list, not the full Public Suffix List; extend it when a new shared host appears.
+const sharedSuffixes = new Set(['com', 'net', 'org', 'co.uk', 'com.au', 'github.io', 'gitlab.io', 'vercel.app', 'netlify.app',
+  'herokuapp.com', 'pages.dev', 'web.app', 'firebaseapp.com', 'azurewebsites.net', 'cloudfront.net', 'appspot.com', 'blogspot.com']);
+// A single label (other than localhost) or a shared suffix would let a password fill on unrelated sites.
+export const sharedSuffix = domain => {
+  const host = normalizeHostname(domain);
+  return sharedSuffixes.has(host) || (!host.includes('.') && host !== 'localhost' && !host.startsWith('['));
+};
+
 export const loginMetadata = login => Object.fromEntries(fields.filter(key => login?.[key] !== undefined).map(key => [key, login[key]]));
 
 export const referencedLogins = playbook =>

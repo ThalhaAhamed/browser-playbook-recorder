@@ -1,5 +1,5 @@
 import { makeStep } from './lib/recorder.js';
-import { allowsHost, clearCredential, credentialKey, keepCredential, loginNamePattern, logInsUrl, singleSignIn, takeCredential } from './lib/logins.js';
+import { allowsHost, sharedSuffix, clearCredential, credentialKey, keepCredential, loginNamePattern, logInsUrl, singleSignIn, takeCredential } from './lib/logins.js';
 import { launchKey, inMeeting, meetingCode, meetingPlatform, meetingTabsQuery, refreshMeetingStatus, resolveMeeting,
   sendToMeeting } from './lib/meet-launch.js';
 import { validatePlaybook, webUrl } from './core/playbook.js';
@@ -451,6 +451,10 @@ async function rememberRecordingLogin({ recordingId, login }) {
     return { reason: 'Turn on Remember passwords before recording the sign-in, then record it again.' };
   }
   const domains = loginDomains(login.allowed_domains);
+  const shared = domains.filter(sharedSuffix);
+  if (shared.length) {
+    return { reason: `The login’s allowed sites include ${shared.join(', ')}, which unrelated sites share. Use the site’s own domain, such as app.example.com.` };
+  }
   if (!allowsHost(pending.vaultCapture.hostname, domains)) {
     return { reason: 'The recorded sign-in page is outside the selected login’s allowed sites.' };
   }

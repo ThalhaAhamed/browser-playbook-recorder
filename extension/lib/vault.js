@@ -1,4 +1,4 @@
-import { loginNamePattern, normalizeHostname } from './logins.js';
+import { loginNamePattern, normalizeHostname, sharedSuffix } from './logins.js';
 
 export const rememberPasswordsSetting = 'rememberPasswords';
 const generationSetting = 'passwordVaultGeneration';
@@ -75,7 +75,7 @@ function associatedData(name, allowedDomains) {
 }
 
 export async function save(name, { username, password, allowed_domains }, capturedGeneration) {
-  const domains = loginDomains(allowed_domains);
+  const domains = loginDomains(allowed_domains).filter(domain => !sharedSuffix(domain));
   if (!loginNamePattern.test(name ?? '') || typeof username !== 'string' ||
       typeof password !== 'string' || !password || !domains.length) return false;
   return locked(async () => {
@@ -111,7 +111,8 @@ export function load(name) {
       name: 'AES-GCM', iv: Uint8Array.from(iv), additionalData: associatedData(name, allowed_domains)
     }, key, Uint8Array.from(ciphertext));
     const { username, password } = JSON.parse(new TextDecoder().decode(plaintext));
-    return { username, password, allowed_domains, generation };
+    // Entries saved before the shared-suffix check never fill on those suffixes.
+    return { username, password, allowed_domains: allowed_domains.filter(domain => !sharedSuffix(domain)), generation };
   }).catch(() => null);
 }
 

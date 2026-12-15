@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import { runInNewContext } from 'node:vm';
 import { draftDescription } from '../lib/describe.js';
-import { credentialKey, keepCredential, newLoginFor, secureLoginUrl, takeCredential } from '../lib/logins.js';
+import { credentialKey, keepCredential, newLoginFor, secureLoginUrl, sharedSuffix, takeCredential } from '../lib/logins.js';
 import { makeStep } from '../lib/recorder.js';
 import { convertForReview } from '../lib/review.js';
 import { createAgentWithPlaybook, miaClient, savePlaybook } from '../lib/save-browser.js';
@@ -59,6 +59,16 @@ test('remembered passwords are used only on HTTPS or loopback pages', () => {
     assert.equal(secureLoginUrl(new URL(url)), false, url);
   }
   assert.equal(secureLoginUrl(null), false);
+});
+
+test('shared suffixes and single labels are not usable allowed sites', () => {
+  for (const domain of ['com', 'net', 'org', 'co.uk', 'com.au', 'github.io', 'gitlab.io', 'vercel.app', 'netlify.app', 'herokuapp.com',
+    'pages.dev', 'web.app', 'firebaseapp.com', 'azurewebsites.net', 'cloudfront.net', 'appspot.com', 'blogspot.com', 'intranet', 'GitHub.IO.']) {
+    assert.equal(sharedSuffix(domain), true, domain);
+  }
+  for (const domain of ['example.com', 'app.github.io', 'example.co.uk', 'localhost', '127.0.0.1', '[::1]']) {
+    assert.equal(sharedSuffix(domain), false, domain);
+  }
 });
 
 test('a new agent gets only the referenced login metadata, without credentials', async () => {
