@@ -316,8 +316,10 @@ enqueue(async () => {
 // Which remembered passwords a run may use: its agent's (or local ones), checked against current login sites.
 function runVault(agentId, logins) {
   const scope = agentId === noAgent || /^[a-z0-9_-]+$/i.test(agentId ?? '') ? agentId : undefined;
-  return { scope, ...(Array.isArray(logins) ? {
-    logins: logins.filter(login => typeof login?.name === 'string').map(({ name, allowed_domains }) => ({ name, allowed_domains }))
+  // Local playbooks have no agent metadata and keep their saved sites; an agent without a login list has no logins.
+  const current = scope === noAgent ? logins : logins ?? [];
+  return { scope, ...(Array.isArray(current) ? {
+    logins: current.filter(login => typeof login?.name === 'string').map(({ name, allowed_domains }) => ({ name, allowed_domains }))
   } : {}) };
 }
 
@@ -650,7 +652,11 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
   const fromTab = sender.tab && sender.frameId === 0;
   if (fromPanel && ['meet.start', 'meet.stop'].includes(message.kind)) {
     enqueue(async () => {
-      if (message.kind === 'meet.start') return startListening(message.agent, message.source ?? { kind: 'open' }, message.playbookName);
+      // Starting takes the local routes lock, so a panel edit's idle check and write cannot interleave with it.
+      if (message.kind === 'meet.start') {
+        return navigator.locks.request(localRoutesKey,
+          () => startListening(message.agent, message.source ?? { kind: 'open' }, message.playbookName));
+      }
       return stopListening(await getListening());
     }).then(() => reply({ ok: true }), error => reply({ error: error.message }));
     return true;
@@ -666,7 +672,10 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
   }
   if (fromPanel && ['runner.start', 'runner.stop', 'runner.continue'].includes(message.kind)) {
     enqueue(() => {
-      if (message.kind === 'runner.start') return startRun(message.playbook, message.routeName, message.preview, message.agentId, message.logins);
+      if (message.kind === 'runner.start') {
+        return navigator.locks.request(localRoutesKey,
+          () => startRun(message.playbook, message.routeName, message.preview, message.agentId, message.logins));
+      }
       if (message.kind === 'runner.continue') return continueRun();
       return stopRun('Stopped');
     }).then(() => reply({ ok: true }), error => reply({ error: error.message }));
@@ -741,7 +750,7 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
           const pending = (linkGestures.get(sender.tab.id) ?? []).filter(link => link.expires >= now);
           pending.push({
             recordingId: recording.id, url, selector: message.link.selector, modified: message.link.modified,
-            gestureId: message.step.gestureId, expires: now + 2_000
+            afterSecret: tab.afterSecret === true, gestureId: message.step.gestureId, expires: now + 2_000
           });
           linkGestures.set(sender.tab.id, pending);
         }
@@ -890,7 +899,9 @@ chrome.webNavigation.onCreatedNavigationTarget.addListener(details => {
     const tab = { ref: recording.tabCount++, awaitingCommit: true };
     recording.tabs[child.id] = tab;
     recording.steps[index] = { type: 'open_tab', tab: source.ref, child: tab.ref,
-      selector: link.selector, url: link.url, modified: link.modified };
+      selector: link.selector, url: link.url, modified: link.modified,
+      // The URL was stripped of its query and fragment after a secret; replay compares it the same way.
+      ...(link.afterSecret ? { afterSecret: true } : {}) };
     if (child.active) selectRecordedTab(recording, tab);
     await forgetCredential();
     const frame = await chrome.webNavigation.getFrame({ tabId: child.id, frameId: 0 }).catch(() => null);

@@ -2625,6 +2625,25 @@ test('Start website saves a My Browser route locally and is locked while a run i
     { ...route, steps: [{ type: 'open', tab: 0, url: 'https://example.test/route-start' }, ...route.steps.slice(1)] });
 });
 
+test('a link recorded after a secret matches its opened tab with the same URL stripping', { timeout: 45_000 }, async t => {
+  const run = await setupRunner(t, [{ type: 'say', text: 'Unused' }], url => url.startsWith('/child')
+    ? '<title>Child</title><button id="x" onclick="this.dataset.clicks = 1">X</button>'
+    : '<title>Route</title><a id="child" href="/child?view=summary" target="_blank">Summary</a>');
+  if (!run) return;
+  const { panel } = run;
+  // After a one-time code, recording kept only the link's path; the live link still has its query.
+  const route = { name: 'secret-route', description: 'Local route', steps: [
+    { type: 'open', tab: 0, url: run.base + '/route' },
+    { type: 'open_tab', tab: 0, child: 1, url: run.base + '/child', selector: '#child', afterSecret: true },
+    { type: 'click', tab: 1, selector: '#x' }] };
+  await panel.evaluate(route => chrome.storage.local.set({ localPlaybookRoutes: [route] }), route);
+  await panel.waitForSelector('#run-playbook option[value="local:secret-route"]');
+  await panel.select('#run-playbook', 'local:secret-route');
+  await run.tab.bringToFront();
+  await run.press('run-start');
+  await run.status('Finished');
+});
+
 test('listening for a pasted room requires that room to be open', { timeout: 45_000 }, async t => {
   const run = await setupMeetListener(t);
   if (!run) return;
@@ -2836,6 +2855,27 @@ test('Meet flow opens one step at a time and checks admission automatically', { 
   assert.equal((await botCalls(run)).length, 2);
   assert.equal(await summary(2), 'Mia is in the meeting');
   assert.equal(await panel.$eval('#meet-here', node => node.hidden), true);
+});
+
+test('another agent’s admitted bot does not mark the selected agent ready in the meeting wizard', { timeout: 45_000 }, async t => {
+  const run = await setupRunner(t, [{ type: 'say', text: 'Fixture' }], () => '<p>Fixture</p>',
+    { otherAgents: [{ AgentConfigID: 'other-agent', AgentName: 'Other fixture', Agent: { playbooks: [] } }] });
+  if (!run) return;
+  const { panel, press } = run;
+  await panel.bringToFront();
+  await panel.evaluate(link => chrome.storage.local.set({ ['miaMeetLaunch:' + new URL(link).pathname.slice(1)]: {
+    status: 'admitted', botId: 'fixture-bot', agentId: 'fixture-agent', intent: 'fixture-intent' } }), meetingUrl);
+  await mockBotRequests(run, [], [{ code: 200, body: { bot_id: 'fixture-bot', status: 'InMeeting' } }]);
+  await press('run-from-meet');
+  await chooseLocation(panel, 'meeting');
+  await panel.select('#meet-source', 'link');
+  await changeMeetLink(panel, meetingUrl);
+  const bring = '.meet-step[aria-labelledby="meet-step-send"]';
+  await waitPanelText(panel, bring + ' .step-summary', 'Mia is in the meeting');
+  assert.equal(await panel.$eval('#meet-here', node => node.hidden), true);
+  await panel.select('#run-agent', 'other-agent');
+  await panel.waitForFunction(selector => document.querySelector(selector).dataset.state !== 'done', storedStep, bring);
+  assert.equal(await panel.$eval('#meet-here', node => node.hidden), false);
 });
 
 test('Meet status checks stop while hidden and unlock Bring Mia in when she is removed', { timeout: 45_000 }, async t => {
@@ -3457,13 +3497,16 @@ test('a legacy remembered password migrates to its agent, stays with that agent,
       } };
       globalThis.fetch = async () => Response.json({ agent_configs: [agent] });
     }, run.url);
-    await panelPress(panel, 'run-refresh');
-    await panel.waitForFunction(() => !document.getElementById('run-refresh').disabled, storedStep);
-    await panel.select('#run-playbook', '0');
+    // No Refresh: Run and Preview read the agent's current logins themselves, not the panel's cached list.
     await fixture.bringToFront();
     await panelPress(panel, 'run-start');
     await waitPanelText(panel, '#run-status', "This page isn't on login-test's allowed sites. " + passwordPause);
     assert.equal(await fixture.$eval('#password', field => field.value.length), 0);
+    await panelPress(panel, 'run-stop');
+    await waitPanelText(panel, '#run-status', 'Stopped');
+    await panelPress(panel, 'show-record');
+    const preview = await run.preview("This page isn't on login-test's allowed sites. " + passwordPause);
+    assert.equal(await preview.$eval('#password', field => field.value.length), 0);
     assert.equal(run.signIns(), 2);
   });
 
@@ -3608,9 +3651,10 @@ test('a recorded password is encrypted, fills only allowed sites, stays out of a
     ]) {
       await fixture.goto(page);
       await fixture.bringToFront();
-      assert.deepEqual(await panel.evaluate(name => chrome.runtime.sendMessage({
-        kind: 'runner.start', agentId: 'vault-created', playbook: { name: 'manual-sign-in', description: '', steps: [{ type: 'login', name }] }
-      }), login), { ok: true });
+      assert.deepEqual(await panel.evaluate((name, host) => chrome.runtime.sendMessage({
+        kind: 'runner.start', agentId: 'vault-created', logins: [{ name: 'vault-login', allowed_domains: [host] }],
+        playbook: { name: 'manual-sign-in', description: '', steps: [{ type: 'login', name }] }
+      }), login, new URL(url).hostname), { ok: true });
       await waitPanelText(panel, '#run-status', reason + passwordPause);
       assert.equal(await fixture.$eval('#password', field => field.value.length), 0);
       assert.equal(await fixture.$eval('#username', field => field.value.length), 0);

@@ -1,6 +1,6 @@
 import { webUrl } from '../core/playbook.js';
 import { makeStep } from './recorder.js';
-import { allowsHost, secureLoginUrl, sharedSuffix } from './logins.js';
+import { allowsHost, overlappingDomains, secureLoginUrl, sharedSuffix } from './logins.js';
 import { load as loadPassword, loginDomains, rememberGeneration } from './vault.js';
 import { highlightSetting } from './focus-outline.js';
 import { aiFallbackSetting, aiProviderSetting, aiProviders, defaultAiProvider, healStep } from './ai-fallback.js';
@@ -178,7 +178,9 @@ async function followLink(tabId, step, signal, paced, windowId) {
   const candidates = new Set();
   const created = details => {
     if (details.sourceTabId === tabId && details.sourceFrameId === 0 &&
-        makeStep({ type: 'navigate', url: details.url })?.url === step.url) candidates.add(details.tabId);
+        makeStep({ type: 'navigate', url: details.url, afterSecret: step.afterSecret === true })?.url === step.url) {
+      candidates.add(details.tabId);
+    }
   };
   chrome.webNavigation.onCreatedNavigationTarget.addListener(created);
   try {
@@ -205,7 +207,7 @@ async function rememberedFor(vault, name) {
   // Without current login metadata (local playbooks have none), the sites saved with the password apply.
   if (!remembered || !Array.isArray(vault.logins)) return remembered;
   const current = loginDomains(vault.logins.find(login => login.name === name)?.allowed_domains).filter(domain => !sharedSuffix(domain));
-  return { ...remembered, allowed_domains: remembered.allowed_domains.filter(domain => current.includes(domain)) };
+  return { ...remembered, allowed_domains: overlappingDomains(remembered.allowed_domains, current) };
 }
 
 async function replayStep(tabId, step, next, signal, paced, windowId, allowAi = false, vault) {
@@ -287,10 +289,16 @@ async function replayStep(tabId, step, next, signal, paced, windowId, allowAi = 
       const frames = await chrome.webNavigation.getAllFrames({ tabId }).catch(() => null) ?? [];
       for (const child of frames) {
         if (child.frameId === 0 || child.errorOccurred || !webUrl(child.url)) continue;
+        signal.throwIfAborted();
+        // Stop must also cancel a presentation running in this child document.
+        const childTarget = { tabId, documentIds: [child.documentId] };
+        const cancelChild = () => void chrome.scripting.executeScript({
+          target: childTarget, func: cancelPresentation, args: [presentation], injectImmediately: true
+        }).catch(() => {});
+        if (presentation) signal.addEventListener('abort', cancelChild, { once: true });
         const [probe] = await chrome.scripting.executeScript({
-          target: { tabId, documentIds: [child.documentId] }, func: actOnPage,
-          args: [step, next, presentation, null, false, null, highlight]
-        }).catch(() => []);
+          target: childTarget, func: actOnPage, args: [step, next, presentation, null, false, null, highlight]
+        }).catch(() => []).finally(() => signal.removeEventListener('abort', cancelChild));
         signal.throwIfAborted();
         if (probe?.result && probe.result !== 'pending') {
           injection = probe;
@@ -387,10 +395,19 @@ async function applyAiChoice(choice, step, signal, windowId) {
     const frame = await chrome.webNavigation.getFrame({ tabId: choice.tabId, frameId: 0 });
     if (frame?.documentId !== choice.documentId || frame.errorOccurred || !webUrl(frame.url) || isMeetingPage(frame.url)) return false;
     signal.throwIfAborted();
-    const [injection] = await chrome.scripting.executeScript({
-      target: { tabId: choice.tabId, documentIds: [choice.documentId] }, func: actOnPage,
-      args: [step, null, null, null, false, { snapshot: choice.snapshot, index: choice.index }]
-    });
+    // As for ordinary clicks, mark first: the healed click's own navigation can be reported before it returns.
+    const previousAction = pageActions.get(choice.tabId);
+    markPageAction(step, choice.tabId);
+    let injection;
+    try {
+      [injection] = await chrome.scripting.executeScript({
+        target: { tabId: choice.tabId, documentIds: [choice.documentId] }, func: actOnPage,
+        args: [step, null, null, null, false, { snapshot: choice.snapshot, index: choice.index }]
+      });
+    } finally {
+      if (injection?.result === 'done') markPageAction(step, choice.tabId);
+      else restorePageAction(choice.tabId, previousAction);
+    }
     signal.throwIfAborted();
     return injection?.result === 'done';
   } catch {
@@ -763,7 +780,9 @@ function actOnPage(step, next, presentation, remembered, loginSubmitted, healing
           if (!(target instanceof HTMLAnchorElement) || !target.hasAttribute('href') || target.hasAttribute('download')) {
             return 'invalid-link';
           }
-          if (document.querySelectorAll(step.selector).length !== 1) return 'invalid-link';
+          // Shadow-aware, like target lookup: the selector must match only the link being clicked.
+          const matches = deepAll(step.selector);
+          if (matches.length !== 1 || matches[0] !== target) return 'invalid-link';
           const live = new URL(target.href);
           const expected = new URL(step.url);
           if (live.origin !== expected.origin || live.pathname !== expected.pathname) return 'invalid-link';

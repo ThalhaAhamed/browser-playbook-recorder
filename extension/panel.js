@@ -245,14 +245,17 @@ async function saveStartWebsite() {
         const current = (await api.get(id)).Agent?.playbooks?.find(item => item?.name === playbook.name);
         if (!current) throw new Error('This playbook is no longer on the agent. Refresh agents and try again.');
         return savePlaybook(validatePlaybook(withStart(current)), {
-          id, api, storage, routes: localRoutes, replace: true, confirm: info => {
+          id, api, storage, routes: localRoutes, replace: true, confirm: async info => {
             // savePlaybook re-reads the agent; refuse if the playbook changed between the two reads.
             const latest = info.config.Agent?.playbooks?.find(item => item?.name === playbook.name);
             if (JSON.stringify(latest) !== JSON.stringify(current)) {
               throw new Error('This playbook changed elsewhere. Refresh agents and try again.');
             }
             showedDialog = true;
-            return confirmChange('existing', info);
+            const confirmed = await confirmChange('existing', info);
+            // A run or listener may have started while the dialog was open.
+            if (confirmed) await assertIdle('changing the start website');
+            return confirmed;
           }
         });
       });
@@ -409,17 +412,22 @@ function renderMeetLaunch() {
   const text = busy || message || '';
   byId('meet-launch-agent').textContent = meetEntry && text ? `${agent ? agentLabel(agent) : shortId(meetEntry.agentId)}: ` : '';
   setStatus('meet-launch-status', text, state);
-  byId('meet-here').hidden = meetOnly || meetEntry?.status === 'admitted' || Boolean(launchAction);
+  // Another agent's admitted bot does not make the selected agent ready; the presenter can still confirm Mia is here.
+  byId('meet-here').hidden = meetOnly || selectedAgentAdmitted() || Boolean(launchAction);
   scheduleMeetStatus();
   renderMeetSteps();
 }
 
 const lockedHints = ['', 'After Mia is set up', 'After the meeting is picked', 'After Mia is in the meeting'];
 
+function selectedAgentAdmitted() {
+  return meetEntry?.status === 'admitted' && meetEntry.agentId === selectedRunAgent()?.AgentConfigID;
+}
+
 function renderMeetSteps() {
   const local = runLocation.value === 'local';
   const agent = selectedRunAgent();
-  const admitted = meetEntry?.status === 'admitted';
+  const admitted = selectedAgentAdmitted();
   const done = [
     Boolean(agent) && (local ? hasCurrentMyBrowserSetup(agent, localRoutes) : !hasMyBrowserBlock(agent)),
     Boolean(meetLink),
@@ -1075,6 +1083,17 @@ async function toggleRecording(action) {
   }
 }
 
+// Remembered passwords fill only on sites the agent's login allows now, so read them from the agent rather than
+// this panel's cached list. Only playbooks with a sign-in need it; a failed read means no remembered fill.
+async function currentLogins(agentId, playbook) {
+  if (!agentId || agentId === noAgent || !referencedLogins(playbook).length) return [];
+  try {
+    return (await (await client()).get(agentId)).Agent?.logins ?? [];
+  } catch {
+    return null;
+  }
+}
+
 async function controlRunner(action, start) {
   runnerAction = true;
   runnerError = '';
@@ -1082,10 +1101,14 @@ async function controlRunner(action, start) {
   try {
     if (action === 'start') await pacingWrite;
     if (start?.preview) await rememberReviewedLogin();
+    if (action === 'start' && !start && !localRun()) {
+      const playbook = savedPlaybooks[runPlaybook.value];
+      start = { playbook, agentId: runAgent.value, logins: await currentLogins(runAgent.value, playbook) ?? [] };
+    }
+    if (typeof start?.logins === 'function') start = { ...start, logins: await start.logins() };
     const result = await chrome.runtime.sendMessage({
       kind: `runner.${action}`,
-      ...(action === 'start' ? start ?? (localRun() ? { routeName: localRun().name }
-        : { playbook: savedPlaybooks[runPlaybook.value], agentId: runAgent.value, logins: selectedRunAgent()?.Agent?.logins ?? [] }) : {})
+      ...(action === 'start' ? start ?? { routeName: localRun().name } : {})
     });
     if (!result?.ok) throw new Error(result?.error || 'Runner did not respond.');
   } catch (error) {
@@ -1218,11 +1241,18 @@ byId('run-start').addEventListener('click', () => {
 byId('preview').addEventListener('click', () => {
   if (previewing && ['running', 'paused'].includes(runner?.status)) return void controlRunner('stop');
   previewing = true;
+  const playbook = { name: 'preview', description: '', steps };
+  const agentId = recordScope();
   void controlRunner('start', {
-    playbook: { name: 'preview', description: '', steps }, preview: localRecording() ? 'local' : 'agent', agentId: recordScope(),
-    // The reviewed login may be new, so it is not on the agent yet.
-    logins: [reviewedLoginMetadata(), ...(agents.find(config => config.AgentConfigID === selectAgent.value)?.Agent?.logins ?? [])]
-      .filter(login => login?.name && !login.stepMismatch)
+    playbook, preview: localRecording() ? 'local' : 'agent', agentId,
+    logins: async () => {
+      const reviewed = reviewedLoginMetadata();
+      const fresh = await currentLogins(agentId, playbook);
+      if (fresh === null) return [];
+      // A reviewed login that is not on the agent yet is new; its sites come from this recording.
+      const added = reviewed?.name && !reviewed.stepMismatch && !fresh.some(login => login?.name === reviewed.name);
+      return added ? [...fresh, reviewed] : fresh;
+    }
   });
 });
 byId('run-stop').addEventListener('click', () => controlRunner('stop'));

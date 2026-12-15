@@ -14,6 +14,11 @@ export function allowsHost(hostname, domains) {
   return domains.some(domain => host === domain || host.endsWith('.' + domain));
 }
 
+// Hosts both grants allow: a domain covers itself and its subdomains, so where one sits inside the other
+// the narrower one is shared, and unrelated domains drop out.
+export const overlappingDomains = (first, second) => [...new Set([
+  ...first.filter(domain => allowsHost(domain, second)), ...second.filter(domain => allowsHost(domain, first))])];
+
 // Remembered passwords travel only over HTTPS. Loopback never leaves this computer, so it counts as secure too.
 const loopbackHosts = ['localhost', '127.0.0.1', '[::1]'];
 export const secureLoginUrl = url => url?.protocol === 'https:' ||

@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import { runInNewContext } from 'node:vm';
 import { draftDescription } from '../lib/describe.js';
-import { credentialKey, keepCredential, newLoginFor, secureLoginUrl, sharedSuffix, takeCredential } from '../lib/logins.js';
+import { credentialKey, keepCredential, newLoginFor, overlappingDomains, secureLoginUrl, sharedSuffix, takeCredential } from '../lib/logins.js';
 import { makeStep } from '../lib/recorder.js';
 import { convertForReview } from '../lib/review.js';
 import { createAgentWithPlaybook, miaClient, savePlaybook } from '../lib/save-browser.js';
@@ -641,4 +641,12 @@ test('a credential from a different password field than the recorded one is not 
   await postCredential({ id: session.values.recording.id, username, password, paired: true, field: 'another-field' });
   assert.deepEqual(await prefillAfterStop(), {});
   await discard();
+});
+
+test('remembered-password sites are the hosts both the saved and the current login grants cover', () => {
+  assert.deepEqual(overlappingDomains(['example.com'], ['app.example.com']), ['app.example.com']);
+  assert.deepEqual(overlappingDomains(['app.example.com'], ['example.com']), ['app.example.com']);
+  assert.deepEqual(overlappingDomains(['example.com', 'other.test'], ['example.com']), ['example.com']);
+  assert.deepEqual(overlappingDomains(['example.com'], ['example.org', 'notexample.com']), []);
+  assert.deepEqual(overlappingDomains(['example.com'], []), []);
 });
