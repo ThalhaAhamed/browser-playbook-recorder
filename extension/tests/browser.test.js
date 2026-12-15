@@ -3467,6 +3467,17 @@ test('same-document Back stops a running walkthrough', { timeout: 45_000 }, asyn
   await run.status('Stopped: the tab was navigated away during the walkthrough.');
 });
 
+test('Back while a click step is still looking for its target stops the walkthrough', { timeout: 45_000 }, async t => {
+  const run = await setupRunner(t, [{ type: 'click', selector: '#missing' }], () => '<p>Fixture is ready.</p>');
+  if (!run) return;
+  await run.tab.evaluate(() => history.pushState({}, '', '?step=next'));
+  await run.press('run-start');
+  await run.status('Step 1 of 1: Click #missing');
+  await settleMeet(500);
+  await run.tab.goBack({ timeout: 5_000 });
+  await run.status('Stopped: the tab was navigated away during the walkthrough.');
+});
+
 test('a replayed click whose page calls history.back() keeps the walkthrough running', { timeout: 45_000 }, async t => {
   const run = await setupRunner(t, [
     { type: 'click', selector: '#forward' },

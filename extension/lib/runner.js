@@ -15,6 +15,7 @@ export const pacingSetting = 'presenterPacing';
 const pageActions = new Map();
 export const recentPageAction = tabId => Date.now() - (pageActions.get(tabId) ?? -Infinity) < 3_000;
 const markPageAction = (step, tabId) => { if (['click', 'key'].includes(step.type)) pageActions.set(tabId, Date.now()); };
+const restorePageAction = (tabId, time) => time === undefined ? pageActions.delete(tabId) : pageActions.set(tabId, time);
 
 export function normalizePacing(value) {
   const seconds = Number.isFinite(value?.seconds) ? value.seconds : 1.5;
@@ -246,6 +247,8 @@ async function replayStep(tabId, step, next, signal, paced, windowId, allowAi = 
     let injection;
     const loginFields = authorized ? { username: remembered.username, password: remembered.password,
       allowed_domains: remembered.allowed_domains, origin: frameUrl.origin } : null;
+    // Marked before injection because the page's navigation can be reported before the script returns.
+    const previousAction = pageActions.get(tabId);
     markPageAction(step, tabId);
     try {
       [injection] = await chrome.scripting.executeScript({
@@ -253,6 +256,7 @@ async function replayStep(tabId, step, next, signal, paced, windowId, allowAi = 
         injectImmediately: true
       });
     } catch (error) {
+      restorePageAction(tabId, previousAction);
       signal.throwIfAborted();
       if (authorized) return 'pause';
       const current = await chrome.webNavigation.getFrame(frameOptions);
@@ -282,7 +286,9 @@ async function replayStep(tabId, step, next, signal, paced, windowId, allowAi = 
         }
       }
     }
-    markPageAction(step, tabId);
+    // Only a delivered action counts; a step still looking for its target does not excuse a user Back.
+    if (injection?.result === 'done') markPageAction(step, tabId);
+    else restorePageAction(tabId, previousAction);
     if (injection?.result === 'http-error') throw new Error('The page returned an HTTP error.');
     if (injection?.result === 'invalid-selector') throw new Error('Invalid selector: ' + step.selector);
     if (injection?.result === 'invalid-link') throw new Error('The link to the next walkthrough tab changed.');
