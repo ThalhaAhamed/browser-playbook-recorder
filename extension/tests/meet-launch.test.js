@@ -110,3 +110,22 @@ for (const status of ['Stopped', 'Kicked', 'Done', 'MediaProcessing', 'MediaExpi
     assert.notEqual(record.intent, firstIntent);
   });
 }
+
+test('a retry resends the stored request and refuses a changed meeting link', async () => {
+  let record;
+  const zoom = 'https://zoom.us/j/87150426398?pwd=first';
+  const api = { agentId: 'fixture-agent', apiKey: 'unit-test-key', read: async () => record, write: async value => { record = value; } };
+  await sendToMeeting({ ...api, link: zoom, fetchImpl: () => { throw new Error('offline'); } });
+  assert.equal(record.status, 'unknown');
+  const sent = [];
+  const create = (url, options) => {
+    sent.push(JSON.parse(options.body).meeting_link);
+    return Response.json({ bot_id: 'fixture-bot' }, { status: 201 });
+  };
+  await assert.rejects(sendToMeeting({ ...api, link: 'https://zoom.us/j/87150426398?pwd=second', retry: true,
+    confirmedIntent: record.intent, fetchImpl: create }), /changed/);
+  assert.deepEqual(sent, []);
+  await sendToMeeting({ ...api, link: zoom, retry: true, confirmedIntent: record.intent, fetchImpl: create });
+  assert.deepEqual(sent, [zoom]);
+  assert.equal(record.status, 'sent');
+});

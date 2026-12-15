@@ -1,5 +1,7 @@
 // Login metadata the public API accepts. Passwords live in the account's
 // secret store, matched by login name, and are saved only from the dashboard.
+import suffixList from './public-suffixes.js';
+
 const fields = ['name', 'kind', 'start_url', 'allowed_domains'];
 export const loginNamePattern = /^[a-z0-9][a-z0-9_-]{0,39}$/;
 export const credentialKey = 'pendingCredential';
@@ -17,15 +19,16 @@ const loopbackHosts = ['localhost', '127.0.0.1', '[::1]'];
 export const secureLoginUrl = url => url?.protocol === 'https:' ||
   (url?.protocol === 'http:' && loopbackHosts.includes(normalizeHostname(url.hostname)));
 
-// Suffixes shared by unrelated sites. shortcut: a fixed list, not the full Public Suffix List; extend it when a new shared host appears.
-const sharedSuffixes = new Set(['com', 'net', 'org', 'co.uk', 'com.au', 'github.io', 'gitlab.io', 'vercel.app', 'netlify.app',
-  'herokuapp.com', 'pages.dev', 'web.app', 'firebaseapp.com', 'azurewebsites.net', 'cloudfront.net', 'appspot.com', 'blogspot.com']);
-// A single label (other than localhost) or a shared suffix would let a password fill on unrelated sites.
+// Public suffixes (ICANN and private, such as co.in and workers.dev) are shared by unrelated sites.
+let suffixes;
+// A public suffix (any single label other than localhost counts) would let a password fill on unrelated sites.
 export const sharedSuffix = domain => {
   const host = normalizeHostname(domain);
-  return sharedSuffixes.has(host) || (!host.includes('.') && host !== 'localhost' && !host.startsWith('[')) ||
-    // Country second-level suffixes such as co.in, com.br, ac.uk and ne.jp.
-    /^(?:co|com|net|org|gov|edu|ac|ne|or|go|gob|nic|mil|ltd|plc|biz|info)\.[a-z]{2}$/.test(host);
+  if (host === 'localhost' || host.startsWith('[')) return false;
+  suffixes ??= new Set(suffixList.split(' '));
+  if (suffixes.has('!' + host)) return false;
+  const dot = host.indexOf('.');
+  return dot === -1 || suffixes.has(host) || suffixes.has('*.' + host.slice(dot + 1));
 };
 
 export const loginMetadata = login => Object.fromEntries(fields.filter(key => login?.[key] !== undefined).map(key => [key, login[key]]));

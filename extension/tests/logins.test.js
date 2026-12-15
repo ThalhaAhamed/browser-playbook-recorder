@@ -61,12 +61,12 @@ test('remembered passwords are used only on HTTPS or loopback pages', () => {
   assert.equal(secureLoginUrl(null), false);
 });
 
-test('shared suffixes and single labels are not usable allowed sites', () => {
+test('public suffixes (ICANN and private) and single labels are not usable allowed sites', () => {
   for (const domain of ['com', 'net', 'org', 'co.uk', 'com.au', 'github.io', 'gitlab.io', 'vercel.app', 'netlify.app', 'herokuapp.com',
-    'pages.dev', 'web.app', 'firebaseapp.com', 'azurewebsites.net', 'cloudfront.net', 'appspot.com', 'blogspot.com', 'intranet', 'GitHub.IO.', 'co.in', 'com.br', 'ac.uk', 'ne.jp']) {
+    'pages.dev', 'web.app', 'firebaseapp.com', 'azurewebsites.net', 'cloudfront.net', 'appspot.com', 'blogspot.com', 'intranet', 'GitHub.IO.', 'co.in', 'com.br', 'ac.uk', 'ne.jp', 'workers.dev', 'anything.ck']) {
     assert.equal(sharedSuffix(domain), true, domain);
   }
-  for (const domain of ['example.com', 'app.github.io', 'example.co.uk', 'example.co.in', 'co.example', 'localhost', '127.0.0.1', '[::1]']) {
+  for (const domain of ['example.com', 'app.github.io', 'example.co.uk', 'example.co.in', 'co.example', 'info.io', 'tenant.workers.dev', 'www.ck', 'localhost', '127.0.0.1', '[::1]']) {
     assert.equal(sharedSuffix(domain), false, domain);
   }
 });

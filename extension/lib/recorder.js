@@ -45,10 +45,10 @@ export function selectorsFor(field) {
 }
 
 // A link's href may join a selector only when navigation cleaning would keep it whole.
-export function safeHref(value, base) {
+export function safeHref(value, base, afterSecret = false) {
   try {
     const url = new URL(value, base).href;
-    return makeStep({ type: 'navigate', url })?.url === url;
+    return makeStep({ type: 'navigate', url, afterSecret })?.url === url;
   } catch { return false; }
 }
 

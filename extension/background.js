@@ -160,7 +160,8 @@ async function startListening(agent, source, playbookName) {
       active: true, id: crypto.randomUUID(), demoTabId: demo.id, demoTitle: demo.title || 'Untitled tab', meetTabId: meeting.id,
       code, link, documentId: frame.documentId, agentId: agent.AgentConfigID, ...(opened ? { opened } : {}),
       lastCommandAt: Date.now(), meetingSeenAt: Date.now(),
-      playbookNames: [...new Set([...agent.Agent.playbooks, ...routes].map(playbook => playbook.name))], recent: {}
+      playbookNames: [...new Set([...agent.Agent.playbooks, ...routes].map(playbook => playbook.name))],
+      localNames: routes.map(route => route.name), recent: {}
     };
     await attachToMeeting(listener);
     await publishListening(listener);
@@ -272,6 +273,11 @@ async function runFromMeeting({ name, listenerId }, sender) {
       const playbook = Array.isArray(playbooks) && playbooks.find(item => item?.name === name);
       const route = !playbook && routes.find(item => item?.name === name);
       if (!playbook && !route) return publishListening({ ...listener, notice: `Ignored: ${name} is no longer saved.` });
+      // A command runs the kind of playbook (local or agent) its name had when listening started.
+      if (Boolean(route) !== (listener.localNames ?? []).includes(name)) {
+        return publishListening({ ...listener,
+          notice: `Ignored: ${name} changed between a local and an agent playbook. Stop and start listening again.` });
+      }
       if (!hasCurrentMyBrowserSetup(fresh, routes)) {
         return publishListening({ ...listener, notice: 'Set up this agent for my browser again.' });
       }
@@ -376,7 +382,7 @@ async function stopRun(reason, tabId) {
     return;
   }
   const state = await runnerState();
-  if (state?.status !== 'paused' || (tabId !== undefined && state.resume.tabId !== tabId)) return;
+  if (state?.status !== 'paused' || (tabId !== undefined && !runIncludesTab(state.resume, tabId))) return;
   const controller = new AbortController();
   controller.abort(reason);
   await publishRun(cancelledOrFailed(controller.signal, state.resume.progress, '', state.say, state.healingLog));

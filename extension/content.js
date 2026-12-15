@@ -95,7 +95,8 @@
   }
 
   function start(id, { isOtherSecret, isSecret, makeStep, safeHref: hrefCheck }) {
-    safeHref = hrefCheck;
+    // After a secret is typed, any query or fragment may carry it, as in navigation cleaning.
+    safeHref = (value, base) => hrefCheck(value, base, afterSecret);
     listeners?.abort();
     listeners = new AbortController();
     const pressed = new Set();

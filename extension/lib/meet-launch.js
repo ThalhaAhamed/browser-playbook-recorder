@@ -138,7 +138,9 @@ export async function sendToMeeting({ link, agentId, confirmedIntent, retry, rea
   const previous = await read();
   const scope = await credentialScope(apiKey);
   if (retry) {
-    if (previous?.status !== 'unknown' || previous.intent !== confirmedIntent || previous.agentId !== agentId) {
+    // A retry resends the stored request; the same key with a different link would not be the same request.
+    if (previous?.status !== 'unknown' || previous.intent !== confirmedIntent || previous.agentId !== agentId ||
+        previous.link !== link) {
       throw new Error('This send request changed. Check the current status.');
     }
   } else if (previous && !launchIsTerminal(previous.status)) {
@@ -151,7 +153,7 @@ export async function sendToMeeting({ link, agentId, confirmedIntent, retry, rea
   const entry = retry ? previous : { agentId, link, scope, intent: crypto.randomUUID(), status: 'unknown' };
   // Persist the intent before sending, including across extension worker or browser restart.
   await write(entry);
-  const body = { meeting_link: link, agent_config_id: agentId, audio_required: false, video_required: false };
+  const body = { meeting_link: entry.link, agent_config_id: entry.agentId, audio_required: false, video_required: false };
   let response;
   try {
     response = await fetchImpl(`${botsEndpoint}/create_bot`, requestOptions(apiKey, 'POST', body, entry.intent));

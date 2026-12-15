@@ -192,6 +192,19 @@ test('opens the destination of a navigating link click that is only identified b
   ]);
 });
 
+test('a positional click on an element inside a link opens the link destination', () => {
+  const { playbook } = mapRecording({ title: 'menu', steps: [
+    { type: 'navigate', url: 'https://example.com/' },
+    { type: 'click', selectors: [['nav > a:nth-of-type(2) > span']], preferCss: true, offsetX: 1, offsetY: 1,
+      assertedEvents: [{ type: 'navigation', url: 'https://example.com/webcasts' }] },
+    { type: 'navigate', url: 'https://example.com/webcasts', fromClick: true }
+  ] }, flags);
+  assert.deepEqual(playbook.steps, [
+    { type: 'open', url: 'https://example.com/' },
+    { type: 'open', url: 'https://example.com/webcasts' }
+  ]);
+});
+
 test('a positional form submit that navigates stays a click', () => {
   const { playbook } = mapRecording({ title: 'form', steps: [
     { type: 'navigate', url: 'https://example.com/' },

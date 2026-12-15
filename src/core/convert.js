@@ -229,8 +229,9 @@ export function mapRecording(recording, { name, description, login } = {}) {
         const target = text && !textEntry && !(step.preferCss === true && selector) ? { text } : { selector };
         // A link found only by position is often inside a hover menu that is closed on replay; open its page instead.
         const destination = navigations(step).map(event => webUrl(event.url)).find(Boolean);
-        // Only a link (the last compound is an <a>) goes straight to its page; a form submit must still click.
-        if (target.selector?.includes(':nth-of-type(') && /(?:^|[\s>])a(?:[:.[#][^\s>]*)?$/.test(target.selector) &&
+        // Only a link, or an element inside one (some compound is an <a>), goes straight to its page;
+        // a form submit must still click.
+        if (target.selector?.includes(':nth-of-type(') && /(?:^|[\s>])a(?:[:.[#][^\s>]*)?(?=$|[\s>])/.test(target.selector) &&
             !textEntry && destination) {
           return add(index, { type: 'open', url: destination.href }, warning);
         }

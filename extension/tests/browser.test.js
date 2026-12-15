@@ -2751,6 +2751,20 @@ for (const { title, change, notice } of [
   });
 }
 
+test('refuses a Meet command whose name moved from an agent to a local playbook while listening', { timeout: 45_000 }, async t => {
+  const run = await setupMeetListener(t);
+  if (!run) return;
+  const agent = run.fixtureAgent;
+  agent.Agent.playbooks.shift();
+  await setMeetingFixtureAgent(run, agent);
+  await run.panel.evaluate(() => chrome.storage.local.set({ localPlaybookRoutes: [{ name: 'local-runner', description: '', steps: [
+    { type: 'open', url: 'https://example.com/', tab: 0 }] }] }));
+  await popup(run.meet, 'run local-runner');
+  await waitPanelText(run.panel, '#meet-notice',
+    'Ignored: local-runner changed between a local and an agent playbook. Stop and start listening again.');
+  assert.equal(await clickCount(run), 0);
+});
+
 test('Meet flow opens one step at a time and checks admission automatically', { timeout: 45_000 }, async t => {
   const run = await setupRunner(t, [{ type: 'click', selector: '#ready' }],
     () => '<title>Demo fixture</title><button id="ready">Ready</button>', { allowSetup: true });
@@ -3381,7 +3395,8 @@ test('a legacy remembered password migrates to its agent, stays with that agent,
         };
       });
       const iv = crypto.getRandomValues(new Uint8Array(12));
-      const domains = [host];
+      // Saved before public suffixes were refused: workers.dev must never be used.
+      const domains = [host, 'workers.dev'];
       const ciphertext = await crypto.subtle.encrypt({ name: 'AES-GCM', iv,
         additionalData: new TextEncoder().encode(JSON.stringify(['login-test', domains])) }, key,
       new TextEncoder().encode(JSON.stringify({ username: 'vault-fixture@example.test', password })));
@@ -3398,6 +3413,10 @@ test('a legacy remembered password migrates to its agent, stays with that agent,
     await waitPanelText(panel, '#run-status', 'Finished');
     assert.equal(run.signIns(), 2);
     assert.deepEqual(await vaultKeys(), ['fixture-walkthrough:login-test']);
+    assert.deepEqual(await panel.evaluate(async () => {
+      const { load } = await import(chrome.runtime.getURL('lib/vault.js'));
+      return (await load('fixture-walkthrough', 'login-test'))?.allowed_domains;
+    }), [new URL(run.url).hostname]);
 
     // Another agent with a login of the same name does not get this password.
     await fixture.goto(run.url);

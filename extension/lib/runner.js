@@ -101,6 +101,9 @@ export async function replay(run, signal, publish) {
       } else if (step.type === 'switch_tab') {
         await switchTab(targetId, windowId, signal);
       } else if (step.type === 'close_tab') {
+        // Recheck the tab is still in the walkthrough window before closing it.
+        await replayTab(targetId, windowId);
+        signal.throwIfAborted();
         delete tabs[step.tab];
         await chrome.tabs.remove(targetId);
       } else {

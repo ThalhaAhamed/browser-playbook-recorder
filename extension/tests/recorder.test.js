@@ -215,4 +215,7 @@ test('link hrefs carrying secrets stay out of selectors', () => {
   assert.equal(safeHref('/cb#access_token=abc', 'https://example.test/a'), false);
   assert.equal(safeHref('https://user:pw@example.test/', 'https://example.test/a'), false);
   assert.equal(safeHref('javascript:void(0)', 'https://example.test/a'), false);
+  // After a secret is typed, a password can sit under any parameter name.
+  assert.equal(safeHref('/next?state=hunter2', 'https://example.test/a', true), false);
+  assert.equal(safeHref('/next', 'https://example.test/a', true), true);
 });
