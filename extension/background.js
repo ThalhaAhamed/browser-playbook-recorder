@@ -41,6 +41,44 @@ function isMeetingFrame(value, code) {
   return url.hostname === 'meet.google.com';
 }
 
+const listenAlarm = 'meet-listen-check';
+const idleLimit = 3 * 60 * 60_000;
+const leftMeetingGrace = 60_000;
+
+// Teams can drop the meeting id from its URL after joining; visible call controls show the meeting is still on.
+// shortcut: guessed Teams markers (Leave / hang-up buttons); update them if the live client uses others.
+function teamsCallControls() {
+  const controls = '[data-tid*="hangup" i], [id*="hangup" i], button[aria-label^="Leave" i], button[title^="Leave" i], ' +
+    'button[aria-label^="Hang up" i]';
+  return [...document.querySelectorAll(controls)].some(element => element.getClientRects().length > 0);
+}
+
+// A Teams tab is in the meeting while a frame URL carries the meeting id or a Teams frame shows call controls.
+async function meetingActive({ code, meetTabId }) {
+  if (!code.startsWith('teams:')) return true;
+  const frames = await chrome.webNavigation.getAllFrames({ tabId: meetTabId }).catch(() => null) ?? [];
+  if (frames.some(frame => meetingCode(frame.url) === code)) return true;
+  const documentIds = frames.filter(frame => frame.documentId && isMeetingFrame(frame.url, code)).map(frame => frame.documentId);
+  if (!documentIds.length) return false;
+  const results = await chrome.scripting.executeScript({ target: { tabId: meetTabId, documentIds }, func: teamsCallControls })
+    .catch(() => []);
+  return results.some(result => result.result === true);
+}
+
+async function checkListening() {
+  const listener = await getListening();
+  if (!listener?.active) return chrome.alarms.clear(listenAlarm);
+  const now = Date.now();
+  if (now - (listener.lastCommandAt ?? now) > idleLimit) {
+    return stopListening(listener, 'Stopped listening after 3 hours without a meeting command.');
+  }
+  if (!listener.code.startsWith('teams:')) return;
+  if (await meetingActive(listener)) return publishListening({ ...listener, meetingSeenAt: now });
+  if (now - (listener.meetingSeenAt ?? now) > leftMeetingGrace) {
+    return stopListening(listener, 'Stopped listening because the meeting tab left the meeting.');
+  }
+}
+
 async function attachFrame(listener, documentId) {
   const tabId = listener.meetTabId;
   await chrome.scripting.executeScript({
@@ -103,6 +141,7 @@ async function startListening(agent, source, playbookName) {
   if (!frame?.documentId || !inMeeting(frame.url, code)) {
     throw new Error('Wait for the meeting tab to finish opening.');
   }
+  if (!await meetingActive({ code, meetTabId: meeting.id })) throw new Error('Join the Teams meeting in that tab before listening.');
   let opened;
   let fresh;
   try {
@@ -117,10 +156,12 @@ async function startListening(agent, source, playbookName) {
     const listener = {
       active: true, id: crypto.randomUUID(), demoTabId: demo.id, demoTitle: demo.title || 'Untitled tab', meetTabId: meeting.id,
       code, link, documentId: frame.documentId, agentId: agent.AgentConfigID, ...(opened ? { opened } : {}),
+      lastCommandAt: Date.now(), meetingSeenAt: Date.now(),
       playbookNames: [...new Set([...agent.Agent.playbooks, ...routes].map(playbook => playbook.name))], recent: {}
     };
     await attachToMeeting(listener);
     await publishListening(listener);
+    await chrome.alarms.create(listenAlarm, { periodInMinutes: 1 });
   } catch (error) {
     if (fresh) await chrome.tabs.remove(fresh.id).catch(() => {});
     throw error;
@@ -150,6 +191,7 @@ async function controlMeetLaunch(message) {
 async function stopListening(listener, notice = 'Stopped listening.') {
   if (!listener?.active) return;
   await publishListening({ notice });
+  void chrome.alarms.clear(listenAlarm).catch(() => {});
   // No frame target: every attached frame of the meeting tab gets the detach.
   void chrome.tabs.sendMessage(listener.meetTabId, { kind: 'meet.detach', listenerId: listener.id }).catch(() => {});
 }
@@ -187,8 +229,14 @@ async function runFromMeeting({ name, listenerId }, sender) {
         !(fromTop || fromChatFrame) || !listener.playbookNames.includes(name)) return;
     if ((await getRecording())?.active) return stopListening(listener, 'Stopped listening because recording started.');
     const now = Date.now();
+    if (now - (listener.lastCommandAt ?? now) > idleLimit) {
+      return stopListening(listener, 'Stopped listening after 3 hours without a meeting command.');
+    }
+    // A Teams chat outside the meeting (Chat or Activity after the call) never starts a playbook.
+    if (!await meetingActive(listener)) return;
     if (Object.hasOwn(listener.recent, name) && now - listener.recent[name] < 10_000) return;
     listener.recent[name] = now;
+    listener.lastCommandAt = now;
     if (pendingMeetLookup === listenerId || activeRun || (await runnerState())?.status === 'paused') {
       return publishListening({ ...listener, notice: 'Ignored: a walkthrough is already running.' });
     }
@@ -708,6 +756,7 @@ chrome.runtime.onConnect.addListener(port => {
 
 chrome.alarms.onAlarm.addListener(alarm => {
   if (alarm.name === expiryAlarm) enqueue(expireCredential).catch(() => {});
+  if (alarm.name === listenAlarm) enqueue(checkListening).catch(() => {});
 });
 // A restarted worker may have missed the alarm; expired values are removed on read too.
 storage.get(credentialKey).then(value => {

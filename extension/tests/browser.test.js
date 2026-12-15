@@ -2263,6 +2263,69 @@ test('clears the listening setup warning after selecting another agent', { timeo
 
 const teamsLink = 'https://teams.microsoft.com/l/meetup-join/19%3ameeting_NjQ4ZGQ3YTEtZmFrZS1maXh0dXJl%40thread.v2/0' +
   '?context=' + encodeURIComponent(JSON.stringify({ Tid: '11111111-2222-3333-4444-555555555555' }));
+const addTeamsCallControls = page => page.evaluate(() => {
+  const leave = document.createElement('button');
+  leave.setAttribute('data-tid', 'hangup-main-btn');
+  leave.setAttribute('aria-label', 'Leave (Ctrl+Shift+H)');
+  leave.textContent = 'Leave';
+  document.body.append(leave);
+});
+// Fires the listening check now instead of waiting for the one-minute alarm.
+const checkListeningNow = run => launchWorker(run, () => chrome.alarms.create('meet-listen-check', { when: Date.now() }));
+const backdateListener = (run, field, ms) => run.panel.evaluate(async (field, ms) => {
+  const { meetListening } = await chrome.storage.session.get('meetListening');
+  await chrome.storage.session.set({ meetListening: { ...meetListening, [field]: Date.now() - ms } });
+}, field, ms);
+
+test('Teams commands run only in the meeting, and listening stops after leaving it', { timeout: 45_000 }, async t => {
+  const run = await setupMeetListener(t, { url: teamsLink });
+  if (!run) return;
+  await openChat(run.meet, []);
+  await settleMeet(400);
+  await chatRow(run.meet, 'run local-runner');
+  await run.status('Finished');
+  assert.equal(await clickCount(run), 1);
+  // After the call, the tab stays in the Teams client on a plain chat page: same text, no run.
+  await run.meet.evaluate(() => history.pushState(null, '', '/v2/'));
+  await settleMeet();
+  await chatRow(run.meet, 'run other');
+  await settleMeet(1_500);
+  assert.equal(await clickCount(run, '#other'), 0);
+  assert.equal(await run.panel.$eval('#meet-status', node => node.textContent), 'Listening on Demo fixture.');
+  // A recent meeting check keeps listening through a brief re-render; past the grace period it stops.
+  await checkListeningNow(run);
+  await settleMeet(1_000);
+  assert.equal(await run.panel.$eval('#meet-status', node => node.textContent), 'Listening on Demo fixture.');
+  await backdateListener(run, 'meetingSeenAt', 61_000);
+  await checkListeningNow(run);
+  await waitPanelText(run.panel, '#meet-notice', 'Stopped listening because the meeting tab left the meeting.');
+});
+
+test('Listen refuses a Teams tab that is not in the meeting', { timeout: 45_000 }, async t => {
+  const run = await setupMeetListener(t, { url: teamsLink });
+  if (!run) return;
+  await run.press('meet-listen');
+  await waitPanelText(run.panel, '#meet-notice', 'Stopped listening.');
+  // With a pasted link, a Teams tab on a plain chat page must not count as the meeting tab.
+  await run.panel.select('#meet-source', 'link');
+  await changeMeetLink(run.panel, teamsLink);
+  await run.meet.evaluate(() => history.pushState(null, '', '/v2/'));
+  await run.tab.bringToFront();
+  await run.press('meet-listen');
+  await waitPanelText(run.panel, '#meet-notice', 'Join the Teams meeting in that tab before listening.');
+  await addTeamsCallControls(run.meet);
+  await run.tab.bringToFront();
+  await run.press('meet-listen');
+  await waitPanelText(run.panel, '#meet-status', 'Listening on Demo fixture.');
+});
+
+test('listening stops after 3 hours without a meeting command', { timeout: 45_000 }, async t => {
+  const run = await setupMeetListener(t);
+  if (!run) return;
+  await backdateListener(run, 'lastCommandAt', 3 * 60 * 60_000 + 1_000);
+  await checkListeningNow(run);
+  await waitPanelText(run.panel, '#meet-notice', 'Stopped listening after 3 hours without a meeting command.');
+});
 for (const { platform, url, target, inApp } of [
   { platform: 'Zoom', url: 'https://app.zoom.us/wc/87150426398/join?pwd=fixturepass&fromPWA=1',
     target: 'Zoom: https://zoom.us/j/87150426398', inApp: '/wc/87150426398/join?pwd=fixturepass' },
@@ -2285,6 +2348,8 @@ for (const { platform, url, target, inApp } of [
     assert.equal(await clickCount(run), 1);
     assert.equal(await clickCount(run, '#other'), 0);
     // The web client changes its URL in place after joining. The listener stays attached to the same meeting.
+    // Without the meeting id in the URL, Teams counts as in the meeting while its call controls are shown.
+    if (platform === 'Microsoft Teams') await addTeamsCallControls(run.meet);
     await run.meet.evaluate(path => history.pushState(null, '', path), inApp);
     await settleMeet();
     await chatRow(run.meet, 'run other');
