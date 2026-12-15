@@ -46,8 +46,8 @@ Manual My Browser runs and previews can use your Anthropic, OpenAI, Google, or x
 
 The extension watches new chat text in the one open Meet tab for an exact `run <playbook-name>` match and passes only the matched name to the runner. A Meet display name cannot prove who sent a command. If the agent's saved playbook list changes, run agent setup again before listening.
 
-Meet chat can start saved single-tab agent playbooks. My Browser routes with tab transitions run from the extension only. During a local walkthrough, switching Chrome tabs does not change the tab participants see when you share a single tab in Google Meet.
+Meeting chat can start saved agent playbooks and My Browser routes, including routes that open and switch tabs. Any participant who types `run <name>` starts that run, and it opens and closes tabs in your window. During a local walkthrough, switching Chrome tabs does not change the tab participants see when you share a single tab in Google Meet.
 
 ## Tests
 
-Run `node extension/build.mjs`, then `npm test` from the repository root. Browser tests use local fixtures and find Chrome in `PUPPETEER_EXECUTABLE_PATH`, Puppeteer's download cache, then the normal install paths. A missing Chrome skips them locally and fails them in CI.
+Run `npm test` from the repository root. It runs `node extension/build.mjs` first. Browser tests use local fixtures and find Chrome in `PUPPETEER_EXECUTABLE_PATH`, Puppeteer's download cache, then the normal install paths. A missing Chrome skips them locally and fails them in CI.

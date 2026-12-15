@@ -310,7 +310,6 @@ async function suggestAiChoice(tabId, step, signal, windowId, error) {
   // Only reached with the setting on, so the reason never shows when AI fallback is off.
   const giveUp = reason => {
     const text = `AI fallback (${settings.label}): ${reason}`;
-    console.warn(text);
     return { reason: /[.!?]$/.test(text) ? text : text + '.' };
   };
   try {

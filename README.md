@@ -211,7 +211,7 @@ Try it on the sample: `node src/cli.js convert examples/recorder.json --name dem
 ## Configuration
 
 - **Extension:** the API key is set in **Options** and stored only in Chrome's local extension storage.
-- **Focus outline:** off by default. Turn on **Options** > **Appearance** > **Show focus outline** to draw an orange ring around the focused control.
+- **Orange highlight:** on by default. The **Options** > **Appearance** > **Orange highlight** switch controls both the orange ring around the focused control in the extension and the orange box on each web page target during a run.
 - **CLI:** set `MEETSTREAM_API_KEY` in `.env` (copy [.env.example](.env.example)) or in the shell before `save` or `restore`.
 - **CLI sign-ins:** create a login on the agent's Logins tab and pass its name with `--login example-login`. For `check`, set `PLAYBOOK_LOGIN_EXAMPLE_LOGIN_USERNAME` and `PLAYBOOK_LOGIN_EXAMPLE_LOGIN_PASSWORD`.
 
