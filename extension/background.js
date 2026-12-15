@@ -1,18 +1,21 @@
 import { makeStep } from './lib/recorder.js';
-import { allowsHost, sharedSuffix, clearCredential, credentialKey, keepCredential, loginNamePattern, logInsUrl, singleSignIn, takeCredential } from './lib/logins.js';
-import { launchKey, inMeeting, meetingCode, meetingPlatform, meetingTabsQuery, refreshMeetingStatus, resolveMeeting,
-  sendToMeeting } from './lib/meet-launch.js';
+import { clearCredential, credentialKey, keepCredential, loginNamePattern, logInsUrl, singleSignIn, takeCredential } from './lib/logins.js';
+import { launchKey, meetingTabsQuery, refreshMeetingStatus, resolveMeeting, sendToMeeting } from './lib/meet-launch.js';
 import { validatePlaybook, webUrl } from './core/playbook.js';
-import { assertOutsideMeeting, cancelledOrFailed, isMeetingPage, navigationStop, normalizePacing, pacingSetting, pageActionInFlight, recentPageAction,
+import { assertOutsideMeeting, cancelledOrFailed, isMeetingPage, navigationStop, pageActionInFlight, recentPageAction,
   replay } from './lib/runner.js';
-import { hasCurrentMyBrowserSetup, keySetting, miaClient } from './lib/save-browser.js';
-import { localRoutesKey, validateRoute } from './lib/local-routes.js';
-import { loginDomains, noAgent, rememberGeneration, rememberPasswordsSetting, save as savePassword } from './lib/vault.js';
+import { keySetting } from './lib/save-browser.js';
+import { removeRetiredData } from './lib/retired-data.js';
 
 const panel = chrome.runtime.getURL('panel.html');
 const storage = chrome.storage.session;
 chrome.storage.local.setAccessLevel({ accessLevel: 'TRUSTED_CONTEXTS' }).catch(() => {});
 chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true }).catch(() => {});
+chrome.runtime.onInstalled.addListener(({ reason }) => {
+  if (reason !== 'update') return;
+  void removeRetiredData({ local: chrome.storage.local, session: chrome.storage.session, alarms: chrome.alarms, indexedDB })
+    .catch(() => {});
+});
 
 let queue = Promise.resolve();
 function enqueue(action) {
@@ -26,151 +29,6 @@ const store = recording => storage.set({ recording });
 const runnerState = async () => (await storage.get('runner')).runner;
 const publishRun = runner => storage.set({ runner });
 let activeRun;
-let pendingMeetLookup;
-
-const getListening = async () => (await storage.get('meetListening')).meetListening;
-const getLocalRoutes = async () => (await chrome.storage.local.get(localRoutesKey))[localRoutesKey] ?? [];
-const publishListening = meetListening => storage.set({ meetListening });
-
-// Zoom and Teams web clients run the meeting UI, chat included, in an iframe on their own origin.
-function isMeetingFrame(value, code) {
-  const url = webUrl(value);
-  if (url?.protocol !== 'https:' || url.port) return false;
-  if (code.startsWith('zoom:')) return /^(?:[a-z0-9-]+\.)?zoom\.us$/.test(url.hostname);
-  if (code.startsWith('teams:')) return ['teams.microsoft.com', 'teams.live.com'].includes(url.hostname);
-  return url.hostname === 'meet.google.com';
-}
-
-const listenAlarm = 'meet-listen-check';
-const idleLimit = 3 * 60 * 60_000;
-const leftMeetingGrace = 60_000;
-
-// Teams drops the meeting id from its URL after joining (teams.live.com/v2/meet/meet-now), so the call's
-// Leave button in the top document shows the meeting is still on (live client: #hangup-button in "Calling controls").
-function teamsCallControls() {
-  const controls = '#hangup-button, [role="group"][aria-label="Calling controls" i], [data-tid*="hangup" i]';
-  return [...document.querySelectorAll(controls)].some(element => element.getClientRects().length > 0);
-}
-
-// A Teams tab is in the meeting while a frame URL carries the meeting id or its top document shows the call controls.
-async function meetingActive({ code, meetTabId }) {
-  if (!code.startsWith('teams:')) return true;
-  const frames = await chrome.webNavigation.getAllFrames({ tabId: meetTabId }).catch(() => null) ?? [];
-  if (frames.some(frame => meetingCode(frame.url) === code)) return true;
-  const documentIds = frames.filter(frame => frame.frameId === 0 && frame.documentId && isMeetingFrame(frame.url, code))
-    .map(frame => frame.documentId);
-  if (!documentIds.length) return false;
-  const results = await chrome.scripting.executeScript({ target: { tabId: meetTabId, documentIds }, func: teamsCallControls })
-    .catch(() => []);
-  return results.some(result => result.result === true);
-}
-
-async function checkListening() {
-  const listener = await getListening();
-  if (!listener?.active) return chrome.alarms.clear(listenAlarm);
-  const now = Date.now();
-  if (now - (listener.lastCommandAt ?? now) > idleLimit) {
-    return stopListening(listener, 'Stopped listening after 3 hours without a meeting command.');
-  }
-  if (!listener.code.startsWith('teams:')) return;
-  if (await meetingActive(listener)) return publishListening({ ...listener, meetingSeenAt: now });
-  if (now - (listener.meetingSeenAt ?? now) > leftMeetingGrace) {
-    return stopListening(listener, 'Stopped listening because the meeting tab left the meeting.');
-  }
-}
-
-async function attachFrame(listener, documentId) {
-  const tabId = listener.meetTabId;
-  await chrome.scripting.executeScript({
-    target: { tabId, documentIds: [documentId] }, files: ['lib/meet.js'], world: 'ISOLATED', injectImmediately: true
-  });
-  return chrome.tabs.sendMessage(tabId, { kind: 'meet.attach', listenerId: listener.id, names: listener.playbookNames },
-    { documentId });
-}
-
-async function attachToMeeting(listener) {
-  if (!await attachFrame(listener, listener.documentId).catch(() => false)) {
-    throw new Error('Could not listen in the meeting tab.');
-  }
-  const frames = await chrome.webNavigation.getAllFrames({ tabId: listener.meetTabId }).catch(() => null) ?? [];
-  await Promise.all(frames.filter(frame => frame.frameId !== 0 && frame.documentId && isMeetingFrame(frame.url, listener.code))
-    .map(frame => attachFrame(listener, frame.documentId).catch(() => {})));
-}
-
-async function onMeetingFrameLoaded(details) {
-  if (details.frameId === 0) return;
-  const listener = await getListening();
-  if (listener?.active && details.tabId === listener.meetTabId && isMeetingFrame(details.url, listener.code)) {
-    await attachFrame(listener, details.documentId).catch(() => {});
-  }
-}
-
-// A playbook's website is its leading open step. Meeting pages are never used as a demo.
-function startUrl(playbook) {
-  const step = playbook?.steps?.[0];
-  const url = step?.type === 'open' && webUrl(step.url);
-  return url && !isMeetingPage(url.href) ? url.href : undefined;
-}
-
-async function startListening(agent, source, playbookName) {
-  if ((await getRecording())?.active) throw new Error('Stop the current recording first.');
-  if ((await getListening())?.active) throw new Error('Stop listening before choosing another meeting or demo tab.');
-  if (!agent?.AgentConfigID) throw new Error('Choose an agent with saved playbooks.');
-  const routes = await getLocalRoutes();
-  if (!Array.isArray(agent.Agent?.playbooks) || !agent.Agent.playbooks.length && !routes.length) {
-    throw new Error('The chosen agent has no saved playbooks.');
-  }
-  if (!hasCurrentMyBrowserSetup(agent, routes)) throw new Error('Set up this agent for my browser first.');
-  // A meeting command names a playbook only, so a shared name would be ambiguous.
-  const clash = routes.find(route => agent.Agent.playbooks.some(item => item?.name === route.name));
-  if (clash) throw new Error(`A local playbook and a saved agent playbook are both named "${clash.name}". Rename one before listening.`);
-  let [demo] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
-  const usable = webUrl(demo?.url) && ![demo.url, demo.pendingUrl].some(isMeetingPage);
-  const playbooks = [...agent.Agent.playbooks, ...routes];
-  const start = usable ? undefined
-    : [playbooks.find(item => item?.name === playbookName), ...playbooks].map(startUrl).find(Boolean);
-  if (!usable && !start) {
-    assertOutsideMeeting(demo?.url, demo?.pendingUrl);
-    throw new Error('Open the HTTP or HTTPS tab you want to share.');
-  }
-  const tabs = await chrome.tabs.query(meetingTabsQuery);
-  const link = resolveMeeting(source, tabs);
-  const code = meetingCode(link);
-  const meetings = tabs.filter(tab => [tab.url, tab.pendingUrl].filter(Boolean).every(url => inMeeting(url, code)));
-  if (!meetings.length) throw new Error('Open the selected meeting in a tab before listening.');
-  if (meetings.length !== 1) throw new Error('Leave exactly one tab open for this meeting.');
-  const [meeting] = meetings;
-  const frame = await chrome.webNavigation.getFrame({ tabId: meeting.id, frameId: 0 });
-  if (!frame?.documentId || !inMeeting(frame.url, code)) {
-    throw new Error('Wait for the meeting tab to finish opening.');
-  }
-  if (!await meetingActive({ code, meetTabId: meeting.id })) throw new Error('Join the Teams meeting in that tab before listening.');
-  let opened;
-  let fresh;
-  try {
-    if (start) {
-      // The meeting checks pass first; a later failure closes the tab opened here.
-      fresh = await chrome.tabs.create({ windowId: demo?.windowId, url: start });
-      await waitForTabLoad(fresh.id, 'The demo website did not finish loading.');
-      demo = await chrome.tabs.get(fresh.id);
-      if (!webUrl(demo.url) || isMeetingPage(demo.url)) throw new Error('Open the HTTP or HTTPS tab you want to share.');
-      opened = `Opened ${new URL(demo.url).host} as the demo tab. Share it in ${meetingPlatform(link)}.`;
-    }
-    const listener = {
-      active: true, id: crypto.randomUUID(), demoTabId: demo.id, demoTitle: demo.title || 'Untitled tab', meetTabId: meeting.id,
-      code, link, documentId: frame.documentId, agentId: agent.AgentConfigID, ...(opened ? { opened } : {}),
-      lastCommandAt: Date.now(), meetingSeenAt: Date.now(),
-      playbookNames: [...new Set([...agent.Agent.playbooks, ...routes].map(playbook => playbook.name))],
-      localNames: routes.map(route => route.name), recent: {}
-    };
-    await attachToMeeting(listener);
-    await publishListening(listener);
-    await chrome.alarms.create(listenAlarm, { periodInMinutes: 1 });
-  } catch (error) {
-    if (fresh) await chrome.tabs.remove(fresh.id).catch(() => {});
-    throw error;
-  }
-}
 
 async function controlMeetLaunch(message) {
   const link = resolveMeeting({ kind: 'link', value: message.link }, []);
@@ -192,146 +50,17 @@ async function controlMeetLaunch(message) {
   });
 }
 
-async function stopListening(listener, notice = 'Stopped listening.') {
-  if (!listener?.active) return;
-  await publishListening({ notice });
-  void chrome.alarms.clear(listenAlarm).catch(() => {});
-  // No frame target: every attached frame of the meeting tab gets the detach.
-  void chrome.tabs.sendMessage(listener.meetTabId, { kind: 'meet.detach', listenerId: listener.id }).catch(() => {});
-}
-
-async function onListeningNavigation(details, reinject) {
-  const listener = await getListening();
-  if (!listener?.active) return;
-  if (details.tabId === listener.demoTabId && isMeetingPage(details.url)) {
-    return stopListening(listener, 'Stopped listening because the demo tab opened a meeting.');
-  }
-  if (details.tabId !== listener.meetTabId) return;
-  if (!inMeeting(details.url, listener.code)) {
-    return stopListening(listener, 'Stopped listening because the meeting tab left the meeting.');
-  }
-  if (reinject && details.documentId !== listener.documentId) {
-    const next = { ...listener, documentId: details.documentId };
-    try {
-      await attachToMeeting(next);
-      await publishListening(next);
-    } catch {
-      const current = await chrome.webNavigation.getFrame({ tabId: listener.meetTabId, frameId: 0 }).catch(() => null);
-      if (current?.documentId === details.documentId) {
-        await stopListening(listener, 'Stopped listening because the meeting page could not be observed.');
-      }
-    }
-  }
-}
-
-async function runFromMeeting({ name, listenerId }, sender) {
-  const request = await enqueue(async () => {
-    const listener = await getListening();
-    const fromTop = sender.frameId === 0 && sender.documentId === listener.documentId && inMeeting(sender.url, listener.code);
-    const fromChatFrame = sender.frameId !== 0 && isMeetingFrame(sender.url, listener.code);
-    if (!listener?.active || listener.id !== listenerId || sender.tab?.id !== listener.meetTabId ||
-        !(fromTop || fromChatFrame) || !listener.playbookNames.includes(name)) return;
-    if ((await getRecording())?.active) return stopListening(listener, 'Stopped listening because recording started.');
-    const now = Date.now();
-    if (now - (listener.lastCommandAt ?? now) > idleLimit) {
-      return stopListening(listener, 'Stopped listening after 3 hours without a meeting command.');
-    }
-    // A Teams chat outside the meeting (Chat or Activity after the call) never starts a playbook.
-    if (!await meetingActive(listener)) return;
-    if (Object.hasOwn(listener.recent, name) && now - listener.recent[name] < 10_000) return;
-    listener.recent[name] = now;
-    listener.lastCommandAt = now;
-    if (pendingMeetLookup === listenerId || activeRun || (await runnerState())?.status === 'paused') {
-      return publishListening({ ...listener, notice: 'Ignored: a walkthrough is already running.' });
-    }
-    delete listener.notice;
-    await publishListening(listener);
-    pendingMeetLookup = listenerId;
-    return listener;
-  });
-  if (!request) return;
-
-  // Keep the network request outside the queue so Stop listening can take effect immediately.
-  let fresh;
-  try {
-    const { [keySetting]: key } = await chrome.storage.local.get(keySetting);
-    fresh = await miaClient(key).get(request.agentId);
-  } catch {
-    // Without a fresh configuration the command cannot run.
-  }
-  await enqueue(async () => {
-    try {
-      const listener = await getListening();
-      if (!listener?.active || listener.id !== listenerId || listener.documentId !== request.documentId) return;
-      if ((await getRecording())?.active) return stopListening(listener, 'Stopped listening because recording started.');
-      if (activeRun || (await runnerState())?.status === 'paused') {
-        return publishListening({ ...listener, notice: 'Ignored: a walkthrough is already running.' });
-      }
-      if (!fresh) return publishListening({ ...listener, notice: 'Could not check the agent; nothing ran.' });
-      const playbooks = fresh.Agent.playbooks;
-      const routes = await getLocalRoutes();
-      const playbook = Array.isArray(playbooks) && playbooks.find(item => item?.name === name);
-      const route = !playbook && routes.find(item => item?.name === name);
-      if (!playbook && !route) return publishListening({ ...listener, notice: `Ignored: ${name} is no longer saved.` });
-      // A command runs the kind of playbook (local or agent) its name had when listening started.
-      if (Boolean(route) !== (listener.localNames ?? []).includes(name)) {
-        return publishListening({ ...listener,
-          notice: `Ignored: ${name} changed between a local and an agent playbook. Stop and start listening again.` });
-      }
-      if (!hasCurrentMyBrowserSetup(fresh, routes)) {
-        return publishListening({ ...listener, notice: 'Set up this agent for my browser again.' });
-      }
-      try {
-        if (route) validateRoute(route);
-        else validatePlaybook(playbook);
-      } catch {
-        return publishListening({ ...listener, notice: 'Could not check the agent; nothing ran.' });
-      }
-      // The Teams call can end during the agent lookup; check again right before running.
-      if (!await meetingActive(listener)) {
-        return publishListening({ ...listener, notice: 'Ignored: the meeting ended before the walkthrough could start.' });
-      }
-      const demo = await chrome.tabs.get(listener.demoTabId);
-      if ([demo.url, demo.pendingUrl].some(isMeetingPage)) {
-        return stopListening(listener, 'Stopped listening because the demo tab opened a meeting.');
-      }
-      if (!webUrl(demo.url)) {
-        return publishListening({ ...listener, notice: 'Open an HTTP or HTTPS page in the demo tab to run a walkthrough.' });
-      }
-      // A My Browser playbook starts in the shared demo tab and opens its other tabs in the same window.
-      await beginRun(route
-        ? { source: 'meet', tabId: demo.id, windowId: demo.windowId, tabs: { 0: demo.id }, playbook: route, index: 0, say: [],
-          vault: runVault(noAgent) }
-        : { source: 'meet', tabId: demo.id, playbook, index: 0, say: [], vault: runVault(request.agentId, fresh.Agent.logins) });
-    } finally {
-      if (pendingMeetLookup === listenerId) pendingMeetLookup = undefined;
-    }
-  });
-}
-
 // An interrupted worker cannot know whether its last action was delivered.
 enqueue(async () => {
   const state = await runnerState();
   if (state?.status === 'running') {
-    await publishRun(cancelledOrFailed(null, state.message, 'The browser interrupted replay.', state.say, state.healingLog));
+    await publishRun(cancelledOrFailed(null, state.message, 'The browser interrupted replay.', state.say));
   }
 }).catch(() => {});
 
-// Which remembered passwords a run may use: its agent's (or local ones), checked against current login sites.
-function runVault(agentId, logins) {
-  const scope = agentId === noAgent || /^[a-z0-9_-]+$/i.test(agentId ?? '') ? agentId : undefined;
-  // Local playbooks have no agent metadata and keep their saved sites; an agent without a login list has no logins.
-  const current = scope === noAgent ? logins : logins ?? [];
-  return { scope, ...(Array.isArray(current) ? {
-    logins: current.filter(login => typeof login?.name === 'string').map(({ name, allowed_domains }) => ({ name, allowed_domains }))
-  } : {}) };
-}
-
 async function beginRun(run) {
-  run.pacing ??= normalizePacing((await chrome.storage.local.get(pacingSetting))[pacingSetting]);
-  const task = { tabId: run.tabId, tabs: run.tabs, controller: new AbortController(), progress: run.progress };
-  await publishRun({ status: 'running', message: run.progress ?? 'Starting…', say: run.say,
-    ...(run.healingLog?.length ? { healingLog: run.healingLog } : {}) });
+  const task = { tabId: run.tabId, controller: new AbortController(), progress: run.progress };
+  await publishRun({ status: 'running', message: run.progress ?? 'Starting…', say: run.say });
   activeRun = task;
   const { signal } = task.controller;
   void replay(run, signal, state => {
@@ -339,39 +68,26 @@ async function beginRun(run) {
     return publishRun(state);
   }).then(result => enqueue(async () => {
     try {
-      await publishRun(signal.aborted ? cancelledOrFailed(signal, task.progress, '', run.say, result.healingLog) : result);
+      await publishRun(signal.aborted ? cancelledOrFailed(signal, task.progress, '', run.say) : result);
     } finally {
       activeRun = undefined;
     }
   })).catch(() => {});
 }
 
-// preview: 'local' replays an unsaved multi-tab draft, 'agent' an unsaved agent draft.
-async function startRun(playbook, routeName, preview, agentId, logins) {
+// Preview replays the unsaved draft. One that opens its own website starts in a new tab.
+async function startRun(playbook) {
   if ((await getRecording())?.active) throw new Error('Stop the current recording first.');
   if (activeRun || (await runnerState())?.status === 'paused') throw new Error('Stop the current run first.');
   const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
   assertOutsideMeeting(tab?.url, tab?.pendingUrl);
-  if (routeName !== undefined || preview === 'local') {
-    let route = playbook;
-    if (preview !== 'local') {
-      const routes = (await chrome.storage.local.get(localRoutesKey))[localRoutesKey] ?? [];
-      route = routes.find(item => item.name === routeName);
-      if (!route) throw new Error('The local playbook could not be found.');
-    }
-    validateRoute(route);
-    const fresh = await chrome.tabs.create({ windowId: tab?.windowId, url: 'about:blank' });
-    return beginRun({ source: 'manual', tabId: fresh.id, windowId: fresh.windowId, tabs: { 0: fresh.id }, playbook: route, index: 0, say: [],
-      vault: runVault(preview === 'local' ? agentId : noAgent, preview === 'local' ? logins : undefined) });
-  }
   validatePlaybook(playbook);
-  // A playbook that opens its own website runs in a new tab unless a web page is already in front.
-  if (playbook.steps[0].type === 'open' && (preview === 'agent' || !webUrl(tab?.url))) {
+  if (playbook.steps[0].type === 'open') {
     const fresh = await chrome.tabs.create({ windowId: tab?.windowId, url: 'about:blank' });
-    return beginRun({ source: 'manual', tabId: fresh.id, playbook, index: 0, say: [], vault: runVault(agentId, logins) });
+    return beginRun({ tabId: fresh.id, playbook, index: 0, say: [] });
   }
   if (!webUrl(tab?.url)) throw new Error('Open an HTTP or HTTPS page to run a playbook.');
-  await beginRun({ source: 'manual', tabId: tab.id, playbook, index: 0, say: [], vault: runVault(agentId, logins) });
+  await beginRun({ tabId: tab.id, playbook, index: 0, say: [] });
 }
 
 async function continueRun() {
@@ -384,18 +100,15 @@ async function continueRun() {
 
 async function stopRun(reason, tabId) {
   if (activeRun) {
-    if (tabId === undefined || runIncludesTab(activeRun, tabId)) activeRun.controller.abort(reason);
+    if (tabId === undefined || activeRun.tabId === tabId) activeRun.controller.abort(reason);
     return;
   }
   const state = await runnerState();
-  if (state?.status !== 'paused' || (tabId !== undefined && !runIncludesTab(state.resume, tabId))) return;
+  if (state?.status !== 'paused' || (tabId !== undefined && state.resume.tabId !== tabId)) return;
   const controller = new AbortController();
   controller.abort(reason);
-  await publishRun(cancelledOrFailed(controller.signal, state.resume.progress, '', state.say, state.healingLog));
+  await publishRun(cancelledOrFailed(controller.signal, state.resume.progress, '', state.say));
 }
-
-// A route's tabs map drops tabs the route closes itself, so only tabs it still needs stop the run.
-const runIncludesTab = (run, tabId) => run && (run.tabs ? Object.values(run.tabs).includes(tabId) : run.tabId === tabId);
 
 const recorderAttachTimeout = 10_000;
 const recorderFlushTimeout = 750;
@@ -501,7 +214,6 @@ function append(recording, step, tab, passwordField) {
 }
 
 const expiryAlarm = 'credential-expiry';
-const expiredVaultCapture = 'expiredVaultCapture';
 const prefillTarget = 'prefillTarget';
 const dashboard = 'https://app.meetstream.ai/';
 
@@ -510,49 +222,10 @@ async function forgetCredential() {
   await chrome.alarms.clear(expiryAlarm).catch(() => {});
 }
 
-async function rememberRecordingLogin({ recordingId, login, agentId }) {
-  const options = await chrome.storage.local.get(rememberPasswordsSetting);
-  if (options[rememberPasswordsSetting] !== true) return {};
-  const recording = await getRecording();
-  if (!loginNamePattern.test(login?.name ?? '')) return { reason: 'Choose a valid login name.' };
-  if (agentId !== noAgent && !/^[a-z0-9_-]+$/i.test(agentId ?? '')) return { reason: 'Choose an agent first.' };
-  if (!recording || recording.id !== recordingId || recording.active || recording.tabCount > 1 ||
-      recording.routeError || !singleSignIn(recording)) {
-    return { reason: 'Record and stop a walkthrough with one sign-in first.' };
-  }
-  const { [credentialKey]: pending, [expiredVaultCapture]: expired } = await storage.get([credentialKey, expiredVaultCapture]);
-  if (expired === recordingId || (pending?.recordingId === recordingId && pending.expiresAt <= Date.now())) {
-    return { reason: 'The captured password expired after 10 minutes. Record the sign-in again.' };
-  }
-  if (!pending?.paired || pending.recordingId !== recordingId || pending.field !== recording.passwordFields[0]) {
-    return { reason: 'This recording has no complete sign-in to remember. Record the username and password again.' };
-  }
-  if (!pending.vaultCapture) {
-    return { reason: 'Turn on Remember passwords before recording the sign-in, then record it again.' };
-  }
-  const domains = loginDomains(login.allowed_domains);
-  const shared = domains.filter(sharedSuffix);
-  if (shared.length) {
-    return { reason: `The login’s allowed sites include ${shared.join(', ')}, which unrelated sites share. Use the site’s own domain, such as app.example.com.` };
-  }
-  if (!allowsHost(pending.vaultCapture.hostname, domains)) {
-    return { reason: 'The recorded sign-in page is outside the selected login’s allowed sites.' };
-  }
-  const saved = await savePassword(agentId, login.name, { username: pending.username, password: pending.password, allowed_domains: domains },
-    pending.vaultCapture.generation);
-  return saved ? { saved: true } : { reason: 'The password setting changed since capture. Record the sign-in again.' };
-}
-
-async function expireCredential() {
-  const { [credentialKey]: pending } = await storage.get(credentialKey);
-  if (pending?.vaultCapture) await storage.set({ [expiredVaultCapture]: pending.recordingId });
-  await forgetCredential();
-}
-
 async function discard() {
   const recording = await getRecording();
   if (recording?.active) await stop(recording);
-  await storage.remove(['recording', prefillTarget, expiredVaultCapture]);
+  await storage.remove(['recording', prefillTarget]);
   await forgetCredential();
 }
 
@@ -583,7 +256,6 @@ async function start() {
   if ((await getRecording())?.active) throw new Error('Stop the current recording first.');
   if (activeRun || (await runnerState())?.status === 'paused') throw new Error('Stop the current run first.');
   await forgetCredential();
-  await storage.remove(expiredVaultCapture);
   const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
   const initial = makeStep({ type: 'navigate', url: tab?.url });
   if (!initial) throw new Error('Open an HTTP or HTTPS page to start recording.');
@@ -607,7 +279,6 @@ async function start() {
   } finally {
     initialAttachment = undefined;
   }
-  await stopListening(await getListening(), 'Stopped listening because recording started.');
 }
 
 async function stop(recording, notice, detachedTabId) {
@@ -654,36 +325,14 @@ async function stop(recording, notice, detachedTabId) {
 chrome.runtime.onMessage.addListener((message, sender, reply) => {
   const fromPanel = sender.url === panel;
   const fromTab = sender.tab && sender.frameId === 0;
-  if (fromPanel && ['meet.start', 'meet.stop'].includes(message.kind)) {
-    // Starting waits for the local routes lock before queueing, so a panel save's idle check and writes
-    // (an agent save's PUT included) cannot interleave with it, and Stop is not held up meanwhile.
-    (message.kind === 'meet.start'
-      ? navigator.locks.request(localRoutesKey, () => enqueue(
-        () => startListening(message.agent, message.source ?? { kind: 'open' }, message.playbookName)))
-      : enqueue(async () => stopListening(await getListening())))
-      .then(() => reply({ ok: true }), error => reply({ error: error.message }));
-    return true;
-  }
   if (fromPanel && ['meet.launch', 'meet.launchStatus'].includes(message.kind)) {
     controlMeetLaunch(message).then(() => reply({ ok: true }), error => reply({ error: error.message }));
     return true;
   }
-  // runFromMeeting checks the frame: the top meeting document or a chat frame on the platform's origin.
-  if (sender.tab && message.kind === 'meet.run') {
-    runFromMeeting(message, sender).then(() => reply({ ok: true }), () => reply({ ok: false }));
-    return true;
-  }
   if (fromPanel && ['runner.start', 'runner.stop', 'runner.continue'].includes(message.kind)) {
-    (message.kind === 'runner.start'
-      ? navigator.locks.request(localRoutesKey, () => enqueue(
-        () => startRun(message.playbook, message.routeName, message.preview, message.agentId, message.logins)))
-      : enqueue(() => message.kind === 'runner.continue' ? continueRun() : stopRun('Stopped')))
+    enqueue(() => message.kind === 'runner.start' ? startRun(message.playbook)
+      : message.kind === 'runner.continue' ? continueRun() : stopRun('Stopped'))
       .then(() => reply({ ok: true }), error => reply({ error: error.message }));
-    return true;
-  }
-  if (fromPanel && message.kind === 'vault.remember') {
-    enqueue(() => rememberRecordingLogin(message)).then(reply,
-      () => reply({ reason: 'The browser could not store the password. Try again.' }));
     return true;
   }
   if (fromTab && sender.url?.startsWith(dashboard) && ['login.target', 'login.prefill', 'login.submit', 'login.prefilled'].includes(message.kind)) {
@@ -773,23 +422,19 @@ chrome.runtime.onConnect.addListener(port => {
       const recording = await getRecording();
       if (!recording?.active || recording.tabCount > 1 || !recordedTab(recording, sender.tab.id) ||
           sender.tab.windowId !== recording.windowId || message?.id !== recording.id) return;
-      // The capture stays in session storage until it expires. Only the vault may persist it,
-      // encrypted after the user chooses a login.
-      const hostname = webUrl(sender.url)?.hostname;
-      const generation = hostname && message.paired === true ? await rememberGeneration().catch(() => null) : null;
-      await keepCredential(storage, { ...message, vaultCapture: generation ? { hostname, generation } : undefined });
+      // The capture stays in session storage until it expires or the dashboard prefill takes it.
+      await keepCredential(storage, message);
       await chrome.alarms.create(expiryAlarm, { delayInMinutes: 10 });
     }).catch(() => {});
   });
 });
 
 chrome.alarms.onAlarm.addListener(alarm => {
-  if (alarm.name === expiryAlarm) enqueue(expireCredential).catch(() => {});
-  if (alarm.name === listenAlarm) enqueue(checkListening).catch(() => {});
+  if (alarm.name === expiryAlarm) enqueue(forgetCredential).catch(() => {});
 });
 // A restarted worker may have missed the alarm; expired values are removed on read too.
 storage.get(credentialKey).then(value => {
-  if (value[credentialKey]?.expiresAt <= Date.now()) enqueue(expireCredential).catch(() => {});
+  if (value[credentialKey]?.expiresAt <= Date.now()) enqueue(forgetCredential).catch(() => {});
 }).catch(() => {});
 
 function navigation(details, reinject) {
@@ -802,10 +447,9 @@ function navigation(details, reinject) {
   const pageBack = qualifiers.includes('forward_back') && !qualifiers.includes('from_address_bar') && recentPageAction(details.tabId);
   const userNavigation = !pageBack && (qualifiers.includes('from_address_bar') || qualifiers.includes('forward_back') ||
     ['typed', 'auto_bookmark', 'generated', 'reload'].includes(details.transitionType));
-  if (userNavigation && runIncludesTab(activeRun, details.tabId)) activeRun.controller.abort(navigationStop);
+  if (userNavigation && activeRun?.tabId === details.tabId) activeRun.controller.abort(navigationStop);
   enqueue(async () => {
     if (userNavigation) await stopRun(navigationStop, details.tabId);
-    await onListeningNavigation(details, reinject);
     const recording = await getRecording();
     const tab = recording?.active && recordedTab(recording, details.tabId);
     if (!tab) return;
@@ -862,7 +506,6 @@ function navigation(details, reinject) {
 }
 
 chrome.webNavigation.onCommitted.addListener(details => navigation(details, true));
-chrome.webNavigation.onCompleted.addListener(details => void onMeetingFrameLoaded(details));
 chrome.webNavigation.onHistoryStateUpdated.addListener(details => navigation(details, false));
 chrome.webNavigation.onReferenceFragmentUpdated.addListener(details => navigation(details, false));
 
@@ -949,10 +592,6 @@ chrome.tabs.onUpdated.addListener((tabId, change, tab) => {
 });
 chrome.tabs.onRemoved.addListener(tabId => {
   enqueue(async () => {
-    const listener = await getListening();
-    if (listener?.active && [listener.meetTabId, listener.demoTabId].includes(tabId)) {
-      await stopListening(listener, 'Stopped listening because a paired tab closed.');
-    }
     await stopRun('The replay tab closed.', tabId);
     const recording = await getRecording();
     const tab = recording?.active && recordedTab(recording, tabId);

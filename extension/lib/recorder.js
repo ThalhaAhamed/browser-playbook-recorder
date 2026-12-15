@@ -7,11 +7,6 @@ const navigationKeys = new Set(['Enter', 'Tab']);
 const modifierKeys = new Set(['Alt', 'Control', 'Meta', 'Shift']);
 const shortcutKeys = new Set(['Escape', ...Array.from({ length: 24 }, (_, i) => `F${i + 1}`)]);
 
-// Labels of controls whose click is hard to undo; AI fallback pauses for confirmation before choosing one.
-// Whole words only, so "Repayment" and "Resend" do not match.
-const riskyWords = /\b(?:delete|remove|pay|buy|purchase|send|submit|transfer|unsubscribe|cancel (?:my |your |the )?subscription|place (?:my |your |the )?order|check ?out|confirm|approve|deactivate|close (?:my |your |the )?account|archive|revoke|discard|reset|erase|sign ?out|log ?out)\b/i;
-export const riskyLabel = text => riskyWords.test(splitIdentifier(String(text ?? '')).replace(/[\s_-]+/g, ' '));
-
 const clean = value => typeof value === 'string' ? value.replace(/\s+/g, ' ').trim() : '';
 
 // One-time codes, PINs and card fields can be masked without an autocomplete hint.

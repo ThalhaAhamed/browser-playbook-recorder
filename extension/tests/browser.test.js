@@ -20,7 +20,7 @@ async function launchExtension(t) {
     pipe: true,
     timeout: 15_000,
     enableExtensions: true,
-    args: ['--host-resolver-rules=MAP meetstream.ai ~NOTFOUND,MAP *.meetstream.ai ~NOTFOUND,MAP meet.google.com ~NOTFOUND,MAP *.zoom.us ~NOTFOUND,MAP zoom.us ~NOTFOUND,MAP teams.microsoft.com ~NOTFOUND,MAP teams.live.com ~NOTFOUND,MAP vault.test 127.0.0.1',
+    args: ['--host-resolver-rules=MAP meetstream.ai ~NOTFOUND,MAP *.meetstream.ai ~NOTFOUND,MAP meet.google.com ~NOTFOUND',
       '--no-proxy-server',
       ...(branded ? [] : [`--load-extension=${extension}`])]
   });
@@ -205,21 +205,24 @@ test('Chrome loads the unpacked extension and records a single tab across naviga
   await panel.click('#show-run');
   await panel.select('#run-agent', 'fixture-agent');
   await panel.click('#run-from-meet');
-  await chooseLocation(panel, 'local');
-  await panel.waitForSelector('#setup-run-agent:enabled', { ...poll, visible: true });
+  await panel.$eval('#mia-pacing-seconds', input => {
+    input.value = '3';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  await panel.waitForSelector('#mia-pacing-apply:enabled', { ...poll, visible: true });
   assert.equal(await panel.evaluate(selector => {
-    document.querySelector('#setup-run-agent').click();
+    document.querySelector('#mia-pacing-apply').click();
     document.querySelector('#show-record').click();
     document.querySelector(selector).click();
     const open = document.querySelector('#confirm').open;
     document.querySelector('#show-run').click();
     return open;
-  }, passwordAction), false, 'password confirmation cannot open while agent setup starts');
+  }, passwordAction), false, 'password confirmation cannot open while an agent change starts');
   await panel.waitForSelector('#confirm[open]', poll);
-  assert.equal(await panel.$eval('#confirm-action', button => button.textContent), 'Set up agent');
+  assert.equal(await panel.$eval('#confirm-action', button => button.textContent), 'Apply to agent');
   await panel.keyboard.press('Escape');
   await panel.waitForFunction(() => !document.querySelector('#confirm').open &&
-    document.activeElement.id === 'setup-run-agent', poll);
+    document.activeElement.id === 'mia-pacing-apply', poll);
   assert.deepEqual(await loginState(), beforeCancel);
   await panel.evaluate(() => {
     const sendMessage = chrome.runtime.sendMessage.bind(chrome.runtime);
@@ -548,10 +551,6 @@ test('recording ignores plain key events and continues recording real input', { 
   assert.deepEqual(errors, []);
 });
 
-function chooseLocation(panel, value) {
-  return panel.$eval(`input[name="run-location"][value="${value}"]`, input => input.click());
-}
-
 async function stopWithinTwoSeconds(panel) {
   return panel.evaluate(async () => {
     const started = performance.now();
@@ -736,7 +735,6 @@ test('only the real password is paired when a recording also contains a one-time
     hasCredential: true, pairsPassword: true, hasPlaintext: false, changes: ['aria/Password', 'aria/Secret', 'aria/Secret'] });
 });
 
-
 test('unmasking passwords before typing keeps their values out of recording storage', { timeout: 45_000 }, async t => {
   const run = await startLocalRecording(t, (_request, response) => response.end(`
     <input id="entry" type="password">
@@ -861,118 +859,6 @@ const recordingStep = (panel, type, tab) => panel.waitForFunction(async (type, t
   return recording?.steps.some(step => step.type === type && step.tab === tab);
 }, storedStep, type, tab);
 
-async function saveAndSelectRoute(panel) {
-  await panelPress(panel, 'show-record');
-  await panel.type('#name', 'local-route');
-  await panel.waitForFunction(() => !document.getElementById('save').disabled, storedStep);
-  assert.equal(await panel.$eval('#save', button => button.textContent), 'Save to My Browser');
-  await panelPress(panel, 'save');
-  await waitPanelText(panel, '#save-status', 'Playbook saved to My Browser. Find it in the Run picker. To run it from a meeting, set up the agent for my browser again.');
-  await panel.reload();
-  await panel.waitForSelector('#run-playbook option[value="local:local-route"]');
-  await panel.select('#run-playbook', 'local:local-route');
-  await panel.evaluate(() => chrome.storage.local.set({ presenterPacing: { enabled: false, seconds: 0 } }));
-  return panel.evaluate(async () => (await chrome.storage.local.get('localPlaybookRoutes')).localPlaybookRoutes[0]);
-}
-
-test('records closing a walkthrough tab, keeps recording, and closes it again on replay',
-  { timeout: 45_000 }, async t => {
-    const loaded = await startLocalRecording(t, (request, response) => response.end(request.url === '/child'
-      ? routeChildPage : routeStartPage));
-    if (!loaded) return;
-    const { browser, fixture, panel, url } = loaded;
-    const childUrl = new URL('/child', url).href;
-    const target = browser.waitForTarget(candidate => candidate.url() === childUrl);
-    await fixture.click('#child');
-    const child = await (await target).page();
-    await recordingStep(panel, 'switch_tab', 1);
-    await child.waitForSelector('#child-action');
-    await child.click('#child-action');
-    await recordingStep(panel, 'click', 1);
-    await child.close();
-    await recordingStep(panel, 'close_tab', 1);
-    await fixture.bringToFront();
-    await recordingStep(panel, 'switch_tab', 0);
-    await fixture.click('#back');
-    await recordingStep(panel, 'click', 0);
-    assert.equal(await panel.evaluate(async () => (await chrome.storage.session.get('recording')).recording.active), true);
-    assert.deepEqual(await panel.evaluate(() => chrome.runtime.sendMessage({ kind: 'recorder.stop' })), { ok: true });
-
-    const saved = await saveAndSelectRoute(panel);
-    const kinds = saved.steps.map(({ type, tab }) => type + ':' + tab);
-    assert.ok(kinds.includes('close_tab:1'), kinds.join(' '));
-    assert.equal(kinds.at(-1), 'click:0');
-
-    const previous = await browser.pages();
-    await panelPress(panel, 'run-start');
-    await waitPanelText(panel, '#run-status', 'Finished');
-    const fresh = (await browser.pages()).filter(page => !previous.includes(page));
-    assert.deepEqual(fresh.map(page => page.url()), [url]);
-    assert.equal(await fresh[0].$eval('#back', button => button.textContent), 'Returned');
-  });
-
-test('records, saves, reloads and replays an A → B → A route, excluding unrelated tabs',
-  { timeout: 45_000 }, async t => {
-    const loaded = await startLocalRecording(t, (request, response) => response.end(request.url === '/child'
-      ? routeChildPage : request.url === '/unrelated' ? '<input id="outside"><button>Unrelated</button>' : routeStartPage));
-    if (!loaded) return;
-    const { browser, fixture, panel, url } = loaded;
-    const childUrl = new URL('/child', url).href;
-    const target = browser.waitForTarget(candidate => candidate.url() === childUrl);
-    await fixture.click('#child');
-    const child = await (await target).page();
-    await recordingStep(panel, 'switch_tab', 1);
-    await child.waitForSelector('#child-action');
-    await child.click('#child-action');
-    await recordingStep(panel, 'click', 1);
-
-    const unrelated = await browser.newPage();
-    await unrelated.goto(new URL('/unrelated', url).href);
-    await unrelated.bringToFront();
-    await unrelated.type('#outside', 'outside fixture text');
-    await unrelated.click('button');
-    const outsideRecorder = await panel.evaluate(async outside => {
-      const [tab] = await chrome.tabs.query({ url: outside });
-      const [probe] = await chrome.scripting.executeScript({ target: { tabId: tab.id },
-        func: () => Boolean(globalThis.miaRecorderInstalled) });
-      return probe.result;
-    }, unrelated.url());
-    assert.equal(outsideRecorder, false);
-    await fixture.bringToFront();
-    await recordingStep(panel, 'switch_tab', 0);
-    await fixture.click('#back');
-    assert.deepEqual(await panel.evaluate(() => chrome.runtime.sendMessage({ kind: 'recorder.stop' })), { ok: true });
-
-    const saved = await saveAndSelectRoute(panel);
-    assert.deepEqual(saved.steps.map(({ type, tab }) => [type, tab]),
-      [['open', 0], ['open_tab', 0], ['switch_tab', 1], ['click', 1], ['switch_tab', 0], ['click', 0]]);
-    assert.equal(saved.steps[1].child, 1);
-    assert.equal(JSON.stringify(saved).includes('unrelated'), false);
-    assert.equal(JSON.stringify(saved).includes('tabId'), false);
-
-    await fixture.evaluate(() => { document.body.dataset.original = 'yes'; });
-    await unrelated.bringToFront();
-    const previous = await browser.pages();
-    await panelPress(panel, 'run-start');
-    await waitPanelText(panel, '#run-status', 'Finished');
-    const fresh = (await browser.pages()).filter(page => !previous.includes(page));
-    assert.equal(fresh.length, 2);
-    const a = fresh.find(page => page.url() === url);
-    const b = fresh.find(page => page.url() === childUrl);
-    assert.equal(await a.$eval('#child', link => link.dataset.opens), '1');
-    assert.equal(await a.$eval('#back', button => button.textContent), 'Returned');
-    assert.equal(await b.$eval('#child-action', button => button.textContent), 'Child clicked');
-    const active = await panel.evaluate(async () => {
-      const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
-      const [inspection] = await chrome.scripting.executeScript({
-        target: { tabId: tab.id }, func: () => document.body.dataset.original === 'yes'
-      });
-      return { url: tab.url, original: inspection.result };
-    });
-    assert.deepEqual(active, { url, original: false });
-    assert.equal(await unrelated.$eval('#outside', input => input.value), 'outside fixture text');
-  });
-
 test('saves a multi-tab recording to an agent as one tab and previews it in a single tab',
   { timeout: 45_000 }, async t => {
     const loaded = await startLocalRecording(t, (request, response) => response.end(request.url === '/child'
@@ -995,12 +881,8 @@ test('saves a multi-tab recording to an agent as one tab and previews it in a si
 
     await panelPress(panel, 'show-record');
     await panel.waitForSelector('#steps li', storedStep);
-    assert.equal(await panel.$eval('#destination', select => select.value), 'local');
-    assert.equal(await panel.$eval('#save', button => button.textContent), 'Save to My Browser');
-    assert.equal(await panel.$eval('#flatten-note', note => note.hidden), true);
-    await panel.waitForSelector('#say-help', { ...storedStep, hidden: true });
-    await panel.select('#destination', 'new');
-    await panel.waitForFunction(() => !document.querySelector('#steps').textContent.includes('Tab '), storedStep);
+    assert.equal(await panel.$eval('#destination', select => select.value), 'new');
+    assert.deepEqual(await panel.$$eval('#destination option', options => options.map(option => option.value)), ['new', 'existing']);
     assert.equal(await panel.$eval('#save', button => button.textContent), 'Save as NEW agent');
     assert.equal(await panel.$eval('#flatten-note', note => note.hidden), false);
     await panel.waitForSelector('#say-help', { ...storedStep, visible: true });
@@ -1021,93 +903,10 @@ test('saves a multi-tab recording to an agent as one tab and previews it in a si
     assert.deepEqual(await panel.$$eval('#steps li strong', titles => titles.map(title => title.textContent)),
       ['Open page', 'Say', 'Open page', 'Click', 'Say', 'Open page', 'Click']);
 
-    await panel.select('#destination', 'local');
-    await panel.waitForFunction(() => document.querySelector('#steps').textContent.includes('Tab 2'), storedStep);
-    assert.equal(await panel.$eval('#save', button => button.textContent), 'Save to My Browser');
-    await panel.waitForSelector('#say-help', { ...storedStep, hidden: true });
-
     await panelPress(panel, 'discard');
     await panel.waitForSelector('#save-review', { ...storedStep, hidden: true });
-    assert.deepEqual(await panel.$eval('#destination', select => ({
-      value: select.value, localHidden: select.querySelector('[value=local]').hidden
-    })), { value: 'new', localHidden: true });
+    assert.equal(await panel.$eval('#flatten-note', note => note.hidden), true);
   });
-
-for (const gesture of ['Ctrl-click', 'middle-click']) {
-  test(`records and replays a background tab opened with ${gesture}`, { timeout: 45_000 }, async t => {
-    const loaded = await startLocalRecording(t, (request, response) => response.end(request.url === '/child'
-      ? routeChildPage : routeStartPage.replace(' target="_blank"', '')));
-    if (!loaded) return;
-    const { browser, fixture, panel, url } = loaded;
-    const childUrl = new URL('/child', url).href;
-    const target = browser.waitForTarget(candidate => candidate.url() === childUrl);
-    if (gesture === 'Ctrl-click') {
-      const modifier = process.platform === 'darwin' ? 'Meta' : 'Control';
-      await fixture.keyboard.down(modifier);
-      await fixture.click('#child');
-      await fixture.keyboard.up(modifier);
-    } else {
-      await fixture.click('#child', { button: 'middle' });
-    }
-    const child = await (await target).page();
-    await recordingStep(panel, 'open_tab', 0);
-    await fixture.click('#back');
-    await child.bringToFront();
-    await recordingStep(panel, 'switch_tab', 1);
-    await child.click('#child-action');
-    await recordingStep(panel, 'click', 1);
-    assert.deepEqual(await panel.evaluate(() => chrome.runtime.sendMessage({ kind: 'recorder.stop' })), { ok: true });
-    const route = await saveAndSelectRoute(panel);
-    const afterLink = route.steps.slice(route.steps.findIndex(step => step.type === 'open_tab') + 1);
-    assert.deepEqual(afterLink.filter(step => step.type !== 'key').map(step => [step.type, step.tab]),
-      [['click', 0], ['switch_tab', 1], ['click', 1]]);
-    await child.bringToFront();
-    await panelPress(panel, 'run-start');
-    await waitPanelText(panel, '#run-status', 'Finished');
-    const pages = await browser.pages();
-    const replayChild = pages.find(page => page !== child && page.url() === childUrl);
-    assert.equal(await replayChild.$eval('#child-action', button => button.textContent), 'Child clicked');
-    assert.equal(pages.filter(page => page.url() === childUrl).length, 2);
-  });
-}
-
-test('stops local replay while a linked child is loading and leaves both tabs open', { timeout: 45_000 }, async t => {
-  let childRequests = 0;
-  let finishChild;
-  const secondRequest = new Promise(resolve => { finishChild = resolve; });
-  const loaded = await startLocalRecording(t, (request, response) => {
-    if (request.url !== '/child') return response.end(routeStartPage);
-    if (++childRequests === 1) return response.end(routeChildPage);
-    finishChild(() => response.end(routeChildPage));
-  });
-  if (!loaded) return;
-  const { browser, fixture, panel, url } = loaded;
-  const childUrl = new URL('/child', url).href;
-  const target = browser.waitForTarget(candidate => candidate.url() === childUrl);
-  await fixture.click('#child');
-  const child = await (await target).page();
-  await recordingStep(panel, 'switch_tab', 1);
-  await child.click('#child-action');
-  await recordingStep(panel, 'click', 1);
-  assert.deepEqual(await panel.evaluate(() => chrome.runtime.sendMessage({ kind: 'recorder.stop' })), { ok: true });
-  await saveAndSelectRoute(panel);
-  await child.bringToFront();
-  const previous = await browser.pages();
-  await panelPress(panel, 'run-start');
-  const complete = await secondRequest;
-  try {
-    await panelPress(panel, 'run-stop');
-    await waitPanelText(panel, '#run-status', 'Stopped');
-  } finally {
-    complete();
-  }
-  const replayTarget = await browser.waitForTarget(async candidate => candidate.url() === childUrl &&
-    !(previous.includes(await candidate.page())));
-  const replayChild = await replayTarget.page();
-  await replayChild.waitForSelector('#child-action');
-  assert.equal(await replayChild.$eval('#child-action', button => button.textContent), 'Child action');
-  assert.equal((await browser.pages()).filter(page => !previous.includes(page)).length, 2);
-});
 
 test('Stop recording during child navigation prevents a late recorder attachment', { timeout: 45_000 }, async t => {
   let release;
@@ -1311,7 +1110,7 @@ test('replays typing in a late placeholder-only field and a standalone focus cli
 });
 
 async function setupRunner(t, playbook, respond, {
-  allowSetup = false, otherPlaybooks = [], otherAgents = [], useDefaultPacing = false
+  allowSetup = false, otherPlaybooks = [], otherAgents = [], systemPrompt = 'Keep this prompt.'
 } = {}) {
   const extension = await launchExtension(t);
   if (!extension) return;
@@ -1332,18 +1131,18 @@ async function setupRunner(t, playbook, respond, {
     steps: playbook.map(step => step.type === 'open' ? { ...step, url: new URL(step.url, base).href } : step)
   };
   const panel = await browser.newPage();
-  await panel.evaluateOnNewDocument((playbooks, canSetUp, additionalAgents) => {
+  await panel.evaluateOnNewDocument((playbooks, canSetUp, additionalAgents, prompt) => {
     let revision = 0;
     let agent = {
       AgentConfigID: 'fixture-agent', AgentName: 'Fixture', UpdatedAt: 'fixture-0',
-      Model: { provider: 'fixture', system_prompt: 'Keep this prompt.' }, Agent: { playbooks }
+      Model: { provider: 'fixture', system_prompt: prompt }, Agent: { playbooks }
     };
     globalThis.fetch = async (url, options) => {
       if (url === 'https://api.meetstream.ai/api/v1/mia') {
         if (options?.method === 'GET') return Response.json({ agent_configs: [agent, ...additionalAgents] });
         if (options?.method === 'PUT' && canSetUp) {
           const body = JSON.parse(options.body);
-          // A playbook save to an agent without the My Browser block sends no model.
+          // A playbook save to an agent without the old My Browser block sends no model.
           if (body.agent_config_id === agent.AgentConfigID && body.agent) {
             globalThis.fixturePuts = (globalThis.fixturePuts ?? 0) + 1;
             agent = { ...agent, Model: body.model ?? agent.Model, Agent: body.agent, UpdatedAt: 'fixture-' + ++revision };
@@ -1353,12 +1152,9 @@ async function setupRunner(t, playbook, respond, {
       }
       throw new Error('Unexpected request in the local runner test.');
     };
-  }, [saved, ...otherPlaybooks], allowSetup, otherAgents);
+  }, [saved, ...otherPlaybooks], allowSetup, otherAgents, systemPrompt);
   await panel.goto(`chrome-extension://${extensionId}/panel.html`);
-  await panel.evaluate(defaultPacing => chrome.storage.local.set({
-    apiKey: 'fixture-key',
-    ...(defaultPacing ? {} : { presenterPacing: { enabled: false, seconds: 1.5 } })
-  }), useDefaultPacing);
+  await panel.evaluate(() => chrome.storage.local.set({ apiKey: 'fixture-key' }));
   await panel.waitForSelector('#run-agent option[value="fixture-agent"]');
   await panel.select('#run-agent', 'fixture-agent');
   await panel.select('#run-playbook', '0');
@@ -1366,17 +1162,32 @@ async function setupRunner(t, playbook, respond, {
   await tab.goto(base);
   await tab.bringToFront();
   const press = id => panel.evaluate(id => document.getElementById(id).click(), id);
-  const status = async (text, timeout = storedStep.timeout) => {
-    try {
-      await panel.waitForFunction(text => document.querySelector('#run-status').textContent.includes(text),
-        { ...storedStep, timeout }, text);
-    } catch {
-      const actual = await panel.$eval('#run-status', node => node.textContent);
-      assert.ok(actual.includes(text), `Expected "${text}", got "${actual}".`);
-    }
-  };
   const message = kind => panel.evaluate((kind, playbook) => chrome.runtime.sendMessage({ kind, playbook }), kind, saved);
-  return { browser, panel, tab, base, press, status, message };
+  // The worker runs the playbook as Preview does; a refused request is the run's status.
+  let refused = '';
+  const control = async kind => {
+    refused = (await message(kind))?.error ?? '';
+  };
+  const runner = () => panel.evaluate(async () => (await chrome.storage.session.get('runner')).runner);
+  const status = async (text, timeout = storedStep.timeout) => {
+    const read = async () => refused || (await runner())?.message || '';
+    const deadline = Date.now() + timeout;
+    let actual = await read();
+    while (!actual.includes(text) && Date.now() < deadline) {
+      await new Promise(resolve => setTimeout(resolve, storedStep.polling));
+      actual = await read();
+    }
+    assert.ok(actual.includes(text), `Expected "${text}", got "${actual}".`);
+  };
+  // A playbook that starts with an open step runs in a tab of its own.
+  let before = [];
+  const replayTab = async () => (await browser.pages()).find(page => !before.includes(page)) ?? tab;
+  const start = async () => {
+    before = await browser.pages();
+    await control('runner.start');
+  };
+  return { browser, panel, tab, base, press, status, message, runner, replayTab,
+    start, stop: () => control('runner.stop'), resume: () => control('runner.continue') };
 }
 
 test('video player steps replay: split menu text, timeline seek, and no-op Exit fullscreen and Pause', { timeout: 45_000 }, async t => {
@@ -1388,7 +1199,7 @@ test('video player steps replay: split menu text, timeline seek, and no-op Exit 
     <div role="menuitem" onclick="document.body.dataset.speed = 'open'"><span>Speed</span><span>1×</span></div>
     <button aria-label="Pause" hidden>II</button>`);
   if (!run) return;
-  await run.press('run-start');
+  await run.start();
   await run.status('Finished');
   assert.equal(await run.tab.evaluate(() => document.body.dataset.speed), 'open');
   assert.equal(await run.tab.evaluate(() => document.querySelector('video').currentTime), 39);
@@ -1400,7 +1211,7 @@ test('a single-tab replay keeps a new-tab link in the same tab', { timeout: 45_0
   ], url => url === '/editor' ? '<p>Editor ready</p>' : '<a href="/editor" target="_blank"><span>Try it</span></a>');
   if (!run) return;
   const before = (await run.browser.pages()).length;
-  await run.press('run-start');
+  await run.start();
   await run.status('Finished');
   assert.equal(new URL(run.tab.url()).pathname, '/editor');
   assert.equal((await run.browser.pages()).length, before);
@@ -1422,7 +1233,7 @@ test('text clicks reach a labelled control inside a web component shadow root', 
       });
     </script>`);
   if (!run) return;
-  await run.press('run-start');
+  await run.start();
   await run.status('Finished');
   assert.equal(await run.tab.evaluate(() => document.body.dataset.muted), 'yes');
 });
@@ -1432,7 +1243,7 @@ test('selector clicks use the visible match when an earlier copy is hidden', { t
     <nav><a href="#desktop" style="display:none" onclick="document.body.dataset.hit = 'hidden'">Home</a>
     <a href="#mobile" onclick="document.body.dataset.hit = 'visible'">Home</a></nav>`);
   if (!run) return;
-  await run.press('run-start');
+  await run.start();
   await run.status('Finished');
   assert.equal(await run.tab.evaluate(() => document.body.dataset.hit), 'visible');
 });
@@ -1531,15 +1342,15 @@ test('each dropdown that falls back under the step limit shows the note on its s
     "2 dropdowns were saved as type steps to stay within 50 steps. MIA's browser cannot choose those options; they work in this browser.");
 });
 
-test('paced dropdown type and keyboard steps pick their options, and a missing option stops with a clear error', { timeout: 45_000 }, async t => {
+test('dropdown type and keyboard steps pick their options, and a missing option stops with a clear error', { timeout: 45_000 }, async t => {
   const run = await setupRunner(t, [
     { type: 'type', selector: '#dropdown', text: 'Option 1' },
     { type: 'click', selector: '#dropdown' }, { type: 'key', keys: 'Home' }, { type: 'key', keys: 'ArrowDown' },
     { type: 'key', keys: 'Enter' },
     { type: 'type', selector: '#dropdown', text: 'Nope' }
-  ], dropdownPage, { useDefaultPacing: true });
+  ], dropdownPage);
   if (!run) return;
-  await run.press('run-start');
+  await run.start();
   await run.status('Could not find the option "Nope" in that dropdown.', 30_000);
   assert.deepEqual(await run.tab.evaluate(() => [document.getElementById('dropdown').value, document.title]), ['2', 'changed 2']);
 });
@@ -1550,7 +1361,7 @@ test('dropdown keys the page cancels do not change the choice', { timeout: 45_00
     { type: 'key', keys: 'ArrowDown' }, { type: 'key', keys: 'Enter' }
   ], () => dropdownPage().replace('<select id="dropdown"', '<select id="dropdown" onkeydown="event.preventDefault()"'));
   if (!run) return;
-  await run.press('run-start');
+  await run.start();
   await run.status('Finished');
   assert.deepEqual(await run.tab.evaluate(() => [document.getElementById('dropdown').value, document.title]), ['', 'Dropdown']);
 });
@@ -1616,7 +1427,7 @@ test('the dark-only theme meets contrast targets and fits a 320px viewport', { t
   const pages = [
     { file: 'panel.html', field: '#run-agent', colors: {
       primary: '#record', body: '#recording-status', muted: 'label', link: '#options',
-      error: '#conversion-error', warning: '#private-warning', success: '#run-status',
+      error: '#conversion-error', warning: '#private-warning', success: '#save-status',
       selectedTab: '#show-record', inactiveTab: '#show-run'
     } },
     { file: 'options.html', field: '#key', colors: {
@@ -1748,7 +1559,6 @@ test('shows the Run prerequisites and distinguishes missing key, empty agents, a
     });
     await panel.goto(`chrome-extension://${extensionId}/panel.html`);
     await waitPanelText(panel, '#agents-status', 'Add your MeetStream API key in Options.');
-    await waitPanelText(panel, '#run-hint', 'Choose an agent.');
     assert.equal(await panel.$eval('#agents-status button', button => button.textContent), 'Options');
     await panel.evaluate(() => chrome.storage.local.set({ apiKey: 'fixture-key' }));
     await waitPanelText(panel, '#agents-status', 'No agents found. Check your API key in Options.');
@@ -1761,8 +1571,8 @@ test('shows the Run prerequisites and distinguishes missing key, empty agents, a
     await panel.select('#run-agent', 'fixture');
     await panel.waitForSelector('#playbooks-empty', { visible: true });
     await waitPanelText(panel, '#playbooks-empty', 'This agent has no saved playbooks yet.');
-    await waitPanelText(panel, '#run-hint', 'Choose a saved playbook.');
-    assert.equal(await panel.$eval('#run-start', button => button.disabled), true);
+    assert.equal(await panel.$eval('#run-playbook', select => select.disabled), true);
+    assert.equal(await panel.$eval('#start-site', site => site.hidden), true);
   });
 
 test('Refresh agents loads once, retains the Run selection, and recovers after failure', { timeout: 45_000 }, async t => {
@@ -1824,39 +1634,6 @@ test('Refresh agents loads once, retains the Run selection, and recovers after f
   await waitPanelText(panel, '#agents-status', '');
 });
 
-test('shows walkthrough progress while running, paused for sign-in, and finished', { timeout: 45_000 }, async t => {
-  const run = await setupRunner(t, [
-    { type: 'wait_for', selector: '#ready' },
-    { type: 'login', name: 'fixture' },
-    { type: 'click', selector: '#ready' }
-  ], () => '<form><input type="password"></form>');
-  if (!run) return;
-  const { panel, tab } = run;
-  const progress = () => panel.$eval('#run-progress', bar => ({
-    hidden: bar.hidden, name: bar.getAttribute('aria-label'), fraction: bar.position
-  }));
-  assert.equal((await progress()).hidden, true);
-  assert.equal(await panel.$eval('#run-hint', hint => hint.hidden), true);
-  await run.press('run-start');
-  await run.status('Step 1 of 3');
-  assert.deepEqual(await progress(), { hidden: false, name: 'Walkthrough progress', fraction: 1 / 3 });
-  assert.equal(await panel.$eval('#run-status', status => status.dataset.state), 'waiting');
-  await tab.evaluate(() => {
-    const ready = document.createElement('button');
-    ready.id = 'ready';
-    ready.textContent = 'Ready';
-    document.body.append(ready);
-  });
-  await run.status('Sign in on the page');
-  assert.equal((await progress()).fraction, 2 / 3);
-  assert.equal(await panel.$eval('#run-status', status => status.dataset.state), 'waiting');
-  await tab.$eval('input[type=password]', field => field.remove());
-  await run.press('run-continue');
-  await run.status('Finished');
-  assert.equal((await progress()).fraction, 1);
-  assert.equal(await panel.$eval('#run-status', status => status.dataset.state), 'success');
-});
-
 test('can restore an agent backup without a recording', { timeout: 45_000 }, async t => {
   const run = await setupRunner(t, [{ type: 'say', text: 'Fixture' }], () => '<p>Fixture</p>', { allowSetup: true });
   if (!run) return;
@@ -1888,8 +1665,7 @@ test('can restore an agent backup without a recording', { timeout: 45_000 }, asy
 async function interceptMeetingFixture(tab, body = '<h1>Meeting fixture</h1>') {
   await tab.setRequestInterception(true);
   tab.on('request', request => {
-    const { hostname } = new URL(request.url());
-    if (['meet.google.com', 'teams.microsoft.com', 'teams.live.com'].includes(hostname) || hostname.endsWith('.zoom.us')) {
+    if (new URL(request.url()).hostname === 'meet.google.com') {
       return request.respond({ status: 200, contentType: 'text/html', body });
     }
     return request.continue();
@@ -1916,7 +1692,7 @@ test('refuses to continue a paused playbook in a Google Meet tab', { timeout: 45
     { type: 'open', url: '/elsewhere' }
   ], () => '<input type="password">');
   if (!run) return;
-  await run.press('run-start');
+  await run.start();
   await run.status('Sign in on the page, then choose Continue');
   await interceptMeetingFixture(run.tab);
   await Promise.all([run.tab.waitForNavigation(), run.tab.evaluate(url => {
@@ -1928,110 +1704,6 @@ test('refuses to continue a paused playbook in a Google Meet tab', { timeout: 45
   assert.equal(run.tab.url(), meetingUrl);
   assert.equal(await run.tab.$eval('h1', node => node.textContent), 'Meeting fixture');
 });
-
-async function setupMeetListener(t, { prepare, routes, checkSetup = false, waitForTarget = false, url, listenFrom } = {}) {
-  const steps = [{ type: 'click', selector: '#ready' }];
-  // listenFrom: 'blank' or 'meet' makes Listen open the playbook's start website as the demo tab.
-  if (listenFrom) steps.unshift({ type: 'open', url: '/' });
-  if (waitForTarget) steps.unshift({ type: 'wait_for', selector: '#unblock' });
-  const run = await setupRunner(t, steps, () => `
-    <title>Demo fixture</title>
-    <button id="ready" onclick="this.dataset.clicks = Number(this.dataset.clicks || 0) + 1">Ready</button>
-    <button id="other" onclick="this.dataset.clicks = Number(this.dataset.clicks || 0) + 1">Other</button>
-    <a id="child" href="?child" target="_blank">Open child</a>`,
-  { allowSetup: true, otherPlaybooks: [{ name: 'other', description: 'Other fixture walkthrough',
-    steps: [{ type: 'click', selector: '#other' }] }] });
-  if (!run) return;
-  if (routes) {
-    const localPlaybookRoutes = routes(run.tab.url());
-    await run.panel.evaluate(value => chrome.storage.local.set({ localPlaybookRoutes: value,
-      presenterPacing: { enabled: false, seconds: 0 } }), localPlaybookRoutes);
-  }
-  const meet = await run.browser.newPage();
-  await openMeetingFixture(meet, url);
-  await prepare?.(meet);
-  await run.tab.bringToFront();
-  await run.press('run-from-meet');
-  if (checkSetup) {
-    await run.press('meet-listen');
-    await waitPanelText(run.panel, '#meet-notice', 'Set up this agent for my browser first.');
-  }
-  await run.press('setup-run-agent');
-  await run.panel.waitForSelector('#confirm[open]');
-  assert.match(await run.panel.$eval('#confirm-agent', node => node.textContent), /Fixture/);
-  assert.match(await run.panel.$eval('#confirm-count', node => node.textContent), /system prompt.*chat input/);
-  await run.panel.bringToFront();
-  await run.panel.click('#confirm-action');
-  await waitPanelText(run.panel, '#setup-run-status', 'Agent set up for my browser.');
-  if (checkSetup) assert.equal(await run.panel.$eval('#meet-notice', node => node.textContent), '');
-  const fixtureAgent = await run.panel.evaluate(async () => {
-    const response = await fetch('https://api.meetstream.ai/api/v1/mia', { method: 'GET' });
-    return (await response.json()).agent_configs[0];
-  });
-  await setMeetingFixtureAgent(run, fixtureAgent);
-  if (listenFrom === 'blank') await run.tab.goto('about:blank');
-  await (listenFrom === 'meet' ? meet : run.tab).bringToFront();
-  await run.press('meet-listen');
-  await waitPanelText(run.panel, '#meet-status', (listenFrom
-    ? `Opened ${new URL(run.base).host} as the demo tab. Share it in Google Meet. ` : '') + 'Listening on Demo fixture.');
-  assert.equal(await run.panel.$eval('#meet-status', node => getComputedStyle(node, '::before').content), '""');
-  await meet.bringToFront();
-  return { ...run, meet, fixtureAgent };
-}
-
-async function setMeetingFixtureAgent(run, agent) {
-  const url = new URL('background.js', run.panel.url()).href;
-  const target = await run.browser.waitForTarget(target => target.type() === 'service_worker' && target.url() === url);
-  const mockFetch = agent => {
-    globalThis.fetch = async (url, options) => {
-      if (url !== 'https://api.meetstream.ai/api/v1/mia' || options.method !== 'GET' ||
-          options.headers.Authorization !== 'Token fixture-key') throw new Error('Unexpected worker request');
-      return agent ? Response.json({ agent_configs: [agent] }) : new Response(null, { status: 503 });
-    };
-  };
-  // Do not keep a worker debugger attached, which can prevent Chrome from stopping it.
-  const session = await target.createCDPSession();
-  try {
-    const result = await session.send('Runtime.evaluate', {
-      expression: `(${mockFetch.toString()})(${JSON.stringify(agent)})`
-    });
-    assert.equal(result.exceptionDetails, undefined);
-  } finally {
-    await session.detach();
-  }
-}
-
-const popup = (meet, text) => meet.evaluate(text => {
-  const button = document.createElement('button');
-  button.append(document.createTextNode('Mia'), document.createTextNode(text));
-  const announcement = document.createElement('div');
-  announcement.setAttribute('aria-live', 'polite');
-  announcement.textContent = 'Mia says this in chat: ' + text;
-  document.body.append(button, announcement);
-}, text);
-
-const openChat = (meet, history) => meet.evaluate(history => {
-  const panel = document.createElement('aside');
-  const rows = document.createElement('div');
-  rows.id = 'chat-rows';
-  for (const text of history) {
-    const row = document.createElement('div');
-    row.textContent = text;
-    rows.append(row);
-  }
-  const input = document.createElement('div');
-  input.id = 'chat-entry';
-  input.contentEditable = 'true';
-  input.setAttribute('role', 'textbox');
-  panel.append(rows, input);
-  document.body.append(panel);
-}, history);
-
-const chatRow = (meet, text) => meet.evaluate(text => {
-  const row = document.createElement('div');
-  row.textContent = text;
-  document.querySelector('#chat-rows').append(row);
-}, text);
 
 const clickCount = (run, selector = '#ready') => run.tab.$eval(selector, button => Number(button.dataset.clicks ?? 0));
 const settleMeet = (ms = 200) => new Promise(resolve => setTimeout(resolve, ms));
@@ -2148,7 +1820,7 @@ test('Record and Run tabs isolate controls, preserve state, and keep the open Me
     await panel.click('#show-run');
     assert.equal(await focused(), 'show-run');
     await tab.bringToFront();
-    await run.press('run-start');
+    await run.start();
     await run.status('Finished');
     assert.equal(await clickCount(run), 2);
 
@@ -2175,11 +1847,6 @@ test('Record and Run tabs isolate controls, preserve state, and keep the open Me
     assert.deepEqual(await panel.evaluate(() => globalThis.modeWrites), []);
     assert.equal(await panel.$eval('#confirm', dialog => dialog.open), false);
     await panel.select('#meet-source', 'open');
-    await chooseLocation(panel, 'meeting');
-    assert.equal(await panel.$eval('#run-meeting', node => node.hidden), false);
-    assert.equal(await panel.$eval('#meet-listen', node => node.hidden), true);
-    await chooseLocation(panel, 'local');
-    assert.equal(await panel.$eval('#meet-share', node => node.hidden), false);
     await panel.waitForSelector('#meet-send:enabled', storedStep);
     await run.press('meet-send');
     await panel.waitForSelector('#confirm[open]', storedStep);
@@ -2213,7 +1880,6 @@ test('Record and Run tabs isolate controls, preserve state, and keep the open Me
     assert.match(created.idempotency, /^[0-9a-f-]{36}$/);
     assert.equal((await botCalls(run)).length, 1);
     assert.equal(await panel.$eval('#meet-send', button => button.disabled), true);
-    assert.equal(await panel.evaluate(async () => (await chrome.storage.session.get('meetListening')).meetListening), undefined);
     await run.press('meet-refresh');
     await waitPanelText(panel, '#meet-launch-error', 'Could not confirm Mia’s current status. Try again.');
     await waitPanelText(panel, '#meet-launch-status', sentMessage);
@@ -2257,7 +1923,10 @@ test('pasted Meet source is explicit, prevents concurrent create, and retries an
     assert.equal(await panel.$eval('#meet-send', button => button.disabled), true);
     await panel.select('#meet-source', 'link');
     await changeMeetLink(panel, 'https://meet.google.com/landing');
-    await waitPanelText(panel, '#meet-target', 'Enter a Google Meet, Zoom, or Microsoft Teams link with a meeting code.');
+    await waitPanelText(panel, '#meet-target', 'Enter a Google Meet link with a meeting code.');
+    assert.equal(await panel.$eval('#meet-send', button => button.disabled), true);
+    await changeMeetLink(panel, 'https://zoom.us/j/87150426398');
+    await waitPanelText(panel, '#meet-target', "MIA's browser joins Google Meet only.");
     assert.equal(await panel.$eval('#meet-send', button => button.disabled), true);
     const pasted = room.toUpperCase() + '/?authuser=2#fragment';
     await changeMeetLink(panel, pasted);
@@ -2318,272 +1987,6 @@ test('pasted Meet source is explicit, prevents concurrent create, and retries an
     assert.doesNotMatch(await panel.$eval('body', body => body.innerText), /private provider error|Hidden transport error/);
   });
 
-test('a Meet popup starts the demo once, even if the chat history and a duplicate row appear', { timeout: 45_000 }, async t => {
-  const run = await setupMeetListener(t, { checkSetup: true });
-  if (!run) return;
-  await popup(run.meet, 'run local-runner');
-  await run.status('Finished');
-  assert.equal(await clickCount(run), 1);
-  assert.equal(run.meet.url(), meetingUrl);
-  await openChat(run.meet, ['run local-runner']);
-  await settleMeet(1_100);
-  await chatRow(run.meet, 'run local-runner');
-  await settleMeet();
-  assert.equal(await clickCount(run), 1);
-});
-
-test('clears the listening setup warning after selecting another agent', { timeout: 45_000 }, async t => {
-  const run = await setupRunner(t, [{ type: 'say', text: 'Fixture walkthrough' }], () => '<title>Demo fixture</title>',
-    { otherAgents: [{ AgentConfigID: 'other-agent', AgentName: 'Other fixture', Agent: { playbooks: [] } }] });
-  if (!run) return;
-  await run.press('meet-listen');
-  await waitPanelText(run.panel, '#meet-notice', 'Set up this agent for my browser first.');
-  await run.panel.select('#run-agent', 'other-agent');
-  assert.equal(await run.panel.$eval('#meet-notice', node => node.textContent), '');
-});
-
-const teamsLink = 'https://teams.microsoft.com/l/meetup-join/19%3ameeting_NjQ4ZGQ3YTEtZmFrZS1maXh0dXJl%40thread.v2/0' +
-  '?context=' + encodeURIComponent(JSON.stringify({ Tid: '11111111-2222-3333-4444-555555555555' }));
-// Matches the live Teams client: the Leave button sits in the top document's "Calling controls" group.
-const addTeamsCallControls = page => page.evaluate(() => {
-  const group = document.createElement('div');
-  group.id = 'horizontalEnd';
-  group.setAttribute('role', 'group');
-  group.setAttribute('aria-label', 'Calling controls');
-  const leave = document.createElement('button');
-  leave.id = 'hangup-button';
-  leave.textContent = 'Leave';
-  group.append(leave);
-  document.body.append(group);
-});
-// Fires the listening check now instead of waiting for the one-minute alarm.
-const checkListeningNow = run => launchWorker(run, () => chrome.alarms.create('meet-listen-check', { when: Date.now() }));
-const backdateListener = (run, field, ms) => run.panel.evaluate(async (field, ms) => {
-  const { meetListening } = await chrome.storage.session.get('meetListening');
-  await chrome.storage.session.set({ meetListening: { ...meetListening, [field]: Date.now() - ms } });
-}, field, ms);
-
-test('Teams commands run only in the meeting, and listening stops after leaving it', { timeout: 45_000 }, async t => {
-  const run = await setupMeetListener(t, { url: teamsLink });
-  if (!run) return;
-  await openChat(run.meet, []);
-  await settleMeet(400);
-  await chatRow(run.meet, 'run local-runner');
-  await run.status('Finished');
-  assert.equal(await clickCount(run), 1);
-  // After the call, the tab stays in the Teams client on a plain chat page: same text, no run.
-  await run.meet.evaluate(() => history.pushState(null, '', '/v2/'));
-  await settleMeet();
-  await chatRow(run.meet, 'run other');
-  await settleMeet(1_500);
-  assert.equal(await clickCount(run, '#other'), 0);
-  assert.equal(await run.panel.$eval('#meet-status', node => node.textContent), 'Listening on Demo fixture.');
-  // A recent meeting check keeps listening through a brief re-render; past the grace period it stops.
-  await checkListeningNow(run);
-  await settleMeet(1_000);
-  assert.equal(await run.panel.$eval('#meet-status', node => node.textContent), 'Listening on Demo fixture.');
-  await backdateListener(run, 'meetingSeenAt', 61_000);
-  await checkListeningNow(run);
-  await waitPanelText(run.panel, '#meet-notice', 'Stopped listening because the meeting tab left the meeting.');
-});
-
-test('a Teams command does not run when the call ends during the agent lookup', { timeout: 45_000 }, async t => {
-  const run = await setupMeetListener(t, { url: teamsLink });
-  if (!run) return;
-  // Hold the worker's agent lookup until the test has left the call.
-  await launchWorker(run, () => {
-    const answer = globalThis.fetch;
-    const gate = new Promise(resolve => { globalThis.releaseAgent = resolve; });
-    globalThis.agentAsked = false;
-    globalThis.fetch = async (...args) => { globalThis.agentAsked = true; await gate; return answer(...args); };
-  });
-  await openChat(run.meet, []);
-  await settleMeet(400);
-  await chatRow(run.meet, 'run local-runner');
-  for (let tries = 0; !await launchWorker(run, () => globalThis.agentAsked); tries++) {
-    assert.ok(tries < 100, 'The command never looked up the agent.');
-    await settleMeet(100);
-  }
-  await run.meet.evaluate(() => history.pushState(null, '', '/v2/'));
-  await settleMeet();
-  await launchWorker(run, () => globalThis.releaseAgent());
-  await waitPanelText(run.panel, '#meet-notice', 'Ignored: the meeting ended before the walkthrough could start.');
-  assert.equal(await clickCount(run), 0);
-});
-
-test('Listen refuses a Teams tab that is not in the meeting', { timeout: 45_000 }, async t => {
-  const run = await setupMeetListener(t, { url: teamsLink });
-  if (!run) return;
-  await run.press('meet-listen');
-  await waitPanelText(run.panel, '#meet-notice', 'Stopped listening.');
-  // With a pasted link, a Teams tab on a plain chat page must not count as the meeting tab.
-  await run.panel.select('#meet-source', 'link');
-  await changeMeetLink(run.panel, teamsLink);
-  await run.meet.evaluate(() => history.pushState(null, '', '/v2/'));
-  await run.tab.bringToFront();
-  await run.press('meet-listen');
-  await waitPanelText(run.panel, '#meet-notice', 'Join the Teams meeting in that tab before listening.');
-  await addTeamsCallControls(run.meet);
-  await run.tab.bringToFront();
-  await run.press('meet-listen');
-  await waitPanelText(run.panel, '#meet-status', 'Listening on Demo fixture.');
-});
-
-test('listening stops after 3 hours without a meeting command', { timeout: 45_000 }, async t => {
-  const run = await setupMeetListener(t);
-  if (!run) return;
-  await backdateListener(run, 'lastCommandAt', 3 * 60 * 60_000 + 1_000);
-  await checkListeningNow(run);
-  await waitPanelText(run.panel, '#meet-notice', 'Stopped listening after 3 hours without a meeting command.');
-});
-for (const { platform, url, target, inApp } of [
-  { platform: 'Zoom', url: 'https://app.zoom.us/wc/87150426398/join?pwd=fixturepass&fromPWA=1',
-    target: 'Zoom: https://zoom.us/j/87150426398', inApp: '/wc/87150426398/join?pwd=fixturepass' },
-  { platform: 'Microsoft Teams', url: teamsLink,
-    target: 'Microsoft Teams: https://teams.microsoft.com/l/meetup-join/19%3Ameeting_NjQ4ZGQ3YTEtZmFrZS1maXh0dXJl%40thread.v2/0',
-    inApp: '/v2/meet/meet-now' }
-]) {
-  test(`${platform} web client chat starts the demo and its tab is never used as the demo`, { timeout: 45_000 }, async t => {
-    const run = await setupMeetListener(t, { url });
-    if (!run) return;
-    // The passcode is sent to MeetStream but never shown in the panel.
-    await waitPanelText(run.panel, '#meet-target', target);
-    assert.equal(await run.panel.$eval('#check-share', node => node.textContent),
-      `In ${platform}: Share screen, choose Tab, then the demo tab.`);
-    assert.equal(await run.panel.$eval('#run-from-meet', node => node.textContent), 'Run from a meeting');
-    await openChat(run.meet, ['run other']);
-    await settleMeet(400);
-    await chatRow(run.meet, 'run local-runner');
-    await run.status('Finished');
-    assert.equal(await clickCount(run), 1);
-    assert.equal(await clickCount(run, '#other'), 0);
-    // The web client changes its URL in place after joining. The listener stays attached to the same meeting.
-    // Without the meeting id in the URL, Teams counts as in the meeting while its call controls are shown.
-    if (platform === 'Microsoft Teams') await addTeamsCallControls(run.meet);
-    await run.meet.evaluate(path => history.pushState(null, '', path), inApp);
-    await settleMeet();
-    await chatRow(run.meet, 'run other');
-    // The previous run already shows Finished, so wait for this run's click instead.
-    await run.tab.waitForFunction(() => document.getElementById('other').dataset.clicks === '1', { polling: 100 });
-    await run.status('Finished');
-    assert.equal(await clickCount(run, '#other'), 1);
-    assert.equal(await run.panel.$eval('#meet-status', node => node.textContent), 'Listening on Demo fixture.');
-    await run.meet.bringToFront();
-    await run.press('meet-listen');
-    await waitPanelText(run.panel, '#meet-notice', 'Stopped listening.');
-    await run.press('meet-listen');
-    await waitPanelText(run.panel, '#meet-notice', meetingWarning);
-    assert.equal(await run.panel.$eval('#meet-mia-browser-note', node => node.hidden), true);
-    await run.panel.$eval('input[name="run-location"][value="meeting"]', input => input.click());
-    assert.equal(await run.panel.$eval('#meet-mia-browser-note', node => node.hidden), false);
-    assert.equal(await run.panel.$eval('#meet-send', node => node.disabled), true);
-  });
-}
-
-test('Zoom chat in a late same-origin iframe starts one run; a cross-origin iframe is ignored', { timeout: 45_000 }, async t => {
-  const run = await setupMeetListener(t, { url: 'https://app.zoom.us/wc/87150426398/join?pwd=fixturepass' });
-  if (!run) return;
-  const addFrame = src => run.meet.evaluate(src => new Promise(resolve => setTimeout(() => {
-    const frame = document.createElement('iframe');
-    frame.src = src;
-    frame.onload = resolve;
-    document.body.append(frame);
-  }, 300)), src);
-  // The web client creates the meeting iframe after joining, so the listener must attach late.
-  await addFrame('/wc/87150426398/join?ref_from=launch&from=pwa');
-  // A cross-origin frame, even on another meeting platform's origin, is never attached.
-  await addFrame('https://meet.google.com/cross-origin-chat');
-  const zoomFrame = run.meet.frames().find(frame => frame.url().includes('ref_from=launch'));
-  const crossFrame = run.meet.frames().find(frame => frame.url().includes('cross-origin-chat'));
-  await settleMeet(500);
-  await openChat(crossFrame, []);
-  await openChat(zoomFrame, []);
-  await settleMeet(400);
-  await chatRow(crossFrame, 'run other');
-  await chatRow(zoomFrame, 'run local-runner');
-  await run.status('Finished');
-  assert.equal(await clickCount(run), 1);
-  // The same command seen again, in another frame within 10 seconds, does not run twice.
-  await openChat(run.meet, []);
-  await settleMeet(400);
-  await chatRow(run.meet, 'run local-runner');
-  await chatRow(zoomFrame, 'run local-runner');
-  await settleMeet(500);
-  assert.equal(await clickCount(run), 1);
-  assert.equal(await clickCount(run, '#other'), 0);
-  await run.press('meet-listen');
-  await waitPanelText(run.panel, '#meet-notice', 'Stopped listening.');
-  await chatRow(zoomFrame, 'run other');
-  await settleMeet(500);
-  assert.equal(await clickCount(run, '#other'), 0);
-});
-
-for (const listenFrom of ['blank', 'meet']) {
-  test(`Listen from a ${listenFrom === 'blank' ? 'non-web' : 'meeting'} tab opens the playbook's website as the demo tab`,
-    { timeout: 45_000 }, async t => {
-      const run = await setupMeetListener(t, { listenFrom });
-      if (!run) return;
-      const pages = await run.browser.pages();
-      const demo = pages.find(page => page !== run.tab && page.url() === run.base + '/');
-      assert.ok(demo, 'a demo tab was opened at the start website');
-      assert.equal(run.meet.url(), meetingUrl);
-      assert.deepEqual(await run.panel.evaluate(async () => {
-        const { meetListening } = await chrome.storage.session.get('meetListening');
-        const demo = await chrome.tabs.get(meetListening.demoTabId);
-        return [demo.url.endsWith('/'), meetListening.demoTabId === meetListening.meetTabId];
-      }), [true, false]);
-      await popup(run.meet, 'run local-runner');
-      await run.status('Finished');
-      assert.equal(await demo.$eval('#ready', button => button.dataset.clicks), '1');
-    });
-}
-
-test('a failed Listen closes the demo tab it opened', { timeout: 45_000 }, async t => {
-  const run = await setupMeetListener(t, { listenFrom: 'blank' });
-  if (!run) return;
-  await run.press('meet-listen');
-  await waitPanelText(run.panel, '#meet-notice', 'Stopped listening.');
-  for (const page of await run.browser.pages()) if (page.url().startsWith(run.base)) await page.close();
-  await launchWorker(run, () => {
-    const executeScript = chrome.scripting.executeScript.bind(chrome.scripting);
-    chrome.scripting.executeScript = options => options.files?.includes('lib/meet.js')
-      ? Promise.reject(new Error('Fixture injection failure')) : executeScript(options);
-  });
-  await run.tab.bringToFront();
-  await run.press('meet-listen');
-  await waitPanelText(run.panel, '#meet-notice', 'Could not listen in the meeting tab.');
-  await run.panel.waitForFunction(async base => !(await chrome.tabs.query({})).some(tab => tab.url?.startsWith(base)),
-    { polling: 100 }, run.base);
-});
-
-test('Listen and Run keep their errors when the playbook has no start website', { timeout: 45_000 }, async t => {
-  const run = await setupMeetListener(t);
-  if (!run) return;
-  await run.press('meet-listen');
-  await waitPanelText(run.panel, '#meet-notice', 'Stopped listening.');
-  await run.tab.goto('about:blank');
-  await run.tab.bringToFront();
-  await run.press('meet-listen');
-  await waitPanelText(run.panel, '#meet-notice', 'Open the HTTP or HTTPS tab you want to share.');
-  assert.equal((await run.browser.pages()).filter(page => page.url().startsWith(run.base)).length, 0);
-  await run.press('run-start');
-  await run.status('Open an HTTP or HTTPS page to run a playbook.');
-});
-
-test('Run with a non-web tab in front opens the playbook website in a new tab', { timeout: 45_000 }, async t => {
-  const run = await setupRunner(t, [{ type: 'open', url: '/start' }, { type: 'click', selector: '#go' }],
-    () => '<title>Start fixture</title><button id="go" onclick="this.dataset.hit = \'yes\'">Go</button>');
-  if (!run) return;
-  await run.tab.goto('about:blank');
-  await run.tab.bringToFront();
-  await run.press('run-start');
-  await run.status('Finished');
-  const started = (await run.browser.pages()).find(page => page.url() === run.base + '/start');
-  assert.ok(started, 'the run opened its website in a new tab');
-  assert.equal(await started.$eval('#go', button => button.dataset.hit), 'yes');
-  assert.equal(run.tab.url(), 'about:blank');
-});
-
 const savedAgent = panel => panel.evaluate(async () =>
   (await (await fetch('https://api.meetstream.ai/api/v1/mia', { method: 'GET' })).json()).agent_configs[0]);
 
@@ -2595,8 +1998,6 @@ test('Pace Mia between steps writes, reads back and removes the pacing line in t
   const { panel } = run;
   await panel.bringToFront();
   await run.press('run-from-meet');
-  assert.equal(await panel.$eval('#mia-pacing', node => node.hidden), true, 'hidden for My browser');
-  await panel.$eval('input[name="run-location"][value="meeting"]', input => input.click());
   await panel.waitForSelector('#mia-pacing', { visible: true });
   assert.equal(await panel.$eval('#mia-pacing-seconds', input => input.value), '0');
   assert.equal(await panel.$eval('#mia-pacing-apply', button => button.disabled), true);
@@ -2687,277 +2088,10 @@ test('Start website edits only the first step of an agent playbook, after confir
     [{ type: 'open', url: 'https://example.test/other-start' }, { type: 'click', selector: '#other' }]);
 });
 
-test('a run started during a slow agent Start website save waits until the save ends', { timeout: 45_000 }, async t => {
-  const run = await setupRunner(t, [{ type: 'open', url: '/start' }, { type: 'click', selector: '#go' }],
-    () => '<title>Start fixture</title><button id="go">Go</button>', { allowSetup: true });
-  if (!run) return;
-  const { panel, tab, base } = run;
-  // Hold the agent PUT open and log when it and the run start finish.
-  await panel.evaluate(() => {
-    const answer = globalThis.fetch;
-    globalThis.order = [];
-    globalThis.fetch = async (url, options) => {
-      if (options?.method !== 'PUT') return answer(url, options);
-      order.push('put');
-      await new Promise(resolve => { globalThis.releasePut = resolve; });
-      const response = await answer(url, options);
-      order.push('put done');
-      return response;
-    };
-  });
-  await panel.bringToFront();
-  await panel.$eval('#start-url', input => {
-    input.value = 'https://example.test/new-start';
-    input.dispatchEvent(new Event('input'));
-  });
-  await run.press('start-save');
-  await panel.waitForSelector('#confirm[open]');
-  await panel.$eval('#confirm-action', button => button.click());
-  await panel.waitForFunction(() => globalThis.releasePut, storedStep);
-  // A forced start, as from a second panel: the worker must not begin it mid-save.
-  await tab.bringToFront();
-  await panel.evaluate(playbook => {
-    chrome.runtime.sendMessage({ kind: 'runner.start', playbook }).then(reply => order.push('run ' + JSON.stringify(reply)));
-  }, { name: 'local-runner', description: 'Offline runner test', steps: [{ type: 'open', url: base + '/start' }, { type: 'click', selector: '#go' }] });
-  await settleMeet(1_000);
-  assert.deepEqual(await panel.evaluate(() => order), ['put']);
-  assert.equal(await panel.evaluate(async () => (await chrome.storage.session.get('runner')).runner?.status), undefined);
-  await panel.evaluate(() => globalThis.releasePut());
-  await waitPanelText(panel, '#start-url-status', 'Start website saved.');
-  await panel.waitForFunction(() => order.length === 3, storedStep);
-  assert.deepEqual(await panel.evaluate(() => order), ['put', 'put done', 'run {"ok":true}']);
-  await run.status('Finished');
-  assert.equal((await savedAgent(panel)).Agent.playbooks[0].steps[0].url, 'https://example.test/new-start');
-});
-
-test('Start website saves a My Browser route locally and is locked while a run is active', { timeout: 45_000 }, async t => {
-  const run = await setupRunner(t, [{ type: 'click', selector: '#slow' }],
-    () => '<title>Route fixture</title><p>No target here</p>');
-  if (!run) return;
-  const { panel } = run;
-  const route = { name: 'route-fixture', description: 'Local route',
-    steps: [{ type: 'open', tab: 0, url: run.base + '/route' },
-      { type: 'open_tab', tab: 0, child: 1, url: run.base + '/child', selector: '#child' }, { type: 'click', tab: 1, selector: '#x' }] };
-  await panel.evaluate(route => chrome.storage.local.set({ localPlaybookRoutes: [route] }), route);
-  await panel.waitForSelector('#run-playbook option[value="local:route-fixture"]');
-  await panel.select('#run-playbook', 'local:route-fixture');
-  assert.equal(await panel.$eval('#start-url', input => input.value), run.base + '/route');
-  await panel.$eval('#start-url', input => {
-    input.value = 'https://example.test/route-start';
-    input.dispatchEvent(new Event('input'));
-  });
-  await run.press('start-save');
-  await waitPanelText(panel, '#start-url-status', 'Start website saved.');
-  const [saved] = await panel.evaluate(async () => (await chrome.storage.local.get('localPlaybookRoutes')).localPlaybookRoutes);
-  assert.deepEqual(saved, { ...route, steps: [{ type: 'open', tab: 0, url: 'https://example.test/route-start' }, ...route.steps.slice(1)] });
-  // While a run is active the field and button are locked.
-  await panel.select('#run-playbook', '0');
-  await run.tab.bringToFront();
-  await run.press('run-start');
-  await panel.waitForFunction(async () => (await chrome.storage.session.get('runner')).runner?.status === 'running', { polling: 100 });
-  assert.deepEqual(await panel.$eval('#start-url', input => input.disabled), true);
-  assert.deepEqual(await panel.$eval('#start-save', button => button.disabled), true);
-  // A forced click past the disabled controls is still refused, and the route stays as saved.
-  await panel.evaluate(() => {
-    const picker = document.getElementById('run-playbook');
-    picker.value = 'local:route-fixture';
-    picker.dispatchEvent(new Event('change'));
-    const input = document.getElementById('start-url');
-    input.value = 'https://example.test/forced';
-    input.dispatchEvent(new Event('input'));
-    const button = document.getElementById('start-save');
-    button.disabled = false;
-    button.click();
-  });
-  await waitPanelText(panel, '#start-url-status', 'Stop the walkthrough and meeting listening before changing the start website.');
-  assert.deepEqual((await panel.evaluate(async () => (await chrome.storage.local.get('localPlaybookRoutes')).localPlaybookRoutes))[0],
-    { ...route, steps: [{ type: 'open', tab: 0, url: 'https://example.test/route-start' }, ...route.steps.slice(1)] });
-});
-
-test('a link recorded after a secret matches its opened tab with the same URL stripping', { timeout: 45_000 }, async t => {
-  const run = await setupRunner(t, [{ type: 'say', text: 'Unused' }], url => url.startsWith('/child')
-    ? '<title>Child</title><button id="x" onclick="this.dataset.clicks = 1">X</button>'
-    : '<title>Route</title><a id="child" href="/child?view=summary" target="_blank">Summary</a>');
-  if (!run) return;
-  const { panel } = run;
-  // After a one-time code, recording kept only the link's path; the live link still has its query.
-  const route = { name: 'secret-route', description: 'Local route', steps: [
-    { type: 'open', tab: 0, url: run.base + '/route' },
-    { type: 'open_tab', tab: 0, child: 1, url: run.base + '/child', selector: '#child', afterSecret: true },
-    { type: 'click', tab: 1, selector: '#x' }] };
-  await panel.evaluate(route => chrome.storage.local.set({ localPlaybookRoutes: [route] }), route);
-  await panel.waitForSelector('#run-playbook option[value="local:secret-route"]');
-  await panel.select('#run-playbook', 'local:secret-route');
-  await run.tab.bringToFront();
-  await run.press('run-start');
-  await run.status('Finished');
-});
-
-test('listening for a pasted room requires that room to be open', { timeout: 45_000 }, async t => {
-  const run = await setupMeetListener(t);
-  if (!run) return;
-  await run.press('meet-listen');
-  await waitPanelText(run.panel, '#meet-notice', 'Stopped listening.');
-  await run.panel.select('#meet-source', 'link');
-  await changeMeetLink(run.panel, 'https://meet.google.com/qwe-rtyu-iop');
-  await run.tab.bringToFront();
-  await run.press('meet-listen');
-  await waitPanelText(run.panel, '#meet-notice', 'Open the selected meeting in a tab before listening.');
-  await popup(run.meet, 'run local-runner');
-  await settleMeet();
-  assert.equal(await clickCount(run), 0);
-  assert.equal(run.meet.url(), meetingUrl);
-});
-
-test('a new senderless Meet row starts the demo while old messages, unknown names and drafts are ignored',
-  { timeout: 45_000 }, async t => {
-    const run = await setupMeetListener(t, { prepare: meet => popup(meet, 'run local-runner') });
-    if (!run) return;
-    await openChat(run.meet, ['Mia 10:00', 'run local-runner']);
-    await settleMeet(1_100);
-    await run.meet.$eval('#chat-rows', rows => rows.prepend(rows.lastElementChild));
-    await chatRow(run.meet, 'run unknown');
-    await chatRow(run.meet, 'please run local-runner');
-    await run.meet.type('#chat-entry', 'run local-runner');
-    await run.meet.$eval('#chat-entry', node => { node.textContent = 'run local-runner'; });
-    await settleMeet();
-    assert.equal(await clickCount(run), 0);
-    assert.equal(await run.panel.$eval('#run-status', node => node.textContent), '');
-    await chatRow(run.meet, 'run local-runner');
-    await run.status('Finished');
-    assert.equal(await clickCount(run), 1);
-  });
-
-test('participant names, video tiles and captions do not start a playbook; chat still does', { timeout: 45_000 }, async t => {
-  const run = await setupMeetListener(t);
-  if (!run) return;
-  await run.meet.evaluate(() => {
-    const regions = [
-      ['div', { role: 'list', 'aria-label': 'Participants' }],
-      ['div', { 'aria-label': 'People' }],
-      ['div', { 'data-participant-id': 'guest' }],
-      ['div', { 'data-tid': 'roster-list' }],
-      ['div', { class: 'participants-section-container' }],
-      ['div', { class: 'video-avatar__avatar' }],
-      ['div', { 'aria-label': 'Captions' }],
-      ['div', { 'data-tid': 'closed-caption-renderer' }]
-    ];
-    for (const [tag, attributes] of regions) {
-      const region = document.createElement(tag);
-      for (const [name, value] of Object.entries(attributes)) region.setAttribute(name, value);
-      const label = document.createElement('span');
-      label.textContent = 'run local-runner';
-      region.append(label);
-      document.body.append(region);
-    }
-  });
-  await settleMeet(1_500);
-  assert.equal(await clickCount(run), 0);
-  await popup(run.meet, 'run local-runner');
-  await run.status('Finished');
-  assert.equal(await clickCount(run), 1);
-});
-
-test('accepts a fresh Meet command 500ms after the chat composer appears', { timeout: 45_000 }, async t => {
-  const run = await setupMeetListener(t);
-  if (!run) return;
-  await openChat(run.meet, ['run other']);
-  await settleMeet(500);
-  await chatRow(run.meet, 'run local-runner');
-  await run.status('Finished');
-  assert.equal(await clickCount(run), 1);
-  assert.equal(await clickCount(run, '#other'), 0);
-});
-
-test('ignores a second Meet command while a walkthrough is running', { timeout: 45_000 }, async t => {
-  const run = await setupMeetListener(t, { waitForTarget: true });
-  if (!run) return;
-  await popup(run.meet, 'run local-runner');
-  await run.status('Step 1 of 2: Wait for #unblock');
-  assert.equal(await run.panel.$eval('#run-status', node => getComputedStyle(node, '::before').content), '""');
-  await popup(run.meet, 'run other');
-  await run.panel.waitForFunction(() => document.querySelector('#meet-notice').textContent ===
-    'Ignored: a walkthrough is already running.', storedStep);
-  await run.tab.evaluate(() => {
-    const target = document.createElement('p');
-    target.id = 'unblock';
-    target.textContent = 'Target ready';
-    document.body.append(target);
-  });
-  await run.status('Finished');
-  assert.equal(await clickCount(run), 1);
-  assert.equal(await clickCount(run, '#other'), 0);
-});
-
-test('uses the fresh saved playbook when Meet starts a walkthrough', { timeout: 45_000 }, async t => {
-  const run = await setupMeetListener(t);
-  if (!run) return;
-  run.fixtureAgent.Agent.playbooks[0].steps = [{ type: 'click', selector: '#other' }];
-  await setMeetingFixtureAgent(run, run.fixtureAgent);
-  await popup(run.meet, 'run local-runner');
-  await run.status('Finished');
-  assert.equal(await clickCount(run, '#other'), 1);
-  assert.equal(await clickCount(run), 0);
-});
-
-test('runs a My Browser playbook from a Meet command, starting in the shared demo tab', { timeout: 45_000 }, async t => {
-  const run = await setupMeetListener(t, { routes: url => [{ name: 'local-tour', description: 'Multi-tab fixture tour', steps: [
-    { type: 'open', url, tab: 0 },
-    { type: 'open_tab', child: 1, url: new URL('?child', url).href, selector: '#child', tab: 0 },
-    { type: 'click', selector: '#other', tab: 1 },
-    { type: 'switch_tab', tab: 0 },
-    { type: 'click', selector: '#ready', tab: 0 }
-  ] }] });
-  if (!run) return;
-  assert.match(run.fixtureAgent.Model.system_prompt, /^local-tour: Multi-tab fixture tour$/m);
-  const pagesBefore = (await run.browser.pages()).length;
-  await popup(run.meet, 'run local-tour');
-  await run.status('Finished');
-  assert.equal(await clickCount(run), 1);
-  const pages = await run.browser.pages();
-  assert.equal(pages.length, pagesBefore + 1);
-  const child = pages.find(page => new URL(page.url()).search === '?child');
-  assert.equal(await child.$eval('#other', button => Number(button.dataset.clicks ?? 0)), 1);
-});
-
-for (const { title, change, notice } of [
-  { title: 'the saved playbook was removed', change: agent => {
-    agent.Agent.playbooks.shift();
-    return agent;
-  }, notice: 'Ignored: local-runner is no longer saved.' },
-  { title: 'the local setup is stale', change: agent => {
-    agent.Model.system_prompt = 'Changed prompt';
-    return agent;
-  }, notice: 'Set up this agent for my browser again.' },
-  { title: 'the API read fails', change: () => null, notice: 'Could not check the agent; nothing ran.' }
-]) {
-  test(`refuses the Meet command when ${title}`, { timeout: 45_000 }, async t => {
-    const run = await setupMeetListener(t);
-    if (!run) return;
-    await setMeetingFixtureAgent(run, change(run.fixtureAgent));
-    await popup(run.meet, 'run local-runner');
-    await waitPanelText(run.panel, '#meet-notice', notice);
-    assert.equal(await clickCount(run), 0);
-  });
-}
-
-test('refuses a Meet command whose name moved from an agent to a local playbook while listening', { timeout: 45_000 }, async t => {
-  const run = await setupMeetListener(t);
-  if (!run) return;
-  const agent = run.fixtureAgent;
-  agent.Agent.playbooks.shift();
-  await setMeetingFixtureAgent(run, agent);
-  await run.panel.evaluate(() => chrome.storage.local.set({ localPlaybookRoutes: [{ name: 'local-runner', description: '', steps: [
-    { type: 'open', url: 'https://example.com/', tab: 0 }] }] }));
-  await popup(run.meet, 'run local-runner');
-  await waitPanelText(run.panel, '#meet-notice',
-    'Ignored: local-runner changed between a local and an agent playbook. Stop and start listening again.');
-  assert.equal(await clickCount(run), 0);
-});
-
 test('Meet flow opens one step at a time and checks admission automatically', { timeout: 45_000 }, async t => {
   const run = await setupRunner(t, [{ type: 'click', selector: '#ready' }],
-    () => '<title>Demo fixture</title><button id="ready">Ready</button>', { allowSetup: true });
+    () => '<title>Demo fixture</title><button id="ready">Ready</button>', { allowSetup: true, systemPrompt:
+      'Keep this prompt.\n\n[browser-playbook-recorder:my-browser]\nrun <name>\n[/browser-playbook-recorder:my-browser]' });
   if (!run) return;
   const { panel } = run;
   const meet = await run.browser.newPage();
@@ -2977,9 +2111,10 @@ test('Meet flow opens one step at a time and checks admission automatically', { 
   await panel.waitForSelector('#confirm[open]', storedStep);
   await panel.bringToFront();
   await panel.click('#confirm-action');
-  await waitPanelText(panel, '#setup-run-status', 'Agent set up for my browser.');
+  await waitPanelText(panel, '#setup-run-status', "Agent set up for MIA's browser.");
+  assert.equal((await savedAgent(panel)).Model.system_prompt, 'Keep this prompt.');
   assert.deepEqual(await states(), ['done', 'done', 'current', 'locked']);
-  assert.equal(await summary(0), 'My browser · agent set up');
+  assert.equal(await summary(0), "MIA's browser · agent ready");
   assert.equal(await summary(1), meetingUrl.replace('https://', '') + ' (open tab)');
   await change(0);
   assert.deepEqual(await open(), [true, false, true, false]);
@@ -2989,7 +2124,8 @@ test('Meet flow opens one step at a time and checks admission automatically', { 
   await run.press('meet-here');
   assert.deepEqual(await states(), ['done', 'done', 'done', 'current']);
   assert.equal(await summary(2), 'Mia is already in the meeting');
-  assert.equal(await panel.$eval('#check-share', node => node.textContent), 'In Google Meet: Share screen, choose Tab, then the demo tab.');
+  await waitPanelText(panel, '#meet-ask', 'Now ask Mia to show it. She can run: local-runner');
+  assert.equal(await panel.$eval('#meet-ask', node => node.hidden), false);
 
   await mockBotRequests(run, [mockCreated], [{ code: 200, body: { bot_id: 'fixture-bot', status: 'InMeeting' } }]);
   await change(2);
@@ -3016,7 +2152,6 @@ test('another agent’s admitted bot does not mark the selected agent ready in t
     status: 'admitted', botId: 'fixture-bot', agentId: 'fixture-agent', intent: 'fixture-intent' } }), meetingUrl);
   await mockBotRequests(run, [], [{ code: 200, body: { bot_id: 'fixture-bot', status: 'InMeeting' } }]);
   await press('run-from-meet');
-  await chooseLocation(panel, 'meeting');
   await panel.select('#meet-source', 'link');
   await changeMeetLink(panel, meetingUrl);
   const bring = '.meet-step[aria-labelledby="meet-step-send"]';
@@ -3070,7 +2205,6 @@ test('Meet status checks stop while hidden and unlock Bring Mia in when she is r
   assert.deepEqual(await botCalls(run), []);
 
   await press('run-from-meet');
-  await chooseLocation(panel, 'meeting');
   await panel.select('#meet-source', 'link');
   await changeMeetLink(panel, meetingUrl);
   await waitPanelText(panel, '#meet-launch-status', 'In meeting');
@@ -3104,214 +2238,6 @@ test('Meet status checks stop while hidden and unlock Bring Mia in when she is r
   assert.deepEqual((await botCalls(run)).map(call => call.method), ['GET', 'GET']);
 });
 
-test('Stop listening disarms the Meet tab and allows setup for MIA’s browser', { timeout: 45_000 }, async t => {
-  const run = await setupMeetListener(t);
-  if (!run) return;
-  await run.press('meet-listen');
-  await run.panel.waitForFunction(() => document.querySelector('#meet-notice').textContent === 'Stopped listening.', storedStep);
-  await popup(run.meet, 'run local-runner');
-  await settleMeet();
-  assert.equal(await clickCount(run), 0);
-  await chooseLocation(run.panel, 'meeting');
-  assert.equal(await run.panel.$eval('#setup-run-agent', node => node.textContent), "Set up agent for MIA's browser");
-  await run.press('setup-run-agent');
-  await run.panel.waitForSelector('#confirm[open]');
-  await run.panel.bringToFront();
-  await run.panel.click('#confirm-action');
-  await run.panel.waitForFunction(() => document.querySelector('#setup-run-status').textContent ===
-    "Agent set up for MIA's browser.", storedStep);
-  assert.equal(await run.panel.$eval('#setup-run-agent', node => node.hidden), true);
-  assert.equal(await run.panel.$eval('#meet-send', node => node.getClientRects().length > 0), true);
-});
-
-test('keeps the Meet and demo pairing after an extension worker restart', { timeout: 45_000 }, async t => {
-  const run = await setupMeetListener(t);
-  if (!run) return;
-  const worker = await run.browser.waitForTarget(target => target.type() === 'service_worker' &&
-    target.url() === new URL('background.js', run.panel.url()).href, { timeout: 5_000 });
-  const session = await run.panel.createCDPSession();
-  await session.send('ServiceWorker.enable');
-  const stopped = new Promise((resolve, reject) => {
-    const timer = setTimeout(() => {
-      run.browser.off('targetdestroyed', onDestroyed);
-      reject(new Error('The extension worker did not stop.'));
-    }, 5_000);
-    function onDestroyed(target) {
-      if (target !== worker) return;
-      clearTimeout(timer);
-      run.browser.off('targetdestroyed', onDestroyed);
-      resolve();
-    }
-    run.browser.on('targetdestroyed', onDestroyed);
-  });
-  await Promise.all([stopped, session.send('ServiceWorker.stopAllWorkers')]);
-  await session.detach();
-  assert.deepEqual(await run.message('runner.stop'), { ok: true });
-  await setMeetingFixtureAgent(run, run.fixtureAgent);
-  await popup(run.meet, 'run local-runner');
-  await run.status('Finished');
-  assert.equal(await clickCount(run), 1);
-});
-
-test('stops listening when the Meet tab leaves the meeting or a paired tab closes', { timeout: 45_000 }, async t => {
-  const run = await setupMeetListener(t);
-  if (!run) return;
-  await run.meet.goto(run.base + '/away');
-  await waitPanelText(run.panel, '#meet-notice', 'Stopped listening because the meeting tab left the meeting.');
-  await run.meet.goto(meetingUrl);
-  await run.tab.bringToFront();
-  await run.press('meet-listen');
-  await waitPanelText(run.panel, '#meet-status', 'Listening on Demo fixture.');
-  await run.tab.close();
-  await waitPanelText(run.panel, '#meet-notice', 'Stopped listening because a paired tab closed.');
-});
-
-test('stops listening when the demo tab opens Meet or recording starts', { timeout: 45_000 }, async t => {
-  const run = await setupMeetListener(t);
-  if (!run) return;
-  await openMeetingFixture(run.tab);
-  await waitPanelText(run.panel, '#meet-notice', 'Stopped listening because the demo tab opened a meeting.');
-  await run.tab.goto(run.base);
-  await run.tab.bringToFront();
-  await run.press('meet-listen');
-  await waitPanelText(run.panel, '#meet-status', 'Listening on Demo fixture.');
-  assert.deepEqual(await run.message('recorder.start'), { ok: true });
-  await waitPanelText(run.panel, '#meet-notice', 'Stopped listening because recording started.');
-  await popup(run.meet, 'run local-runner');
-  await settleMeet();
-  assert.equal(await clickCount(run), 0);
-  assert.deepEqual(await run.message('recorder.stop'), { ok: true });
-});
-
-const presentationFixture = () => `
-  <button id="first" onclick="record('first')">First</button>
-  <button id="second" onclick="record('second')">Second</button>
-  <input id="field" oninput="record('input', this.value)" onchange="record('change', this.value)"
-    onkeydown="if (event.key === 'Enter') record('enter', this.value)">
-  <script>
-    window.events = [];
-    window.record = (type, value) => events.push([type, performance.now(), value]);
-    new MutationObserver(records => {
-      for (const { addedNodes, removedNodes } of records) {
-        for (const node of addedNodes) if (node.hasAttribute?.('data-playbook-highlight')) record('shown');
-        for (const node of removedNodes) if (node.hasAttribute?.('data-playbook-highlight')) record('removed');
-      }
-    }).observe(document.documentElement, { childList: true });
-  </script>`;
-
-test('presentation pacing defaults on, outlines targets, and types one character per input', { timeout: 45_000 }, async t => {
-  const run = await setupRunner(t, [
-    { type: 'click', selector: '#first' },
-    { type: 'type', selector: '#field', text: 'abc', submit: true }
-  ], presentationFixture, { useDefaultPacing: true });
-  if (!run) return;
-  const { panel, tab } = run;
-  assert.equal(await panel.$eval('#pacing-enabled', field => field.checked), true);
-  assert.equal(await panel.$eval('#pacing-seconds', field => field.valueAsNumber), 1.5);
-  await run.press('run-start');
-  await tab.waitForSelector('[data-playbook-highlight]');
-  assert.deepEqual(await tab.$eval('[data-playbook-highlight]', element => {
-    const style = getComputedStyle(element);
-    return [style.position, style.outlineWidth, style.outlineColor, style.pointerEvents];
-  }), ['fixed', '3px', 'rgb(249, 115, 22)', 'none']);
-  await run.status('Finished');
-  assert.equal(await tab.$('[data-playbook-highlight]'), null);
-  const events = await tab.evaluate(() => window.events);
-  assert.deepEqual(events.map(([type]) => type),
-    ['shown', 'first', 'removed', 'shown', 'removed', 'input', 'input', 'input', 'change', 'enter']);
-  assert.ok(events[1][1] - events[0][1] >= 550, 'the first outline stays visible for about 600 ms');
-  assert.ok(events[3][1] - events[1][1] >= 1_450, 'the next step begins after the configured pause');
-  assert.deepEqual(events.slice(-5).map(([type, , value]) => [type, value]),
-    [['input', 'a'], ['input', 'ab'], ['input', 'abc'], ['change', 'abc'], ['enter', 'abc']]);
-  assert.equal(await tab.$eval('#field', field => field.value), 'abc');
-});
-
-test('Orange highlight off in Options keeps the paced pause but draws no box', { timeout: 45_000 }, async t => {
-  const run = await setupRunner(t, [{ type: 'click', selector: '#first' }], presentationFixture, { useDefaultPacing: true });
-  if (!run) return;
-  const { browser, panel, tab } = run;
-  const options = await browser.newPage();
-  await options.goto(new URL('options.html', panel.url()).href);
-  await options.click('#orange-highlight');
-  await panel.waitForFunction(async () => (await chrome.storage.local.get('orangeHighlight')).orangeHighlight === false,
-    { polling: 100 });
-  await options.close();
-  await tab.bringToFront();
-  const pressedAt = await tab.evaluate(() => performance.now());
-  await run.press('run-start');
-  await run.status('Finished');
-  const events = await tab.evaluate(() => window.events);
-  assert.deepEqual(events.map(([type]) => type), ['first']);
-  assert.ok(events[0][1] - pressedAt >= 550, 'the click still waits for the 600 ms paced pause');
-});
-
-test('paced typing submits its own field after the page moves focus', { timeout: 45_000 }, async t => {
-  const run = await setupRunner(t, [{ type: 'type', selector: '#field', text: 'abc', submit: true }], () => `
-    <form onsubmit="event.preventDefault(); document.body.dataset.submitted = this.elements.field.value">
-      <input id="field" name="field" oninput="setTimeout(() => document.getElementById('other').focus(), 0)">
-      <button type="submit">Submit</button>
-    </form>
-    <button id="other" onclick="document.body.dataset.other = 'clicked'">Unrelated action</button>
-  `, { useDefaultPacing: true });
-  if (!run) return;
-  await run.press('run-start');
-  await run.status('Finished');
-  assert.deepEqual(await run.tab.evaluate(() => [
-    document.activeElement.id, document.body.dataset.submitted, document.body.dataset.other
-  ]), ['other', 'abc', null]);
-});
-
-test('Stop cancels a presentation pause and removes an active highlight', { timeout: 45_000 }, async t => {
-  const run = await setupRunner(t, [
-    { type: 'click', selector: '#first' },
-    { type: 'click', selector: '#second' }
-  ], presentationFixture, { useDefaultPacing: true });
-  if (!run) return;
-  const { tab } = run;
-  await run.press('run-start');
-  await tab.waitForFunction(() => window.events.some(([type]) => type === 'first'));
-  await run.press('run-stop');
-  await run.status('Stopped', 800);
-  assert.deepEqual(await tab.evaluate(() => window.events.map(([type]) => type)), ['shown', 'first', 'removed']);
-  await tab.evaluate(() => { window.events = []; });
-  await run.press('run-start');
-  await tab.waitForSelector('[data-playbook-highlight]');
-  await run.press('run-stop');
-  await run.status('Stopped', 800);
-  assert.equal(await tab.$('[data-playbook-highlight]'), null);
-  assert.deepEqual(await tab.evaluate(() => window.events.map(([type]) => type)), ['shown', 'removed']);
-});
-
-test('switching presentation pacing off persists and keeps immediate replay', { timeout: 45_000 }, async t => {
-  const run = await setupRunner(t, [
-    { type: 'click', selector: '#first' },
-    { type: 'type', selector: '#field', text: 'abc' }
-  ], presentationFixture, { useDefaultPacing: true });
-  if (!run) return;
-  const { panel, tab } = run;
-  await panel.evaluate(() => {
-    const seconds = document.getElementById('pacing-seconds');
-    seconds.value = '2.5';
-    seconds.dispatchEvent(new Event('change'));
-  });
-  await panel.waitForFunction(async () => (await chrome.storage.local.get('presenterPacing')).presenterPacing?.seconds === 2.5);
-  await run.press('pacing-enabled');
-  await panel.waitForFunction(async () => (await chrome.storage.local.get('presenterPacing')).presenterPacing?.enabled === false);
-  await panel.reload();
-  await panel.waitForFunction(() => document.getElementById('pacing-seconds').disabled);
-  assert.equal(await panel.$eval('#pacing-seconds', field => field.valueAsNumber), 2.5);
-  await panel.waitForSelector('#run-agent option[value="fixture-agent"]');
-  await panel.select('#run-agent', 'fixture-agent');
-  await panel.select('#run-playbook', '0');
-  await tab.bringToFront();
-  await run.press('run-start');
-  await run.status('Finished');
-  const events = await tab.evaluate(() => window.events);
-  assert.deepEqual(events.map(([type, , value]) => [type, value]),
-    [['first', null], ['input', 'abc'], ['change', 'abc']]);
-  assert.ok(events[1][1] - events[0][1] < 1_000);
-});
-
 test('opens a page that takes more than five seconds to respond', { timeout: 45_000 }, async t => {
   const run = await setupRunner(t, [
     { type: 'open', url: '/slow' },
@@ -3322,9 +2248,9 @@ test('opens a page that takes more than five seconds to respond', { timeout: 45_
     return '<button id="ready" onclick="this.textContent = \'Clicked\'">Ready</button>';
   });
   if (!run) return;
-  await run.press('run-start');
+  await run.start();
   await run.status('Finished', 10_000);
-  assert.equal(await run.tab.$eval('#ready', node => node.textContent), 'Clicked');
+  assert.equal(await (await run.replayTab()).$eval('#ready', node => node.textContent), 'Clicked');
 });
 
 test('clicks each target once across a navigation that takes 5.5 seconds', { timeout: 45_000 }, async t => {
@@ -3339,7 +2265,7 @@ test('clicks each target once across a navigation that takes 5.5 seconds', { tim
     return '<button id="ready" onclick="sessionStorage.second = Number(sessionStorage.second || 0) + 1">Ready</button>';
   });
   if (!run) return;
-  await run.press('run-start');
+  await run.start();
   await run.status('Finished', 10_000);
   assert.equal(run.tab.url(), run.base + '/slow');
   assert.deepEqual(await run.tab.evaluate(() => [sessionStorage.first, sessionStorage.second]), ['1', '1']);
@@ -3361,18 +2287,18 @@ test('stops during a pending page load without delivering the next step', { time
     return response;
   });
   if (!run) return;
-  await run.press('run-start');
+  await run.start();
   await requestStarted;
-  await run.press('run-stop');
+  await run.stop();
   await run.status('Stopped', 1_500);
   sendPage(html);
-  await run.tab.waitForSelector('#ready');
-  assert.equal(await run.tab.$eval('#ready', node => node.textContent), 'Ready');
+  const replay = await run.replayTab();
+  await replay.waitForSelector('#ready');
+  assert.equal(await replay.$eval('#ready', node => node.textContent), 'Ready');
 });
 
-test('runs a saved playbook across two page loads in the originally active tab', { timeout: 45_000 }, async t => {
+test('runs a playbook across two page loads in the active tab and leaves other tabs alone', { timeout: 45_000 }, async t => {
   const run = await setupRunner(t, [
-    { type: 'open', url: '/form' },
     { type: 'type', target: 'Search terms', text: 'reports', submit: true },
     { type: 'wait_for', selector: 'output' },
     { type: 'click', text: 'Reports' },
@@ -3396,21 +2322,18 @@ test('runs a saved playbook across two page loads in the originally active tab',
     return '<p>Starting page</p>';
   });
   if (!run) return;
-  const { browser, panel, tab, base, press, status } = run;
-  await chooseLocation(panel, 'meeting');
-  assert.equal(await panel.$eval('#run-meeting', node => node.textContent), 'In the meeting, ask Mia to show it.');
-  assert.equal(await panel.$eval('#run-actions', node => node.hidden), true);
-  await chooseLocation(panel, 'local');
+  const { browser, tab, base, status } = run;
   const unrelated = await browser.newPage();
   await unrelated.goto(base + '/other');
+  await tab.goto(base + '/form');
   await tab.bringToFront();
-  await press('run-start');
+  await run.start();
   await status('Finished');
   assert.equal(tab.url(), base + '/result?term=reports');
   assert.equal(unrelated.url(), base + '/other');
   assert.deepEqual(await tab.evaluate(() => [document.body.dataset.clicks, document.body.dataset.shortcut, scrollY > 0]),
     ['1', 'yes', true]);
-  assert.equal(await panel.$eval('#run-say', node => node.textContent), 'The report is ready');
+  assert.deepEqual((await run.runner()).say, ['The report is ready']);
   assert.equal(await tab.evaluate(() => document.body.textContent.includes('The report is ready')), false);
 });
 
@@ -3443,385 +2366,39 @@ test('a click that scrolls before its page navigates still owns the navigation',
   assert.deepEqual(result.opens, ['/']);
 });
 
-async function recordVaultLogin(t, enabled, { existing = false, newName = 'vault-login', host, allowedDomains = null } = {}) {
-  const username = 'vault-fixture@example.test';
-  const password = crypto.randomUUID();
-  let successfulSignIns = 0;
+test('a new login name with spaces is normalized in its preview and the Log in step', { timeout: 45_000 }, async t => {
   const recording = await startLocalRecording(t, (request, response) => {
     if (request.method === 'POST') {
-      let body = '';
-      request.setEncoding('utf8');
-      request.on('data', chunk => { body += chunk; });
-      request.on('end', () => {
-        const fields = new URLSearchParams(body);
-        if (fields.get('username') !== username || fields.get('password') !== password) {
-          return response.writeHead(400).end('Sign-in failed');
-        }
-        successfulSignIns++;
-        response.writeHead(303, { Location: '/signed-in' }).end();
-      });
-      return;
+      request.resume();
+      return response.writeHead(303, { Location: '/signed-in' }).end();
     }
-    if (request.url === '/signed-in') return response.end('<h1>Signed in</h1>');
-    const action = request.url === '/foreign-form' ? 'http://localhost:' + request.socket.localPort + '/signed-in' : '/signed-in';
-    response.end(existing ? `<form name="login" id="login" action="/authenticate" method="post">
-      <label for="username">Username</label><input type="text" name="username" id="username">
-      <label for="password">Password</label><input type="password" name="password" id="password">
-      <button class="radius" type="submit"><i>Login</i></button>
-    </form>` : `<form method="post" action="${action}">
-        <label>Username <input id="username" name="username" autocomplete="username"></label>
-        <label>Password <input id="password" name="password" type="password" autocomplete="current-password"></label>
-        <button>Sign in</button>
-      </form>`);
-  }, existing ? '/login' : '/sign-in', host);
+    response.end(request.url === '/signed-in' ? '<h1>Signed in</h1>' : `<form method="post" action="/signed-in">
+      <label>Username <input id="username" name="username" autocomplete="username"></label>
+      <label>Password <input id="password" name="password" type="password" autocomplete="current-password"></label>
+      <button>Sign in</button>
+    </form>`);
+  }, '/sign-in');
   if (!recording) return;
-  const { browser, fixture, panel, url } = recording;
-  const options = await browser.newPage();
-  await options.goto(new URL('options.html', panel.url()).href);
-  const setOption = async value => {
-    await options.waitForSelector('#remember-passwords:enabled', storedStep);
-    if (await options.$eval('#remember-passwords', input => input.checked) !== value) {
-      await options.$eval('#remember-passwords', input => input.click());
-      await options.waitForFunction(async value => {
-        const input = document.getElementById('remember-passwords');
-        return !input.disabled && (await chrome.storage.local.get('rememberPasswords')).rememberPasswords === value;
-      }, storedStep, value);
-    }
-  };
-  await setOption(enabled);
-  await panel.evaluate(() => chrome.storage.local.set({ presenterPacing: { enabled: false, seconds: 0 } }));
-  if (existing) {
-    await panel.evaluate((url, domains) => {
-      const agent = { AgentConfigID: 'fixture-walkthrough', AgentName: 'Fixture walkthrough', Agent: {
-        logins: ['login-test', 'same-host-login'].map(name => ({
-          name, kind: 'password', allowed_domains: domains ?? [new URL(url).hostname], start_url: url
-        })),
-        playbooks: [{ name: 'login-test', description: '', steps: [
-          { type: 'open', url }, { type: 'login', name: 'login-test' }
-        ] }]
-      } };
-      globalThis.fetch = async (endpoint, request) => {
-        if (endpoint !== 'https://api.meetstream.ai/api/v1/mia' || request.method !== 'GET') throw new Error('Unexpected fixture request');
-        return Response.json({ agent_configs: [agent] });
-      };
-      return chrome.storage.local.set({ apiKey: 'fixture-key' });
-    }, url, allowedDomains);
-    await panel.waitForSelector('#agent option[value="fixture-walkthrough"]', storedStep);
-    await launchWorker({ browser, panel }, () => {
-      const executeScript = chrome.scripting.executeScript.bind(chrome.scripting);
-      chrome.scripting.executeScript = options =>
-        options.files?.includes('content.js') && options.target.documentIds
-          ? new Promise(resolve => { globalThis.releaseRecorderAttachment = resolve; })
-          : executeScript(options);
-    });
-  }
-  await fixture.bringToFront();
-  if (existing) await fixture.click('#username');
-  else await fixture.focus('#username');
-  await fixture.type('#username', username);
-  if (existing) await fixture.click('#password');
-  else await fixture.keyboard.press('Tab');
-  await fixture.type('#password', password);
-  await Promise.all([fixture.waitForNavigation(), fixture.click(existing ? 'button i' : 'button')]);
-  assert.equal(successfulSignIns, 1);
+  const { fixture, panel } = recording;
+  await fixture.focus('#username');
+  await fixture.type('#username', 'login-fixture@example.test');
+  await fixture.keyboard.press('Tab');
+  await fixture.type('#password', crypto.randomUUID());
+  await Promise.all([fixture.waitForNavigation(), fixture.click('button')]);
   await panel.waitForFunction(async () => (await chrome.storage.session.get('recording')).recording.steps
     .some(step => step.type === 'navigate' && new URL(step.url).pathname === '/signed-in'), storedStep);
-  if (existing) {
-    assert.deepEqual(await panel.evaluate(async () => {
-      const { recording, pendingCredential } = await chrome.storage.session.get(['recording', 'pendingCredential']);
-      return { paired: pendingCredential?.paired, eligible: Boolean(pendingCredential?.vaultCapture),
-        matchedField: pendingCredential?.field === recording.passwordFields?.[0] };
-    }), { paired: true, eligible: true, matchedField: true });
-  }
   assert.deepEqual(await panel.evaluate(() => chrome.runtime.sendMessage({ kind: 'recorder.stop' })), { ok: true });
-  if (existing) await launchWorker({ browser, panel }, () => globalThis.releaseRecorderAttachment?.());
   await panelPress(panel, 'show-record');
-  if (existing) {
-    await panel.select('#agent', 'fixture-walkthrough');
-    await panel.select('#login', 'login-test');
-  } else {
-    await panel.select('#login', '__new__');
-    await panel.$eval('#new-login', (name, value) => {
-      name.value = value;
-      name.dispatchEvent(new Event('input', { bubbles: true }));
-      name.dispatchEvent(new Event('change', { bubbles: true }));
-    }, newName);
-  }
-  await panel.waitForSelector('#preview:enabled', storedStep);
-  assert.deepEqual(await panel.$$eval('#steps strong', titles => titles.map(title => title.textContent)), ['Open page', 'Log in']);
-  const preview = async status => {
-    const previous = await browser.pages();
-    await fixture.bringToFront();
-    await panelPress(panel, 'preview');
-    await waitPanelText(panel, '#preview-status', status);
-    return (await browser.pages()).find(page => !previous.includes(page));
-  };
-  return { browser, panel, fixture, options, url, password, preview, setOption, signIns: () => successfulSignIns };
-}
-
-const passwordPause = 'Sign in on the page, then choose Continue';
-
-test('a remembered existing login finishes a saved My Browser run and a Record preview', { timeout: 45_000 }, async t => {
-  const run = await recordVaultLogin(t, true, { existing: true });
-  if (!run) return;
-  const { panel, fixture } = run;
-  await panelPress(panel, 'show-run');
-  await panel.select('#run-agent', 'fixture-walkthrough');
-  await panel.select('#run-playbook', '0');
-  await fixture.bringToFront();
-  await panelPress(panel, 'run-start');
-  await waitPanelText(panel, '#run-status', 'Finished');
-  assert.equal(new URL(fixture.url()).pathname, '/signed-in');
-  assert.equal(run.signIns(), 2);
-  await panelPress(panel, 'show-record');
-  const before = new Set(run.browser.targets());
-  const destination = new URL('/signed-in', run.url).href;
-  const signedIn = run.browser.waitForTarget(target => !before.has(target) && target.url() === destination);
-  await fixture.bringToFront();
-  await panelPress(panel, 'preview');
-  const preview = await (await signedIn).page();
-  await waitPanelText(panel, '#preview-status', 'Finished');
-  assert.equal(new URL(preview.url()).pathname, '/signed-in');
-  assert.equal(run.signIns(), 3);
-});
-
-test('a legacy remembered password migrates to its agent, stays with that agent, and follows current login sites',
-  { timeout: 60_000 }, async t => {
-    const run = await recordVaultLogin(t, true, { existing: true });
-    if (!run) return;
-    const { panel, fixture, password } = run;
-    const vaultKeys = () => panel.evaluate(async () => Object.keys((await chrome.storage.local.get('passwordVault')).passwordVault ?? {}));
-    await panel.waitForFunction(async () =>
-      Boolean((await chrome.storage.local.get('passwordVault')).passwordVault?.['fixture-walkthrough:login-test']), storedStep);
-    // Replace the scoped entry with one in the pre-migration format: keyed and authenticated by login name only.
-    await panel.evaluate(async (password, host) => {
-      const key = await new Promise((resolve, reject) => {
-        const request = indexedDB.open('playbook-password-vault');
-        request.onerror = () => reject(request.error);
-        request.onsuccess = () => {
-          const db = request.result;
-          const read = db.transaction('keys', 'readonly').objectStore('keys').get('aes-gcm');
-          read.onsuccess = () => { db.close(); resolve(read.result); };
-          read.onerror = () => { db.close(); reject(read.error); };
-        };
-      });
-      const iv = crypto.getRandomValues(new Uint8Array(12));
-      // Saved before public suffixes were refused: workers.dev must never be used.
-      const domains = [host, 'workers.dev'];
-      const ciphertext = await crypto.subtle.encrypt({ name: 'AES-GCM', iv,
-        additionalData: new TextEncoder().encode(JSON.stringify(['login-test', domains])) }, key,
-      new TextEncoder().encode(JSON.stringify({ username: 'vault-fixture@example.test', password })));
-      await chrome.storage.local.set({ passwordVault: { 'login-test': {
-        iv: [...iv], ciphertext: [...new Uint8Array(ciphertext)], allowed_domains: domains } } });
-    }, password, new URL(run.url).hostname);
-    assert.deepEqual(await vaultKeys(), ['login-test']);
-
-    await panelPress(panel, 'show-run');
-    await panel.select('#run-agent', 'fixture-walkthrough');
-    await panel.select('#run-playbook', '0');
-    await fixture.bringToFront();
-    await panelPress(panel, 'run-start');
-    await waitPanelText(panel, '#run-status', 'Finished');
-    assert.equal(run.signIns(), 2);
-    assert.deepEqual(await vaultKeys(), ['fixture-walkthrough:login-test']);
-    assert.deepEqual(await panel.evaluate(async () => {
-      const { load } = await import(chrome.runtime.getURL('lib/vault.js'));
-      return (await load('fixture-walkthrough', 'login-test'))?.allowed_domains;
-    }), [new URL(run.url).hostname]);
-
-    // Another agent with a login of the same name does not get this password.
-    await fixture.goto(run.url);
-    await fixture.bringToFront();
-    assert.deepEqual(await panel.evaluate(() => chrome.runtime.sendMessage({ kind: 'runner.start', agentId: 'other-agent',
-      playbook: { name: 'other', description: '', steps: [{ type: 'login', name: 'login-test' }] } })), { ok: true });
-    await waitPanelText(panel, '#run-status', 'No remembered password for login-test. ' + passwordPause);
-    await panelPress(panel, 'run-stop');
-    await waitPanelText(panel, '#run-status', 'Stopped');
-
-    // The agent's login no longer allows this site: the saved sites alone do not authorize a fill.
-    await panel.evaluate(url => {
-      const agent = { AgentConfigID: 'fixture-walkthrough', AgentName: 'Fixture walkthrough', Agent: {
-        logins: [{ name: 'login-test', kind: 'password', allowed_domains: ['elsewhere.test'], start_url: url }],
-        playbooks: [{ name: 'login-test', description: '', steps: [{ type: 'open', url }, { type: 'login', name: 'login-test' }] }]
-      } };
-      globalThis.fetch = async () => Response.json({ agent_configs: [agent] });
-    }, run.url);
-    // No Refresh: Run and Preview read the agent's current logins themselves, not the panel's cached list.
-    await fixture.bringToFront();
-    await panelPress(panel, 'run-start');
-    await waitPanelText(panel, '#run-status', "This page isn't on login-test's allowed sites. " + passwordPause);
-    assert.equal(await fixture.$eval('#password', field => field.value.length), 0);
-    await panelPress(panel, 'run-stop');
-    await waitPanelText(panel, '#run-status', 'Stopped');
-    await panelPress(panel, 'show-record');
-    const preview = await run.preview("This page isn't on login-test's allowed sites. " + passwordPause);
-    assert.equal(await preview.$eval('#password', field => field.value.length), 0);
-    assert.equal(run.signIns(), 2);
+  await panel.select('#login', '__new__');
+  await panel.$eval('#new-login', name => {
+    name.value = 'free password';
+    name.dispatchEvent(new Event('input', { bubbles: true }));
   });
-
-test('a remembered password is not filled on a plain HTTP page', { timeout: 45_000 }, async t => {
-  const run = await recordVaultLogin(t, true, { host: 'vault.test' });
-  if (!run) return;
-  const { panel } = run;
-  await panel.waitForFunction(async () => Boolean((await chrome.storage.local.get('passwordVault')).passwordVault?.['*:vault-login']),
-    storedStep);
-  const preview = await run.preview('Remembered passwords are only used on HTTPS pages. ' + passwordPause);
-  assert.equal(new URL(preview.url()).hostname, 'vault.test');
-  assert.equal(await preview.$eval('#password', field => field.value.length), 0);
-  assert.equal(await preview.$eval('#username', field => field.value.length), 0);
-  assert.equal(run.signIns(), 1);
-});
-
-test('remembered passwords default off and recording leaves preview sign-in manual', { timeout: 45_000 }, async t => {
-  const run = await recordVaultLogin(t, false);
-  if (!run) return;
-  const preview = await run.preview(passwordPause);
-  assert.equal(await preview.$eval('#password', field => field.value.length), 0);
-  assert.equal(run.signIns(), 1);
-  assert.equal(await run.panel.$eval('#remember-login-status', status => status.hidden), true);
-  assert.deepEqual(await run.panel.evaluate(() => chrome.storage.local.get(['rememberPasswords', 'passwordVault'])),
-    { rememberPasswords: false });
-});
-
-test('a login whose allowed sites include a shared suffix is not remembered', { timeout: 45_000 }, async t => {
-  const run = await recordVaultLogin(t, true, { existing: true, allowedDomains: ['com', '127.0.0.1'] });
-  if (!run) return;
-  const { panel } = run;
-  await waitPanelText(panel, '#remember-login-status', 'Password not remembered. The login’s allowed sites include com, ' +
-    'which unrelated sites share. Use the site’s own domain, such as app.example.com.');
-  assert.deepEqual(await panel.evaluate(async () => (await chrome.storage.local.get('passwordVault')).passwordVault ?? {}), {});
-});
-
-test('a new login name with spaces is normalized and expired captures show a reason', { timeout: 45_000 }, async t => {
-  const run = await recordVaultLogin(t, true, { newName: 'free password' });
-  if (!run) return;
-  const { panel } = run;
   await waitPanelText(panel, '#new-login-preview', 'Saved as: free-password');
   assert.equal(await panel.$eval('#new-login-preview', preview => preview.hidden), false);
+  assert.deepEqual(await panel.$$eval('#steps strong', titles => titles.map(title => title.textContent)), ['Open page', 'Log in']);
   assert.equal(await panel.$eval('#steps li:last-child input', name => name.value), 'free-password');
-  await waitPanelText(panel, '#remember-login-status', 'Password remembered in this browser.');
-  assert.deepEqual(await panel.evaluate(async () => Object.keys((await chrome.storage.local.get('passwordVault')).passwordVault)),
-    ['*:free-password']);
-  assert.equal(new URL((await run.preview('Finished')).url()).pathname, '/signed-in');
-
-  await panel.evaluate(async () => {
-    const { pendingCredential } = await chrome.storage.session.get('pendingCredential');
-    await chrome.storage.session.set({ pendingCredential: { ...pendingCredential, expiresAt: Date.now() - 1 } });
-  });
-  await panel.$eval('#new-login', name => {
-    name.value = 'Another Login';
-    name.dispatchEvent(new Event('input', { bubbles: true }));
-    name.dispatchEvent(new Event('change', { bubbles: true }));
-  });
-  await waitPanelText(panel, '#remember-login-status',
-    'Password not remembered. The captured password expired after 10 minutes. Record the sign-in again.');
-  assert.equal(await panel.$eval('#remember-login-status', status => status.hidden), false);
-  assert.deepEqual(await panel.evaluate(async () => Object.keys((await chrome.storage.local.get('passwordVault')).passwordVault)),
-    ['*:free-password']);
 });
-
-test('a recorded password is encrypted, fills only allowed sites, stays out of agent saves, and clears on opt-out',
-  { timeout: 45_000 }, async t => {
-    const run = await recordVaultLogin(t, true, { newName: 'Vault Login' });
-    if (!run) return;
-    const { panel, fixture, password, url } = run;
-    await panel.waitForFunction(async () => Boolean((await chrome.storage.local.get('passwordVault')).passwordVault?.['*:vault-login']),
-      storedStep);
-    const encrypted = await panel.evaluate(async password => {
-      const stored = await chrome.storage.local.get(null);
-      const entry = stored.passwordVault['*:vault-login'];
-      const key = await new Promise((resolve, reject) => {
-        const request = indexedDB.open('playbook-password-vault');
-        request.onerror = () => reject(request.error);
-        request.onsuccess = () => {
-          const db = request.result;
-          const transaction = db.transaction('keys', 'readonly');
-          const key = transaction.objectStore('keys').get('aes-gcm');
-          transaction.oncomplete = () => { db.close(); resolve(key.result); };
-          transaction.onabort = () => { db.close(); reject(transaction.error); };
-        };
-      });
-      return { plaintext: JSON.stringify(stored).includes(password), ivLength: entry.iv.length,
-        encrypted: entry.ciphertext.length > 0, domains: entry.allowed_domains,
-        extractable: key.extractable, algorithm: key.algorithm.name };
-    }, password);
-    assert.deepEqual(encrypted, { plaintext: false, ivLength: 12, encrypted: true, domains: ['127.0.0.1'],
-      extractable: false, algorithm: 'AES-GCM' });
-
-    const preview = await run.preview('Finished');
-    assert.equal(new URL(preview.url()).pathname, '/signed-in');
-    assert.equal(run.signIns(), 2);
-
-    await panel.evaluate(() => {
-      const agents = [{ AgentConfigID: 'vault-template', AgentName: 'Fixture', Mode: 'pipeline',
-        Model: { provider: 'openai', model: 'fixture' }, Agent: {} }];
-      window.fixtureWrites = [];
-      globalThis.fetch = async (url, request) => {
-        if (url !== 'https://api.meetstream.ai/api/v1/mia') throw new Error('Unexpected fixture request');
-        if (request.method === 'GET') return Response.json({ agent_configs: agents });
-        if (request.method !== 'POST') throw new Error('Unexpected fixture method');
-        const payload = JSON.parse(request.body);
-        window.fixtureWrites.push(payload);
-        agents.push({ AgentConfigID: 'vault-created', AgentName: payload.agent_name, Agent: payload.agent });
-        return Response.json({ agent_config_id: 'vault-created' });
-      };
-      return chrome.storage.local.set({ apiKey: 'fixture-key' });
-    });
-    await panel.waitForSelector('#agent option[value="vault-template"]', storedStep);
-    await panel.select('#agent', 'vault-template');
-    await panel.type('#name', 'vault-playbook');
-    await panel.bringToFront();
-    await panelPress(panel, 'save');
-    await panel.waitForSelector('#confirm[open]', storedStep);
-    await panel.click('#confirm-action');
-    await panel.waitForFunction(() => ['error', 'success'].includes(document.getElementById('save-status').dataset.state),
-      storedStep);
-    const saveStatus = await panel.$eval('#save-status', status => status.textContent);
-    assert.match(saveStatus, /^Playbook saved and verified on /);
-    assert.equal(await panel.evaluate(() => window.fixtureWrites.length), 1);
-    assert.deepEqual(await panel.evaluate(() => {
-      const { agent } = window.fixtureWrites[0];
-      return [agent.logins[0].name, agent.playbooks[0].steps.find(step => step.type === 'login').name];
-    }), ['vault-login', 'vault-login']);
-    assert.equal(await panel.evaluate(async password => {
-      const { recording } = await chrome.storage.session.get('recording');
-      const { convertForReview } = await import(chrome.runtime.getURL('lib/review.js'));
-      const exportData = convertForReview(recording, 'vault-login');
-      return JSON.stringify({ writes: window.fixtureWrites, recording, exportData }).includes(password);
-    }, password), false);
-
-    await panelPress(panel, 'show-run');
-    const mismatch = new URL(url);
-    mismatch.hostname = 'localhost';
-    for (const [page, login, reason] of [
-      [url, 'unknown-login', 'No remembered password for unknown-login. '],
-      [mismatch.href, 'vault-login', "This page isn't on vault-login's allowed sites. "],
-      [new URL('/foreign-form', url).href, 'vault-login', "The sign-in form couldn't be filled safely. "]
-    ]) {
-      await fixture.goto(page);
-      await fixture.bringToFront();
-      assert.deepEqual(await panel.evaluate((name, host) => chrome.runtime.sendMessage({
-        kind: 'runner.start', agentId: 'vault-created', logins: [{ name: 'vault-login', allowed_domains: [host] }],
-        playbook: { name: 'manual-sign-in', description: '', steps: [{ type: 'login', name }] }
-      }), login, new URL(url).hostname), { ok: true });
-      await waitPanelText(panel, '#run-status', reason + passwordPause);
-      assert.equal(await fixture.$eval('#password', field => field.value.length), 0);
-      assert.equal(await fixture.$eval('#username', field => field.value.length), 0);
-      await panelPress(panel, 'run-stop');
-      await waitPanelText(panel, '#run-status', 'Stopped');
-    }
-    assert.equal(run.signIns(), 2);
-
-    await run.setOption(false);
-    assert.deepEqual(await panel.evaluate(async () => ({
-      stored: await chrome.storage.local.get(['rememberPasswords', 'passwordVault']),
-      keyExists: (await indexedDB.databases()).some(db => db.name === 'playbook-password-vault')
-    })), { stored: { rememberPasswords: false }, keyExists: false });
-    await panelPress(panel, 'show-record');
-    const manual = await run.preview(passwordPause);
-    assert.equal(await manual.$eval('#password', field => field.value.length), 0);
-    assert.equal(run.signIns(), 2);
-  });
 
 test('pauses on a sign-in page and continues after the user signs in', { timeout: 45_000 }, async t => {
   const run = await setupRunner(t, [
@@ -3830,13 +2407,13 @@ test('pauses on a sign-in page and continues after the user signs in', { timeout
   ], signInPage);
   if (!run) return;
   const { panel, tab, press, status } = run;
-  await press('run-start');
+  await run.start();
   await status('Sign in on the page, then choose Continue');
   assert.equal(await tab.$eval('input[type=password]', input => input.value), '');
-  assert.equal(await panel.$eval('#run-continue', node => node.hidden), false);
+  assert.equal((await run.runner()).status, 'paused');
   await tab.type('input[type=password]', 'fixture-only');
   await Promise.all([tab.waitForNavigation(), tab.click('button')]);
-  await press('run-continue');
+  await run.resume();
   await status('Finished');
   assert.equal(await tab.$eval('#continue-here', node => node.textContent), 'Clicked');
 });
@@ -3882,7 +2459,7 @@ test('stops a paused walkthrough after address-bar navigation in the replay tab'
   ], url => url === '/elsewhere'
     ? '<button id="continue-here">Unrelated page</button>' : '<input type="password">');
   if (!run) return;
-  await run.press('run-start');
+  await run.start();
   await run.status('Sign in on the page, then choose Continue');
   const session = await run.tab.createCDPSession();
   await session.send('Page.navigate', { url: run.base + '/elsewhere', transitionType: 'typed' });
@@ -3898,7 +2475,7 @@ test('same-document Back stops a running walkthrough', { timeout: 45_000 }, asyn
     history.pushState({}, '', '?step=next');
     return performance.timeOrigin;
   });
-  await run.press('run-start');
+  await run.start();
   await run.status('Step 1 of 1: Wait for #missing');
   await run.tab.goBack({ timeout: 5_000 });
   assert.equal(await run.tab.evaluate(() => performance.timeOrigin), timeOrigin);
@@ -3909,7 +2486,7 @@ test('Back while a click step is still looking for its target stops the walkthro
   const run = await setupRunner(t, [{ type: 'click', selector: '#missing' }], () => '<p>Fixture is ready.</p>');
   if (!run) return;
   await run.tab.evaluate(() => history.pushState({}, '', '?step=next'));
-  await run.press('run-start');
+  await run.start();
   await run.status('Step 1 of 1: Click #missing');
   await settleMeet(500);
   await run.tab.goBack({ timeout: 5_000 });
@@ -3931,7 +2508,7 @@ test('Back during an undelivered click attempt stops the walkthrough', { timeout
       try { return await inject(options); } finally { globalThis.attemptInFlight = false; }
     };
   });
-  await run.press('run-start');
+  await run.start();
   await run.status('Step 1 of 1: Click #missing');
   for (let tries = 0; !await launchWorker(run, () => globalThis.attemptInFlight); tries++) {
     assert.ok(tries < 100, 'No click attempt started.');
@@ -3950,7 +2527,7 @@ test('a replayed click whose page calls history.back() keeps the walkthrough run
     ? '<button id="back" onclick="history.back()">Back</button>'
     : '<a id="forward" href="/second">Forward</a><button id="done" onclick="document.title = \'done\'">Done</button>');
   if (!run) return;
-  await run.press('run-start');
+  await run.start();
   await run.status('Finished');
   assert.equal(new URL(run.tab.url()).pathname, '/');
   assert.equal(await run.tab.title(), 'done');
@@ -3964,7 +2541,7 @@ test('allows a replay click to navigate with pushState and continue', { timeout:
     <button id="next" onclick="history.pushState({}, '', '?step=next'); document.querySelector('#ready').hidden = false">Next</button>
     <button hidden id="ready" onclick="this.dataset.clicks = Number(this.dataset.clicks || 0) + 1">Ready</button>`);
   if (!run) return;
-  await run.press('run-start');
+  await run.start();
   await run.status('Finished');
   assert.equal(new URL(run.tab.url()).search, '?step=next');
   assert.equal(await clickCount(run), 1);
@@ -3990,12 +2567,13 @@ test('waits for a late sign-in form and continues after the user signs in', { ti
       </script>`;
   });
   if (!run) return;
-  const { tab, press, status } = run;
-  await press('run-start');
+  const { status } = run;
+  await run.start();
   await status('Sign in on the page, then choose Continue');
+  const tab = await run.replayTab();
   await tab.type('input[type=password]', 'fixture-only');
   await Promise.all([tab.waitForNavigation(), tab.click('button')]);
-  await press('run-continue');
+  await run.resume();
   await status('Finished');
   assert.equal(await tab.$eval('#continue-here', node => node.textContent), 'Clicked');
 });
@@ -4015,21 +2593,22 @@ test('pauses for sign-in when a form takes six seconds to appear', { timeout: 45
       <script>setTimeout(() => document.body.append(document.querySelector('template').content.cloneNode(true)), 6000);</script>`;
   });
   if (!run) return;
-  await run.press('run-start');
+  await run.start();
   await run.status('Sign in on the page, then choose Continue', 8_000);
-  await run.tab.waitForSelector('input[type=password]');
-  await run.tab.type('input[type=password]', 'fixture-only');
-  await Promise.all([run.tab.waitForNavigation(), run.tab.click('button')]);
-  await run.press('run-continue');
+  const tab = await run.replayTab();
+  await tab.waitForSelector('input[type=password]');
+  await tab.type('input[type=password]', 'fixture-only');
+  await Promise.all([tab.waitForNavigation(), tab.click('button')]);
+  await run.resume();
   await run.status('Finished');
-  assert.equal(await run.tab.$eval('#continue-here', node => node.textContent), 'Clicked');
+  assert.equal(await tab.$eval('#continue-here', node => node.textContent), 'Clicked');
 });
 
 test('clicks a checkbox addressed by its accessible name once', { timeout: 45_000 }, async t => {
   const run = await setupRunner(t, [{ type: 'click', text: 'Alerts' }], () => `
     <input type="checkbox" aria-label="  ALERTS  " onclick="this.dataset.clicks = Number(this.dataset.clicks || 0) + 1">`);
   if (!run) return;
-  await run.press('run-start');
+  await run.start();
   await run.status('Finished');
   assert.deepEqual(await run.tab.$eval('input', field => [field.checked, field.dataset.clicks]), [true, '1']);
 });
@@ -4041,7 +2620,7 @@ test('waits for a disabled checkbox by accessible name and clicks it once enable
   ], () => `
     <input type="checkbox" disabled aria-label="  ALERTS  " onclick="this.dataset.clicks = Number(this.dataset.clicks || 0) + 1">`);
   if (!run) return;
-  await run.press('run-start');
+  await run.start();
   await run.status('Step 2 of 2: Click Alerts');
   assert.equal(await run.tab.$eval('input', field => field.checked), false);
   await run.tab.$eval('input', field => { field.disabled = false; });
@@ -4055,7 +2634,7 @@ test('clicks the first visible text match when an earlier one is hidden', { time
     <button id="ready" onclick="this.dataset.clicks = Number(this.dataset.clicks || 0) + 1">Ready</button>
     <button id="later" onclick="this.dataset.clicks = 1">Ready</button>`);
   if (!run) return;
-  await run.press('run-start');
+  await run.start();
   await run.status('Finished');
   assert.equal(await clickCount(run), 1);
   assert.equal(await clickCount(run, '#hidden'), 0);
@@ -4069,7 +2648,7 @@ test('continues promptly past a login step when its next target is visible', { t
   ], () => '<input type="password" hidden><button id="ready" onclick="this.textContent = \'Clicked\'">Ready</button>');
   if (!run) return;
   const started = Date.now();
-  await run.press('run-start');
+  await run.start();
   await run.status('Finished');
   assert.ok(Date.now() - started < 4_000, 'The visible next target should bypass the five-second login timeout.');
   assert.equal(await run.tab.$eval('#ready', node => node.textContent), 'Clicked');
@@ -4081,11 +2660,11 @@ test('stops a playbook waiting for sign-in without delivering its next click', {
     { type: 'click', selector: '#ready' }
   ], () => '<button id="ready" hidden onclick="this.textContent = \'Clicked\'">Ready</button>');
   if (!run) return;
-  await run.press('run-start');
+  await run.start();
   await run.status('Step 1 of 2: Log in to fixture-login');
   assert.deepEqual(await run.message('runner.start'), { error: 'Stop the current run first.' });
   assert.deepEqual(await run.message('recorder.start'), { error: 'Stop the current run first.' });
-  await run.press('run-stop');
+  await run.stop();
   await run.status('Stopped');
   await run.tab.$eval('#ready', node => { node.hidden = false; });
   assert.equal(await run.tab.$eval('#ready', node => node.textContent), 'Ready');
@@ -4097,16 +2676,16 @@ test('names the failed runner step and does not run following steps', { timeout:
     { type: 'say', text: 'Must not run' }
   ], () => '<p>Fixture is ready.</p>');
   if (!run) return;
-  await run.press('run-start');
+  await run.start();
   await run.status('Step 1 of 2: Wait for #missing — Could not find the element "#missing" on this page after 0.2 seconds.');
-  assert.equal(await run.panel.$eval('#run-say', node => node.textContent), '');
+  assert.deepEqual((await run.runner()).say ?? [], []);
 });
 
 test('explains a timeout on a target that exists but stays hidden', { timeout: 45_000 }, async t => {
   const run = await setupRunner(t, [{ type: 'wait_for', text: 'Webcasts', timeout_ms: 200 }],
     () => '<nav><div style="display:none"><a href="/webcasts">Webcasts</a></div></nav>');
   if (!run) return;
-  await run.press('run-start');
+  await run.start();
   await run.status('Found "Webcasts", but it stayed hidden. It may only appear after a hover');
 });
 
@@ -4117,7 +2696,7 @@ test('clicks a target inside a cross-origin embedded frame', { timeout: 45_000 }
        <script>document.getElementById('player').src = location.origin.replace('127.0.0.1', 'localhost') + '/frame';</script>`);
   if (!run) return;
   await run.tab.waitForFunction(() => document.getElementById('player').contentWindow !== null);
-  await run.press('run-start');
+  await run.start();
   await run.status('Finished');
   const frame = run.tab.frames().find(item => item.url().endsWith('/frame'));
   assert.ok(frame && new URL(frame.url()).hostname === 'localhost');
@@ -4127,7 +2706,7 @@ test('clicks a target inside a cross-origin embedded frame', { timeout: 45_000 }
 test('reports which step stopped when the replay tab closes', { timeout: 45_000 }, async t => {
   const run = await setupRunner(t, [{ type: 'wait_for', selector: '#missing' }], () => '<p>Fixture is ready.</p>');
   if (!run) return;
-  await run.press('run-start');
+  await run.start();
   await run.status('Step 1 of 1: Wait for #missing');
   await run.tab.close();
   await run.status('Step 1 of 1: Wait for #missing — The replay tab closed.');

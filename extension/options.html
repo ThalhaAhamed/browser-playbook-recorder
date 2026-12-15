@@ -28,43 +28,11 @@
       <div class="switch-row">
         <div>
           <span class="switch-label" id="orange-highlight-label">Orange highlight</span>
-          <p class="helper" id="orange-highlight-help">Orange ring on this extension's buttons and fields, and an orange box on each web page target during a run.</p>
+          <p class="helper" id="orange-highlight-help">Orange focus ring on this extension's buttons and fields.</p>
         </div>
         <button class="switch" id="orange-highlight" type="button" role="switch" aria-checked="true" aria-labelledby="orange-highlight-label" aria-describedby="orange-highlight-help"></button>
       </div>
     </section>
-    <section class="card" aria-labelledby="passwords-title">
-      <h2 id="passwords-title">Passwords</h2>
-      <label><input id="remember-passwords" type="checkbox" aria-describedby="remember-passwords-help" disabled> Remember passwords in this browser</label>
-      <p class="helper" id="remember-passwords-help">Off: runs in this browser pause for you to sign in. On: passwords you record are kept encrypted on this computer and filled only on that login's allowed sites. Anyone using this Chrome profile can still run them. Never saved to agents or exports. MIA's browser always uses the agent's saved password.</p>
-      <p id="remember-passwords-status" role="status" data-state="neutral" hidden></p>
-    </section>
-    <form class="card" id="ai-settings" aria-labelledby="ai-title">
-      <h2 id="ai-title">AI fallback</h2>
-      <label><input id="ai-fallback" type="checkbox" aria-describedby="ai-help" disabled> Use AI to find a step's target when it breaks</label>
-      <p class="helper" id="ai-help">Manual My Browser runs only. The selected provider receives the step’s target description, the page title and URL without query or fragment, and labels and attributes of visible candidate elements. Password fields and typed values are excluded. Each broken step normally uses one API call billed to your key with that provider.</p>
-      <label>AI provider
-        <select class="select" id="ai-provider" disabled>
-          <option value="anthropic">Anthropic (Claude)</option>
-          <option value="openai">OpenAI</option>
-          <option value="google">Google (Gemini)</option>
-          <option value="xai">xAI (Grok)</option>
-        </select>
-      </label>
-      <label>API key
-        <input class="input" id="anthropic-api-key" type="password" autocomplete="off" spellcheck="false" aria-describedby="anthropic-key-status">
-      </label>
-      <p class="helper" id="anthropic-key-status"></p>
-      <label>Model
-        <input class="input" id="ai-model" value="claude-opus-5-5" maxlength="120" spellcheck="false" aria-describedby="ai-model-help">
-      </label>
-      <p class="helper" id="ai-model-help">Cheaper: claude-haiku-5-5</p>
-      <div class="actions">
-        <button class="btn btn-primary" type="submit" disabled>Save</button>
-        <button class="btn" id="anthropic-clear" type="button" disabled>Clear key</button>
-      </div>
-      <p id="ai-status" role="status" data-state="neutral"></p>
-    </form>
   </main>
 </body>
 </html>

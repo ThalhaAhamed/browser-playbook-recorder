@@ -2,9 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { mapRecording } from '../../src/core/convert.js';
 import { validatePlaybook } from '../../src/core/playbook.js';
-import { isSecret, isSignInPassword, makeStep, riskyLabel, safeHref } from '../lib/recorder.js';
-import { convertForReview } from '../lib/review.js';
-import { flattenRecording } from '../lib/local-routes.js';
+import { isSecret, isSignInPassword, makeStep, safeHref } from '../lib/recorder.js';
+import { convertForReview, flattenRecording } from '../lib/review.js';
 
 const user = { accessibleName: 'Email', css: '#username' };
 const password = { type: 'password', css: '#entry' };
@@ -195,18 +194,6 @@ test('flattens a multi-tab recording into one tab that MIA can run', () => {
 
   assert.throws(() => flattenRecording({ tabCount: 2, steps: [{ type: 'switch_tab', tab: 1 }] }), /Tab 2's page is unknown/);
   assert.throws(() => flattenRecording({ routeError: 'Broken route.', steps: [] }), /Broken route/);
-});
-
-test('AI fallback treats hard-to-undo labels as risky, matching whole words only', () => {
-  for (const label of ['Delete', 'Pay now', 'Place order', 'Place your order', 'Checkout', 'Check out', 'Confirm', 'Submit',
-    'Approve', 'Deactivate account', 'Close account', 'Close my account', 'Archive', 'Revoke access', 'Discard changes', 'Reset',
-    'Erase all data', 'Sign out', 'Log out', 'Logout', 'Cancel subscription', 'Send invoice', 'deleteAccountButton', 'btn-place-order',
-    'Place\norder', 'Buy', 'Transfer funds', 'Unsubscribe']) {
-    assert.equal(riskyLabel(label), true, label);
-  }
-  for (const label of ['Repayment schedule', 'Resend code', 'Next', 'Open details', 'Payload', 'Resettlement', 'Confirmation number', '', null]) {
-    assert.equal(riskyLabel(label), false, String(label));
-  }
 });
 
 test('link hrefs carrying secrets stay out of selectors', () => {

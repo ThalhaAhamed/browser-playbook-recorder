@@ -332,35 +332,11 @@ export const maxMiaPacing = 10;
 export const validMiaPacing = seconds => Number.isInteger(seconds) && seconds >= 0 && seconds <= maxMiaPacing;
 const isRecord = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 
-const runnableName = name => typeof name === 'string' && /^[a-z0-9][a-z0-9_-]{0,39}$/.test(name);
-
-// routes: My Browser playbooks saved in this extension. Mia lists them after the agent's own,
-// and an agent playbook wins when both share a name.
-function browserInstructions(agent, routes = []) {
-  const playbooks = agent.playbooks ?? [];
-  if (!Array.isArray(playbooks) || playbooks.some(item => !runnableName(item?.name) || typeof item.description !== 'string')) return;
-  const names = new Set(playbooks.map(item => item.name));
-  const local = (Array.isArray(routes) ? routes : []).filter(route => runnableName(route?.name) &&
-    typeof route.description === 'string' && !names.has(route.name) && names.add(route.name));
-  return [
-    '[browser-playbook-recorder:my-browser]',
-    "Walkthroughs run in the presenter's own browser, not yours. Never share your own screen, never open pages and never run a playbook yourself.",
-    'When someone asks to see a walkthrough, call send_chat_message once with exactly: run <name>',
-    'Use a name from this list, with no other words, quotes or punctuation:',
-    ...[...playbooks, ...local].map(({ name, description }) => name + ': ' + description.replace(/[\r\n\u2028\u2029]+/g, ' ')),
-    'Then say one short sentence that it is starting. If nothing matches, say so and do not post.',
-    '[/browser-playbook-recorder:my-browser]'
-  ].join('\n');
-}
+// Old versions wrote this block for running playbooks in the presenter's browser. Saves now remove it.
 
 export function hasMyBrowserBlock(config) {
   const prompt = config?.Model?.system_prompt;
   return typeof prompt === 'string' && myBrowserBlock.test(prompt);
-}
-
-export function hasCurrentMyBrowserSetup(config, routes = []) {
-  if (!isRecord(config?.Agent) || !hasMyBrowserBlock(config)) return false;
-  return myBrowserBlock.exec(config.Model.system_prompt)[0].replace(/\r\n/g, '\n') === browserInstructions(config.Agent, routes);
 }
 
 function updatePrompt(prompt, instructions, block = myBrowserBlock) {
@@ -383,6 +359,7 @@ const pacingInstructions = seconds => seconds ? [
 ].join('\n') : '';
 
 // Seconds 0 removes the pacing block; any other part of the prompt is left byte for byte.
+const withoutMyBrowser = prompt => updatePrompt(prompt, '');
 export const updatePacingPrompt = (prompt, seconds) => updatePrompt(prompt ?? '', pacingInstructions(seconds), pacingBlock);
 
 export function miaPacing(config) {
@@ -444,27 +421,21 @@ function assertToolCredentialsUnchanged(agent, current) {
   }
 }
 
-export async function setAgentRunMode({ id, local, api, storage, confirm, routes = [], now }) {
-  return updateAgentPrompt({ id, api, storage, confirm, now, label: 'setup', change: before => {
-    const instructions = local ? browserInstructions(before.Agent, routes) : '';
-    if (instructions === undefined) throw new Error('The agent has an invalid saved playbook list.');
-    const tools = before.Agent.tools ?? [];
-    if (local && !Array.isArray(tools)) throw new Error('The stored agent tools are invalid.');
-    const addScreen = local && !tools.includes('screen');
-    return {
-      model: { ...before.Model, system_prompt: updatePrompt(before.Model.system_prompt ?? '', instructions) },
-      agent: { ...before.Agent, chat_input: true, ...(addScreen ? { tools: [...tools, 'screen'] } : {}) },
-      info: { addScreen }
-    };
-  } });
+// Removes the old My Browser block and keeps chat input on, as MIA's browser setup always did.
+export async function removeMyBrowserSetup({ id, api, storage, confirm, now }) {
+  return updateAgentPrompt({ id, api, storage, confirm, now, label: 'setup', change: before => ({
+    model: { ...before.Model, system_prompt: withoutMyBrowser(before.Model.system_prompt ?? '') },
+    agent: { ...before.Agent, chat_input: true },
+    info: {}
+  }) });
 }
 
 export async function setAgentPacing({ id, seconds, api, storage, confirm, now }) {
   if (!validMiaPacing(seconds)) throw new Error(`Enter whole seconds from 0 to ${maxMiaPacing}.`);
   return updateAgentPrompt({ id, api, storage, confirm, now, label: 'pacing', change: before => ({
-    model: { ...before.Model, system_prompt: updatePacingPrompt(before.Model.system_prompt, seconds) },
+    model: { ...before.Model, system_prompt: withoutMyBrowser(updatePacingPrompt(before.Model.system_prompt, seconds)) },
     agent: before.Agent,
-    info: { seconds }
+    info: { seconds, removesMyBrowserPrompt: hasMyBrowserBlock(before) }
   }) });
 }
 
@@ -503,7 +474,7 @@ async function updateAgentPrompt({ id, api, storage, confirm, now = () => new Da
   throw new Error(`Agent ${label} verification failed. The Model and Agent sections were restored from backup.`);
 }
 
-export async function savePlaybook(playbook, { id, api, storage, confirm, newLogin, routes = [], replace = false, now = () => new Date() }) {
+export async function savePlaybook(playbook, { id, api, storage, confirm, newLogin, replace = false, now = () => new Date() }) {
   validatePlaybook(playbook);
   assertDescriptionFits(playbook.description);
   validateId(id);
@@ -511,14 +482,10 @@ export async function savePlaybook(playbook, { id, api, storage, confirm, newLog
   const replacing = replace && Array.isArray(before.Agent?.playbooks) && before.Agent.playbooks.some(item => item?.name === playbook.name);
   const agent = mergePlaybook(withLogin(before.Agent, newLogin), playbook, { replace });
   const keptLogins = (agent.logins ?? []).map(login => login?.name);
-  let model;
-  if (hasMyBrowserBlock(before)) {
-    const instructions = browserInstructions(agent, routes);
-    if (instructions === undefined) throw new Error('The agent has an invalid saved playbook list.');
-    model = { ...before.Model, system_prompt: updatePrompt(before.Model.system_prompt, instructions) };
-  }
+  const model = hasMyBrowserBlock(before)
+    ? { ...before.Model, system_prompt: withoutMyBrowser(before.Model.system_prompt) } : undefined;
   if (!await confirm({ config: before, before: agent.playbooks.length - (replacing ? 0 : 1), after: agent.playbooks.length,
-    updatesMyBrowserPrompt: Boolean(model), replacing: replacing ? playbook.name : undefined })) {
+    removesMyBrowserPrompt: Boolean(model), replacing: replacing ? playbook.name : undefined })) {
     throw new Error('Save cancelled.');
   }
   const backupKey = await keepBackup(storage, before, now);
@@ -533,7 +500,7 @@ export async function savePlaybook(playbook, { id, api, storage, confirm, newLog
 
   const saved = await api.get(id).catch(() => null);
   if (saved && verifySave(before.Agent, saved.Agent, playbook) && hasLogins(saved.Agent, keptLogins) &&
-      (!model || hasCurrentMyBrowserSetup(saved, routes))) return backupKey;
+      (!model || !hasMyBrowserBlock(saved))) return backupKey;
   if (saved && comparableConfig(saved) === comparableConfig(before)) {
     throw putError ?? new Error('Save verification failed. The previous configuration is still in place. The local backup is still available.');
   }

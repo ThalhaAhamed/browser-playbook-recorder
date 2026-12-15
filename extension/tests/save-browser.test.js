@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { availablePlaybookName, createAgentWithPlaybook, descriptionLimit, descriptionTooLong, fitDescription, formatPlaybookName, hasCurrentMyBrowserSetup, hasMyBrowserBlock, miaClient, restoreLastBackup, savePlaybook,
-  miaPacing, setAgentPacing, setAgentRunMode, toolCredentialsWarning, updatePacingPrompt } from '../lib/save-browser.js';
+import { availablePlaybookName, createAgentWithPlaybook, descriptionLimit, descriptionTooLong, fitDescription, formatPlaybookName, hasMyBrowserBlock, miaClient, removeMyBrowserSetup, restoreLastBackup,
+  savePlaybook, miaPacing, setAgentPacing, toolCredentialsWarning, updatePacingPrompt } from '../lib/save-browser.js';
 
 const existing = { name: 'existing', description: '', steps: [{ type: 'say', text: 'Earlier playbook' }] };
 const added = { name: 'new-playbook', description: '', steps: [{ type: 'say', text: 'New playbook' }] };
@@ -126,7 +126,7 @@ test('backs up only after confirmation and preserves existing playbooks and full
   assert.deepEqual(storage.values, { [earlierKey]: earlier });
   const key = await savePlaybook(added, { ...args, confirm: async info => {
     assert.equal(info.config.AgentConfigID, id);
-    assert.equal(info.updatesMyBrowserPrompt, false);
+    assert.equal(info.removesMyBrowserPrompt, false);
     assert.deepEqual([info.before, info.after], [1, 2]);
     assert.deepEqual(storage.values, { [earlierKey]: earlier });
     assert.equal(puts.length, 0);
@@ -140,32 +140,21 @@ test('backs up only after confirmation and preserves existing playbooks and full
   assert.deepEqual(payloads, [{ agent_config_id: id, agent: config.Agent }]);
 });
 
-test('appends the new playbook to a my-browser agent and refreshes its prompt', async () => {
+test('removes the old my-browser block when a playbook is saved to that agent', async () => {
   const { config, original, payloads, args } = setup();
   config.Model.system_prompt = managedPrompt;
   await savePlaybook(added, { ...args, confirm(info) {
-    assert.equal(info.updatesMyBrowserPrompt, true);
+    assert.equal(info.removesMyBrowserPrompt, true);
     return true;
   } });
-  assert.equal(hasCurrentMyBrowserSetup(config), true);
-  assert.match(config.Model.system_prompt, /^new-playbook: /m);
-  assert.match(config.Model.system_prompt, /^Keep this prompt\./);
+  assert.equal(hasMyBrowserBlock(config), false);
   assert.deepEqual(payloads, [{
     agent_config_id: id, agent: { ...original.Agent, playbooks: [existing, added] },
-    model: { ...original.Model, system_prompt: config.Model.system_prompt }
+    model: { ...original.Model, system_prompt: 'Keep this prompt.' }
   }]);
 });
 
-test('rejects an invalid my-browser playbook list before writing or backing up', async () => {
-  const { config, payloads, storage, args } = setup();
-  config.Model.system_prompt = managedPrompt;
-  config.Agent.playbooks = [{ ...existing, name: 'invalid name' }];
-  await assert.rejects(savePlaybook(added, args), /invalid saved playbook list/);
-  assert.deepEqual(payloads, []);
-  assert.deepEqual(storage.values, {});
-});
-
-test('rolls back both sections if the appended playbook is saved with a stale my-browser prompt', async () => {
+test('rolls back both sections if the saved prompt still has the my-browser block', async () => {
   const { config, original, payloads, args } = setup({ toolCredentials: true,
     afterPut(current, count) { if (count === 1) current.Model.system_prompt = managedPrompt; }
   });
@@ -265,9 +254,11 @@ test('leaves edits with the same timestamp intact when they arrive before rollba
 });
 
 test('leaves a newer dashboard Model intact after an acknowledged save PUT', async () => {
+  // The dashboard edit keeps the old block, so the save cannot be verified.
+  const dashboardPrompt = `New dashboard prompt.\n\n${managedPrompt}`;
   const { config, payloads, args, storage } = setup({
     afterPut(current) {
-      current.Model.system_prompt = 'New dashboard prompt.';
+      current.Model.system_prompt = dashboardPrompt;
       current.UpdatedAt = 'dashboard-editor';
     }
   });
@@ -275,7 +266,7 @@ test('leaves a newer dashboard Model intact after an acknowledged save PUT', asy
   const before = structuredClone(config);
   await assert.rejects(savePlaybook(added, args), /changes outside this save/);
   assert.equal(payloads.length, 1);
-  assert.equal(config.Model.system_prompt, 'New dashboard prompt.');
+  assert.equal(config.Model.system_prompt, dashboardPrompt);
   assert.deepEqual(config.Agent.playbooks, [existing, added]);
   assert.deepEqual(Object.values(storage.values), [before]);
 });
@@ -534,43 +525,21 @@ test('does not retry a client error', async () => {
   assert.equal(posts.length, 1);
 });
 
-test('sets up both browser modes using whole sections and replaces a stale playbook list', async () => {
+test('removes an old my-browser block from the prompt and keeps chat input on', async () => {
   const { config, original, payloads, storage, args } = setup();
-  assert.equal(hasMyBrowserBlock(config), false);
-  await setAgentRunMode({ ...args, local: true, confirm: ({ config, addScreen }) => {
-    assert.deepEqual(config, original);
-    assert.equal(addScreen, true);
+  config.Model.system_prompt = managedPrompt;
+  const before = structuredClone(config);
+  await removeMyBrowserSetup({ ...args, confirm: ({ config: shown }) => {
+    assert.deepEqual(shown, before);
     assert.deepEqual(storage.values, {});
     assert.equal(payloads.length, 0);
     return true;
   } });
-  assert.deepEqual(Object.values(storage.values), [original]);
-  const expectedPrompt = [
-    original.Model.system_prompt, '',
-    '[browser-playbook-recorder:my-browser]',
-    "Walkthroughs run in the presenter's own browser, not yours. Never share your own screen, never open pages and never run a playbook yourself.",
-    'When someone asks to see a walkthrough, call send_chat_message once with exactly: run <name>',
-    'Use a name from this list, with no other words, quotes or punctuation:',
-    'existing: ',
-    'Then say one short sentence that it is starting. If nothing matches, say so and do not post.',
-    '[/browser-playbook-recorder:my-browser]'
-  ].join('\n');
-  assert.deepEqual(payloads[0], { agent_config_id: id, model: { ...original.Model, system_prompt: expectedPrompt },
-    agent: { ...original.Agent, chat_input: true, tools: ['screen'] } });
-  assert.equal(hasCurrentMyBrowserSetup(config), true);
-  assert.deepEqual(config.Voice, original.Voice);
-
-  config.Agent.playbooks = [added];
-  assert.equal(hasCurrentMyBrowserSetup(config), false);
-  await setAgentRunMode({ ...args, local: true });
-  assert.equal(config.Model.system_prompt, expectedPrompt.replace('existing: ', 'new-playbook: '));
-  assert.deepEqual(config.Agent.tools, ['screen']);
-  assert.equal(hasCurrentMyBrowserSetup(config), true);
-
-  await setAgentRunMode({ ...args, local: false });
+  assert.deepEqual(Object.values(storage.values), [before]);
+  assert.deepEqual(payloads[0], { agent_config_id: id, model: { ...original.Model, system_prompt: 'Keep this prompt.' },
+    agent: { ...original.Agent, chat_input: true } });
   assert.equal(hasMyBrowserBlock(config), false);
-  assert.deepEqual(config.Model, original.Model);
-  assert.deepEqual(config.Agent, { ...original.Agent, playbooks: [added], chat_input: true, tools: ['screen'] });
+  assert.deepEqual(config.Voice, original.Voice);
 });
 
 test('the Mia pacing block is inserted, replaced and removed leaving the rest of the prompt byte-identical', () => {
@@ -615,13 +584,17 @@ test('Mia pacing saves only the system prompt, after confirmation, and verifies 
     await assert.rejects(setAgentPacing({ ...args, seconds }), { message: 'Enter whole seconds from 0 to 10.' });
   }
   assert.equal(payloads.length, 2);
+  // Pacing also removes an old my-browser block, and says so at confirmation.
+  config.Model.system_prompt = managedPrompt;
+  await setAgentPacing({ ...args, seconds: 4, confirm: ({ removesMyBrowserPrompt }) => removesMyBrowserPrompt === true });
+  assert.equal(config.Model.system_prompt, updatePacingPrompt('Keep this prompt.', 4));
 });
 
-test('restores both stored sections when run-mode setup verification fails', async () => {
+test('restores both stored sections when setup setup verification fails', async () => {
   const { config, original, payloads, storage, args } = setup({ toolCredentials: true, afterPut(config, count) {
     if (count === 1) config.Agent = structuredClone(original.Agent);
   } });
-  await assert.rejects(setAgentRunMode({ ...args, local: true }), /Model and Agent sections were restored from backup/);
+  await assert.rejects(removeMyBrowserSetup(args), /Model and Agent sections were restored from backup/);
   assert.equal(payloads.length, 2);
   assert.deepEqual(payloads[0].agent.custom_functions, original.Agent.custom_functions);
   assert.deepEqual(payloads[0].agent.mcp_servers, original.Agent.mcp_servers);
@@ -631,12 +604,12 @@ test('restores both stored sections when run-mode setup verification fails', asy
   assert.deepEqual(Object.values(storage.values), [original]);
 });
 
-test('accepts a run-mode PUT that applied before the request failed', async () => {
+test('accepts a setup PUT that applied before the request failed', async () => {
   const { config, payloads, args } = setup({ afterPut(_config, count) {
     if (count === 1) throw new Error('Connection closed after write');
   } });
-  assert.deepEqual(await setAgentRunMode({ ...args, local: true }), config);
-  assert.equal(hasCurrentMyBrowserSetup(config), true);
+  assert.deepEqual(await removeMyBrowserSetup(args), config);
+  assert.equal(config.Agent.chat_input, true);
   assert.equal(payloads.length, 1);
 });
 
@@ -647,7 +620,7 @@ test('restores and verifies both sections when a throwing PUT only partly applie
       throw new Error('Connection closed during write');
     }
   } });
-  await assert.rejects(setAgentRunMode({ ...args, local: true }), /Model and Agent sections were restored from backup/);
+  await assert.rejects(removeMyBrowserSetup(args), /Model and Agent sections were restored from backup/);
   assert.deepEqual(payloads[1], { agent_config_id: id, model: original.Model, agent: original.Agent });
   assert.deepEqual(config.Model, original.Model);
   assert.deepEqual(config.Agent, original.Agent);
@@ -677,7 +650,7 @@ test('does not send a rollback if a credential changed after setup', async () =>
   const { payloads, args } = setup({ toolCredentials: true, afterPut(config, count) {
     if (count === 1) config.Agent.custom_functions[0].headers.Authorization = '****efgh';
   } });
-  await assert.rejects(setAgentRunMode({ ...args, local: true }), /saved tool credentials for lookup/);
+  await assert.rejects(removeMyBrowserSetup(args), /saved tool credentials for lookup/);
   assert.equal(payloads.length, 1);
 });
 
@@ -692,7 +665,7 @@ test('retries a transient setup read failure before rolling back a partial write
     },
     afterPut(current, count) { if (count === 1) current.Agent = structuredClone(original.Agent); }
   });
-  await assert.rejects(setAgentRunMode({ ...args, local: true }), /Model and Agent sections were restored from backup/);
+  await assert.rejects(removeMyBrowserSetup(args), /Model and Agent sections were restored from backup/);
   assert.equal(failedRead, true);
   assert.equal(payloads.length, 2);
   assert.deepEqual(config.Agent, original.Agent);
@@ -710,7 +683,7 @@ test('preserves unrelated changes found after a transient setup read failure', a
     },
     afterPut(current, count) { if (count === 1) current.Agent.instructions = 'A new dashboard edit.'; }
   });
-  await assert.rejects(setAgentRunMode({ ...args, local: true }), /changes outside this setup/);
+  await assert.rejects(removeMyBrowserSetup(args), /changes outside this setup/);
   assert.equal(failedRead, true);
   assert.equal(payloads.length, 1);
   assert.equal(config.Agent.instructions, 'A new dashboard edit.');
