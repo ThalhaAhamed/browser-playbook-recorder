@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+- **Run from a meeting** (was **Run from Google Meet**) also works with Zoom and Microsoft Teams meetings in their browser clients. The panel names the detected platform, and its target line and send confirmation hide meeting passcodes. Zoom and Teams tabs are never used as the demo tab. MIA's browser stays Google Meet only.
+
+- Manual My Browser runs can opt in to **AI fallback** using their own key and model for Claude, OpenAI, Gemini, or Grok. A replacement for a missing target is used automatically, with confirmation before potentially destructive actions.
+- **Run from Google Meet** keeps checking Mia’s status after she joins. When she leaves or is removed, **Bring Mia in** becomes available again.
+- **Remember passwords in this browser** is an opt-in encrypted vault for My Browser sign-ins, restricted to each login's allowed domains. Turning it off clears the vault and its encryption key.
+- A preview paused for sign-in now shows **Continue** on the Record tab.
+- The Record panel explains how Say steps pace MIA's browser, and Presenting options clarifies that its pacing applies only to My Browser. Discard resets the save destination to **Save as NEW agent**.
+- **Add a Say step before each page** paces a playbook in MIA's browser, which has no timed pause. Saving under an existing name on the same agent replaces that playbook after confirmation.
+- A multi-tab recording can be saved to an agent as one tab, so MIA's browser can run it: new tabs open in place and switching back reopens that tab's page. **Save to My Browser (keeps tabs)** stays the default.
+- Multi-tab walkthroughs: links opened in a new tab join the recording, closing a tab is recorded, and My Browser replays them in fresh tabs. **Refresh agents** reloads the Run lists.
+- Mia can run My Browser (multi-tab) playbooks from Google Meet. **Set up agent for my browser** lists them for Mia; share the whole window so participants see every tab.
+- **Run from Google Meet** is a guided flow: one step open at a time, finished steps collapse with **Change**, Mia's admission is checked automatically, and **Mia is already here** skips sending.
+- **Preview** replays an unsaved draft. **Save as NEW agent** is offered before recording. The Meet flow is four numbered steps under **Run from Meet in**.
+- Replay reaches controls in open shadow roots and embedded frames, keeps new-tab links in the walkthrough tab, matches text split across elements, seeks video timelines, and treats **Pause** and **Exit fullscreen** as done when there is nothing to pause or exit.
+- A timed-out step says why: still loading, not found, hidden, disabled or not accepted.
+- The orange focus outline is an **Options** setting, off by default. New logo.
+
 - The README is a step-by-step setup and usage guide with a troubleshooting table. Bug reports and feature requests use GitHub issue forms.
 - The side panel shows walkthrough progress, clearer status messages, and hints for disabled Run and Save actions. Save fields appear once a recording exists.
 - My browser runs can pause between steps, highlight click and typing targets, and type at a readable pace.

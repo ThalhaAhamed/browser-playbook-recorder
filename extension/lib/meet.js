@@ -4,6 +4,14 @@
 
   const editorSelector = 'input, textarea, [contenteditable]:not([contenteditable="false"]), [role="textbox"]';
   const composerSelector = 'textarea, [contenteditable]:not([contenteditable="false"]), [role="textbox"], input[type="text"]';
+  // Names in participant lists, video tiles and captions are not chat commands (Meet, Zoom and Teams markers).
+  const ignoredSelector = [
+    '[aria-label*="participant" i]', '[aria-label*="people" i]', '[aria-label*="roster" i]', '[aria-label*="attendee" i]',
+    '[data-tid*="roster" i]', '[class*="participants" i]',
+    '[data-participant-id]', '[data-requested-participant-id]', '[data-tid*="video-tile" i]', '[data-cid*="participant" i]',
+    '[class*="video-avatar" i]', '[class*="video-tile" i]',
+    '[aria-label*="caption" i]', '[data-tid*="caption" i]', '[class*="caption" i]'
+  ].join(', ');
   let observer;
   let listenerId;
 
@@ -27,7 +35,7 @@
       seen.add(node);
       if (opening) return;
       if (!node.isConnected || !node.parentElement ||
-          node.parentElement.closest(editorSelector + ', script, style')) return;
+          node.parentElement.closest(editorSelector + ', script, style, ' + ignoredSelector)) return;
       const name = commands.get(node.data.trim());
       if (name === undefined || now - (recent.get(name) ?? -Infinity) < 10_000) return;
       recent.set(name, now);

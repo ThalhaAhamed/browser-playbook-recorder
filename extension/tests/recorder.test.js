@@ -2,8 +2,9 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { mapRecording } from '../../src/core/convert.js';
 import { validatePlaybook } from '../../src/core/playbook.js';
-import { isSecret, isSignInPassword, makeStep } from '../lib/recorder.js';
+import { isSecret, isSignInPassword, makeStep, riskyLabel, safeHref } from '../lib/recorder.js';
 import { convertForReview } from '../lib/review.js';
+import { flattenRecording } from '../lib/local-routes.js';
 
 const user = { accessibleName: 'Email', css: '#username' };
 const password = { type: 'password', css: '#entry' };
@@ -165,4 +166,56 @@ test('classifies lowercase PIN/OTP compounds and generic code fields as other se
   }
   assert.deepEqual(makeStep({ type: 'navigate', url: 'https://example.test/?newpin=1&mfa_code=2&smsotp=3&zipcode=4' }),
     { type: 'navigate', url: 'https://example.test/?zipcode=4' });
+});
+
+test('flattens a multi-tab recording into one tab that MIA can run', () => {
+  const a = 'https://example.com/a';
+  const b = 'https://example.com/b';
+  const c = 'https://example.com/c';
+  const recording = { tabCount: 3, steps: [
+    { type: 'navigate', url: a, tab: 0 },
+    { type: 'open_tab', tab: 0, child: 1, url: b, selector: '#b' },
+    { type: 'switch_tab', tab: 1 },
+    { type: 'click', selectors: [['aria/Next']], tab: 1, assertedEvents: [{ type: 'navigation', url: c }] },
+    { type: 'open_tab', tab: 1, child: 2, url: a + '?bg', selector: '#bg', modified: true },
+    { type: 'close_tab', tab: 1 },
+    { type: 'switch_tab', tab: 0 },
+    { type: 'click', selectors: [['aria/Back']], tab: 0 },
+    { type: 'click', selectors: [['aria/Later']], tab: 2 },
+    { type: 'click', selectors: [['aria/Again']], tab: 1 }
+  ] };
+  const flat = flattenRecording(recording);
+  assert.equal(flat.tabCount, 1);
+  assert.deepEqual(flat.steps.map(step => step.type === 'navigate' ? step.url : step.selectors[0][0]),
+    [a, b, 'aria/Next', a, 'aria/Back', a + '?bg', 'aria/Later', c, 'aria/Again']);
+  assert.equal(flat.steps.some(step => 'tab' in step), false);
+  const { steps } = convertForReview(flat);
+  assert.deepEqual(steps.map(step => step.type), ['open', 'open', 'click', 'open', 'click', 'open', 'click', 'open', 'click']);
+  assert.equal(recording.steps[0].tab, 0, 'the original recording is unchanged');
+
+  assert.throws(() => flattenRecording({ tabCount: 2, steps: [{ type: 'switch_tab', tab: 1 }] }), /Tab 2's page is unknown/);
+  assert.throws(() => flattenRecording({ routeError: 'Broken route.', steps: [] }), /Broken route/);
+});
+
+test('AI fallback treats hard-to-undo labels as risky, matching whole words only', () => {
+  for (const label of ['Delete', 'Pay now', 'Place order', 'Place your order', 'Checkout', 'Check out', 'Confirm', 'Submit',
+    'Approve', 'Deactivate account', 'Close account', 'Close my account', 'Archive', 'Revoke access', 'Discard changes', 'Reset',
+    'Erase all data', 'Sign out', 'Log out', 'Logout', 'Cancel subscription', 'Send invoice', 'deleteAccountButton', 'btn-place-order',
+    'Place\norder', 'Buy', 'Transfer funds', 'Unsubscribe']) {
+    assert.equal(riskyLabel(label), true, label);
+  }
+  for (const label of ['Repayment schedule', 'Resend code', 'Next', 'Open details', 'Payload', 'Resettlement', 'Confirmation number', '', null]) {
+    assert.equal(riskyLabel(label), false, String(label));
+  }
+});
+
+test('link hrefs carrying secrets stay out of selectors', () => {
+  assert.equal(safeHref('/settings?page=2', 'https://example.test/a'), true);
+  assert.equal(safeHref('/reset?password=hunter2', 'https://example.test/a'), false);
+  assert.equal(safeHref('/cb#access_token=abc', 'https://example.test/a'), false);
+  assert.equal(safeHref('https://user:pw@example.test/', 'https://example.test/a'), false);
+  assert.equal(safeHref('javascript:void(0)', 'https://example.test/a'), false);
+  // After a secret is typed, a password can sit under any parameter name.
+  assert.equal(safeHref('/next?state=hunter2', 'https://example.test/a', true), false);
+  assert.equal(safeHref('/next', 'https://example.test/a', true), true);
 });

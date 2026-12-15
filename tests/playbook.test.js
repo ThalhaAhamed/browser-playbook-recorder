@@ -53,3 +53,13 @@ test('verification detects missing or modified old or new playbooks', () => {
     assert.equal(verifySave(agent, { playbooks: items }, playbook), false);
   }
 });
+
+test('replaces a same-named playbook in place only when asked, and verifies the new version', () => {
+  const updated = { ...previous[0], description: 'Updated' };
+  const merged = mergePlaybook(agent, updated, { replace: true });
+  assert.deepEqual(merged.playbooks, [updated, ...agent.playbooks.slice(1)]);
+  assert.equal(merged.playbooks.length, agent.playbooks.length);
+  assert.equal(verifySave(agent, { playbooks: merged.playbooks }, updated), true);
+  assert.equal(verifySave(agent, { playbooks: agent.playbooks }, updated), false, 'the old version does not count');
+  assert.throws(() => mergePlaybook(agent, updated), /already exists/);
+});

@@ -95,6 +95,11 @@ async function responseErrorReason(response, apiKey, requestBody) {
     .replace(/\s+/g, ' ').trim().slice(0, 300);
 }
 
+function withErrorContext(error, message) {
+  const separator = /[.!?]$/.test(error.message) ? ' ' : '. ';
+  return Object.assign(new Error(`${error.message}${separator}${message}`, { cause: error }), { status: error.status });
+}
+
 export function miaClient(apiKey, fetchImpl = fetch) {
   if (!apiKey?.trim()) throw new Error('Set your MeetStream API key in Options.');
   async function request(method, body) {
@@ -138,7 +143,16 @@ export function miaClient(apiKey, fetchImpl = fetch) {
       return config;
     },
     async create(body) {
-      const response = await request('POST', body);
+      let response;
+      try {
+        response = await request('POST', body);
+      } catch (error) {
+        if (error.status === undefined || (error.status >= 500 && error.status <= 599)) {
+          // The service may have created the agent even when the response failed.
+          throw withErrorContext(error, `Check the dashboard for an agent named ${body.agent_name} before retrying.`);
+        }
+        throw error;
+      }
       const data = await response.json().catch(() => null);
       if (typeof data?.agent_config_id !== 'string' || !/^[a-z0-9_-]+$/i.test(data.agent_config_id)) {
         throw new Error('MeetStream accepted the create request but returned no valid new agent ID. Check the dashboard before retrying.');
@@ -208,40 +222,6 @@ function copyToolForCreate(tool, fallbackName, missingToolHeaders) {
   return Object.keys(headers).length ? { ...tool, headers } : withoutHeaders;
 }
 
-const serverError = error => error?.status >= 500 && error.status <= 599;
-
-const checkDashboard = (status, name) => new Error(
-  `MeetStream had a server error (HTTP ${status}). Check the dashboard for an agent named ${name} before trying again.`);
-
-// Retry a 5xx once with the same body, but only when no agent with this name has appeared since just
-// before the POST. A new one may be this request's or another save's, so the user checks the dashboard.
-async function createOnce(api, body) {
-  let before;
-  try {
-    before = new Set((await api.list()).map(agent => agent?.AgentConfigID));
-  } catch {
-    // Without a snapshot a created agent cannot be told apart from an older one, so a 5xx is not retried.
-  }
-  for (let attempt = 1; ; attempt++) {
-    try {
-      return await api.create(body);
-    } catch (error) {
-      if (!serverError(error)) throw error;
-      if (!before) throw checkDashboard(error.status, body.agent_name);
-      let appeared;
-      try {
-        appeared = (await api.list()).some(agent => !before.has(agent?.AgentConfigID) && agent?.AgentName === body.agent_name);
-      } catch {
-        throw checkDashboard(error.status, body.agent_name);
-      }
-      if (appeared) throw checkDashboard(error.status, body.agent_name);
-      if (attempt === 2) {
-        throw new Error(`MeetStream had a server error (HTTP ${error.status}). Nothing was created. Try again, or use Add to existing agent.`);
-      }
-    }
-  }
-}
-
 export function toolCredentialsWarning(missingToolHeaders = [], { created = false } = {}) {
   if (!missingToolHeaders.length) return '';
   const tools = missingToolHeaders.map(({ tool, headers }) => `${tool} (${headers.join(', ')})`);
@@ -268,7 +248,10 @@ export async function createAgentWithPlaybook(playbook, { templateId, name = pla
     throw new Error('The template is missing a valid mode or model.');
   }
   const inheritedSetup = hasMyBrowserBlock(template);
-  const model = inheritedSetup ? { ...Model, system_prompt: updatePrompt(Model.system_prompt, '') } : Model;
+  const model = { ...Model };
+  if (inheritedSetup) model.system_prompt = updatePrompt(Model.system_prompt, '');
+  // MeetStream selects the model for xAI realtime agents.
+  if (Mode === 'realtime' && model.provider === 'xai') delete model.model;
   const agent = { ...template.Agent, playbooks: [playbook] };
   const missingToolHeaders = [];
   if (Array.isArray(agent.custom_functions)) {
@@ -296,7 +279,7 @@ export async function createAgentWithPlaybook(playbook, { templateId, name = pla
 
   // Voice, transcriber and wake word are documented as pipeline-only sections.
   const pipeline = Mode === 'pipeline';
-  const id = await createOnce(api, {
+  const id = await api.create({
     agent_name: agentName, mode: Mode, model,
     ...(Voice == null || !pipeline ? {} : { voice: Voice }),
     ...(Transcriber == null || !pipeline ? {} : { transcriber: Transcriber }),
@@ -346,16 +329,22 @@ async function assertUnchanged(api, config) {
 const myBrowserBlock = /^\[browser-playbook-recorder:my-browser\]\r?\n[\s\S]*?^\[\/browser-playbook-recorder:my-browser\](?=\r?$)/m;
 const isRecord = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 
-function browserInstructions(agent) {
+const runnableName = name => typeof name === 'string' && /^[a-z0-9][a-z0-9_-]{0,39}$/.test(name);
+
+// routes: My Browser playbooks saved in this extension. Mia lists them after the agent's own,
+// and an agent playbook wins when both share a name.
+function browserInstructions(agent, routes = []) {
   const playbooks = agent.playbooks ?? [];
-  if (!Array.isArray(playbooks) || playbooks.some(item => typeof item?.name !== 'string' ||
-      !/^[a-z0-9][a-z0-9_-]{0,39}$/.test(item.name) || typeof item.description !== 'string')) return;
+  if (!Array.isArray(playbooks) || playbooks.some(item => !runnableName(item?.name) || typeof item.description !== 'string')) return;
+  const names = new Set(playbooks.map(item => item.name));
+  const local = (Array.isArray(routes) ? routes : []).filter(route => runnableName(route?.name) &&
+    typeof route.description === 'string' && !names.has(route.name) && names.add(route.name));
   return [
     '[browser-playbook-recorder:my-browser]',
     "Walkthroughs run in the presenter's own browser, not yours. Never share your own screen, never open pages and never run a playbook yourself.",
     'When someone asks to see a walkthrough, call send_chat_message once with exactly: run <name>',
     'Use a name from this list, with no other words, quotes or punctuation:',
-    ...playbooks.map(({ name, description }) => name + ': ' + description.replace(/[\r\n\u2028\u2029]+/g, ' ')),
+    ...[...playbooks, ...local].map(({ name, description }) => name + ': ' + description.replace(/[\r\n\u2028\u2029]+/g, ' ')),
     'Then say one short sentence that it is starting. If nothing matches, say so and do not post.',
     '[/browser-playbook-recorder:my-browser]'
   ].join('\n');
@@ -366,9 +355,9 @@ export function hasMyBrowserBlock(config) {
   return typeof prompt === 'string' && myBrowserBlock.test(prompt);
 }
 
-export function hasCurrentMyBrowserSetup(config) {
+export function hasCurrentMyBrowserSetup(config, routes = []) {
   if (!isRecord(config?.Agent) || !hasMyBrowserBlock(config)) return false;
-  return myBrowserBlock.exec(config.Model.system_prompt)[0].replace(/\r\n/g, '\n') === browserInstructions(config.Agent);
+  return myBrowserBlock.exec(config.Model.system_prompt)[0].replace(/\r\n/g, '\n') === browserInstructions(config.Agent, routes);
 }
 
 function updatePrompt(prompt, instructions) {
@@ -432,13 +421,13 @@ function assertToolCredentialsUnchanged(agent, current) {
   }
 }
 
-export async function setAgentRunMode({ id, local, api, storage, confirm, now = () => new Date() }) {
+export async function setAgentRunMode({ id, local, api, storage, confirm, routes = [], now = () => new Date() }) {
   validateId(id);
   const before = await api.get(id);
   if (!isRecord(before.Model) || (before.Model.system_prompt != null && typeof before.Model.system_prompt !== 'string')) {
     throw new Error('The stored Model section is invalid.');
   }
-  const instructions = local ? browserInstructions(before.Agent) : '';
+  const instructions = local ? browserInstructions(before.Agent, routes) : '';
   if (instructions === undefined) throw new Error('The agent has an invalid saved playbook list.');
   const tools = before.Agent.tools ?? [];
   if (local && !Array.isArray(tools)) throw new Error('The stored agent tools are invalid.');
@@ -471,58 +460,66 @@ export async function setAgentRunMode({ id, local, api, storage, confirm, now = 
   throw new Error('Agent setup verification failed. The Model and Agent sections were restored from backup.');
 }
 
-export async function savePlaybook(playbook, { id, api, storage, confirm, newLogin, now = () => new Date() }) {
+export async function savePlaybook(playbook, { id, api, storage, confirm, newLogin, routes = [], replace = false, now = () => new Date() }) {
   validatePlaybook(playbook);
   assertDescriptionFits(playbook.description);
   validateId(id);
   const before = await api.get(id);
-  const agent = mergePlaybook(withLogin(before.Agent, newLogin), playbook);
+  const replacing = replace && Array.isArray(before.Agent?.playbooks) && before.Agent.playbooks.some(item => item?.name === playbook.name);
+  const agent = mergePlaybook(withLogin(before.Agent, newLogin), playbook, { replace });
   const keptLogins = (agent.logins ?? []).map(login => login?.name);
   let model;
   if (hasMyBrowserBlock(before)) {
-    const instructions = browserInstructions(agent);
+    const instructions = browserInstructions(agent, routes);
     if (instructions === undefined) throw new Error('The agent has an invalid saved playbook list.');
     model = { ...before.Model, system_prompt: updatePrompt(before.Model.system_prompt, instructions) };
   }
-  if (!await confirm({ config: before, before: agent.playbooks.length - 1, after: agent.playbooks.length,
-    updatesMyBrowserPrompt: Boolean(model) })) {
+  if (!await confirm({ config: before, before: agent.playbooks.length - (replacing ? 0 : 1), after: agent.playbooks.length,
+    updatesMyBrowserPrompt: Boolean(model), replacing: replacing ? playbook.name : undefined })) {
     throw new Error('Save cancelled.');
   }
   const backupKey = await keepBackup(storage, before, now);
   assertToolCredentialsUnchanged(agent, (await assertUnchanged(api, before)).Agent);
+  let putError;
   try {
     await api.put(id, agent, model);
-  } catch {
+  } catch (error) {
     // A failed response can arrive after the service applied all or part of the write.
+    putError = error;
   }
 
   const saved = await api.get(id).catch(() => null);
   if (saved && verifySave(before.Agent, saved.Agent, playbook) && hasLogins(saved.Agent, keptLogins) &&
-      (!model || hasCurrentMyBrowserSetup(saved))) return backupKey;
-  if (!saved) {
-    throw new Error('Save verification failed. The current state could not be checked before rollback. The local backup is still available.');
+      (!model || hasCurrentMyBrowserSetup(saved, routes))) return backupKey;
+  if (saved && comparableConfig(saved) === comparableConfig(before)) {
+    throw putError ?? new Error('Save verification failed. The previous configuration is still in place. The local backup is still available.');
   }
-  assertToolCredentialsUnchanged(before.Agent, saved.Agent);
-  assertKnownWriteState(saved, before, agent, model, 'Save');
-  // The write API is unconditional. Check the observed version again before compensating.
-  let current;
   try {
-    current = await assertUnchanged(api, saved);
-  } catch {
-    throw new Error('Save verification failed. The agent version could not be confirmed before rollback. The local backup is still available.');
+    if (!saved) {
+      throw new Error('Save verification failed. The current state could not be checked before rollback. The local backup is still available.');
+    }
+    assertToolCredentialsUnchanged(before.Agent, saved.Agent);
+    assertKnownWriteState(saved, before, agent, model, 'Save');
+    // The write API is unconditional. Recheck the version and contents before compensating.
+    const current = await assertUnchanged(api, saved).catch(() => null);
+    if (current) assertToolCredentialsUnchanged(before.Agent, current.Agent);
+    if (!current || comparableConfig(current) !== comparableConfig(saved)) {
+      throw new Error('Save verification failed. The agent version could not be confirmed before rollback. The local backup is still available.');
+    }
+    try {
+      await api.put(id, before.Agent, model ? before.Model : undefined);
+    } catch {
+      // Verify the rollback even if its response was lost.
+    }
+    const restored = await api.get(id).catch(() => null);
+    if (!restored || comparableValue(restored.Agent) !== comparableValue(before.Agent) ||
+        (model && comparableValue(restored.Model) !== comparableValue(before.Model))) {
+      throw new Error('Save verification failed and the restore could not be verified. The local backup is still available.');
+    }
+    throw new Error('Save verification failed. The agent was restored from backup.');
+  } catch (error) {
+    throw putError ? withErrorContext(putError, error.message) : error;
   }
-  assertToolCredentialsUnchanged(before.Agent, current.Agent);
-  try {
-    await api.put(id, before.Agent, model ? before.Model : undefined);
-  } catch {
-    // Verify the rollback even if its response was lost.
-  }
-  const restored = await api.get(id).catch(() => null);
-  if (!restored || comparableValue(restored.Agent) !== comparableValue(before.Agent) ||
-      (model && comparableValue(restored.Model) !== comparableValue(before.Model))) {
-    throw new Error('Save verification failed and the restore could not be verified. The local backup is still available.');
-  }
-  throw new Error('Save verification failed. The agent was restored from backup.');
 }
 
 export async function restoreLastBackup({ id, api, storage, confirm }) {

@@ -11,7 +11,7 @@
     "playbook": "src/cli.js"
   },
   "scripts": {
-    "test": "node --test"
+    "test": "node extension/build.mjs && node --test"
   },
   "dependencies": {
     "puppeteer": "26.0.0"

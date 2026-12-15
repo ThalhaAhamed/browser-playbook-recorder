@@ -1,4 +1,4 @@
-import { validatePlaybook, webUrl } from './playbook.js';
+import { maxSteps, validatePlaybook, webUrl } from './playbook.js';
 
 const secretField = /pass(word|code)?|pwd|secret|token|api.?key|(?:^|[^a-z0-9])(?:t?otp[a-z0-9]*|pin(?:code|number|input|field|entry|value|digit|[0-9])*|(?:cvv|cvc|csc)[0-9]*|one[-_ ]?time(?:[-_ ]?code)?|card[-_ ]?(?:number|code|security)|(?:security|verification)[-_ ]?code|[a-z]*(?:otp|pin)|(?:mfa|2fa|auth|sms|login|access|verify)[-_ ]?code|digit[-_ ]?code)(?=$|[^a-z0-9])|(?:^|[#/"'=])code(?=$|["'\]])/i;
 const splitIdentifier = value => value.replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2').replace(/([a-z0-9])([A-Z])/g, '$1 $2');
@@ -35,10 +35,22 @@ function topFrame(step) {
     (step.frame === undefined || (Array.isArray(step.frame) && step.frame.length === 0));
 }
 
+const selectTag = /(?:^|[\s>/])select(?=$|[\s#.\[:/])/i;
+
 function canType(step) {
   return step?.type === 'change' && topFrame(step) &&
-    !selectors(step).some(value => /(?:^|[\s>/])select(?=$|[\s#.\[:/])|\[role=["']?(?:combobox|listbox)\b/i.test(value));
+    !selectors(step).some(value => selectTag.test(value) || /\[role=["']?(?:combobox|listbox)\b/i.test(value));
 }
+
+// A native <select> (its CSS selector names the tag) replays as a type step whose text is the chosen option.
+function nativeSelect(step) {
+  return step?.type === 'change' && topFrame(step) && selectTag.test(css(step) ?? '');
+}
+
+export const dropdownWarning = "MIA's browser has not been verified choosing dropdown options; test it with Preview in this browser first.";
+const openingDropdown = 'Opening the dropdown is part of choosing the option.';
+export const dropdownFallbackWarning = `Saved as a type step to stay within ${maxSteps} steps. MIA's browser cannot choose this dropdown option; it works in this browser.`;
+const maxDropdownArrows = 30;
 
 function navigations(step) {
   return Array.isArray(step?.assertedEvents)
@@ -123,20 +135,35 @@ export function mapRecording(recording, { name, description, login } = {}) {
   const pressed = new Map();
   const positions = new Map();
   let previous;
+  let beforeScroll;
   let scroll;
+  let dropdown;
+  const keyboardChoices = [];
+  const sources = new Map();
   const record = (index, status, detail = '') => {
     const type = recording.steps[index]?.type;
     report[index] = (index + 1) + '. ' + (supported.has(type) ? type : 'unsupported') +
       ' — ' + status + (detail ? ' — ' + detail : '');
   };
   const add = (index, step, detail) => {
+    // A field's earlier partial text (e.g. an autocomplete firing change mid-typing) is replaced by the later one.
+    const at = steps.findLastIndex(item => item.type !== 'scroll');
+    const earlier = steps[at];
+    if (step.type === 'type' && earlier?.type === 'type' && !earlier.submit &&
+        earlier.selector === step.selector && earlier.target === step.target) {
+      steps.splice(at, 1);
+      record(sources.get(earlier), 'merged', 'A later change to the same field replaces this text.');
+    }
     steps.push(step);
+    sources.set(step, index);
     record(index, 'converted', detail);
   };
   const drop = (index, detail) => record(index, 'dropped-with-warning', detail);
 
   recording.steps.forEach((step, index) => {
     if (step?.type !== 'scroll') scroll = undefined;
+    // The step before any scrolls that lead up to this one.
+    if (recording.steps[index - 1]?.type !== 'scroll') beforeScroll = previous;
     if (replacements.has(index)) {
       const replacement = replacements.get(index);
       if (replacement) steps.push(replacement);
@@ -166,7 +193,9 @@ export function mapRecording(recording, { name, description, login } = {}) {
           positions.clear();
           return record(index, 'merged', ['The preceding submit already navigates.', warning].filter(Boolean).join(' '));
         }
-        if (prior?.type === 'click' && navigations(prior).some(event => !event.url || event.url === step.url)) {
+        // Clicking scrolls the target into view first, so the click can sit before scroll steps.
+        const trigger = prior?.type === 'scroll' ? beforeScroll : prior;
+        if (trigger?.type === 'click' && navigations(trigger).some(event => !event.url || event.url === step.url)) {
           return record(index, 'merged', ['The preceding click already navigates.', warning].filter(Boolean).join(' '));
         }
         positions.clear();
@@ -180,6 +209,44 @@ export function mapRecording(recording, { name, description, login } = {}) {
         if (redactedClick && !selector) {
           previous = undefined;
           return drop(index, 'Skipped a redacted field click without a replayable selector.');
+        }
+        // The user's own clicks that open the dropdown just before or after the choice are part of it.
+        if (step.type === 'click' && selector && dropdown?.selector === selector && steps.at(-1) === dropdown.last) {
+          return record(index, 'merged', openingDropdown);
+        }
+        if (nativeSelect(step)) {
+          if (typeof step.value !== 'string' || !step.value.trim()) return drop(index, 'Expected a dropdown choice.');
+          // A later choice in the same dropdown replaces the one just before it, whichever form either took.
+          // The earlier block is found by identity: a released modifier can insert a step before it.
+          if (dropdown?.selector === selector && steps.at(-1) === dropdown.last) {
+            record(sources.get(dropdown.first), 'merged', 'A later choice in the same dropdown replaces this one.');
+            steps.splice(steps.indexOf(dropdown.first));
+          }
+          const arrows = step.option?.enabledBefore;
+          // Older recordings lack the option position; very long lists keep the type step.
+          if (!Number.isSafeInteger(arrows) || arrows < 0 || arrows > maxDropdownArrows) {
+            const typed = { type: 'type', selector, text: step.value };
+            add(index, typed, dropdownWarning);
+            dropdown = { selector, first: typed, last: typed };
+            return;
+          }
+          const opener = steps.at(-1);
+          const openerIndex = sources.get(opener);
+          if (opener?.type === 'click' && recording.steps[openerIndex]?.type === 'click' &&
+              css(recording.steps[openerIndex]) === selector) {
+            steps.pop();
+            record(openerIndex, 'merged', openingDropdown);
+          }
+          // Home reaches the first enabled option; ArrowDown, like Chrome, skips disabled ones.
+          const keys = [{ type: 'key', keys: 'Home' }, ...Array.from({ length: arrows }, () => ({ type: 'key', keys: 'ArrowDown' })),
+            { type: 'key', keys: 'Enter' }];
+          const click = { type: 'click', selector };
+          // Verified in MIA's browser, so this is a note, not a warning.
+          add(index, click, `saved as keyboard steps (click, Home, ↓ ×${arrows}, Enter).`);
+          steps.push(...keys);
+          dropdown = { selector, first: click, last: keys.at(-1) };
+          keyboardChoices.push({ index, click, length: keys.length + 1, arrows, type: { type: 'type', selector, text: step.value } });
+          return;
         }
         if (step.type === 'change' && !canType(step)) return drop(index, 'Select changes are unsupported.');
         if (!text && !selector) return drop(index, 'No supported text, aria or CSS selector.');
@@ -199,6 +266,14 @@ export function mapRecording(recording, { name, description, login } = {}) {
           return url && privateHost(url);
         }) ? privateWarning : '';
         const target = text && !textEntry && !(step.preferCss === true && selector) ? { text } : { selector };
+        // A link found only by position is often inside a hover menu that is closed on replay; open its page instead.
+        const destination = navigations(step).map(event => webUrl(event.url)).find(Boolean);
+        // Only a link, or an element inside one (some compound is an <a>), goes straight to its page;
+        // a form submit must still click.
+        if (target.selector?.includes(':nth-of-type(') && /(?:^|[\s>])a(?:[:.[#][^\s>]*)?(?=$|[\s>])/.test(target.selector) &&
+            !textEntry && destination) {
+          return add(index, { type: 'open', url: destination.href }, warning);
+        }
         if (step.waitForTarget === true) steps.push({ type: 'wait_for', ...target });
         return add(index, { type: 'click', ...target }, warning);
       }
@@ -286,6 +361,17 @@ export function mapRecording(recording, { name, description, login } = {}) {
   for (const [key, entry] of pressed) {
     if (!entry.used) drop(entry.index, 'Modifier ' + key + ' was never released or used.');
   }
+  // Over the step limit, the longest keyboard dropdown choices go back to single type steps until it fits.
+  const live = keyboardChoices.filter(choice => steps.includes(choice.click)).sort((a, b) => b.arrows - a.arrows);
+  const fellBack = [];
+  for (const choice of live) {
+    if (steps.length <= maxSteps) break;
+    steps.splice(steps.indexOf(choice.click), choice.length, choice.type);
+    record(choice.index, 'converted', dropdownFallbackWarning);
+    fellBack.push(choice.type);
+  }
+  // Positions in playbook.steps of the type steps that replaced keyboard choices, in step order.
+  const fallbacks = fellBack.map(step => steps.indexOf(step)).sort((a, b) => a - b);
   const playbook = { name, description, steps };
   const containsSecret = value => {
     if (typeof value === 'string') return [...secrets].some(secret => value.includes(secret));
@@ -294,5 +380,5 @@ export function mapRecording(recording, { name, description, login } = {}) {
   if (secrets.size && containsSecret({ playbook, report })) {
     throw new Error('A recorded secret appears outside the login sequence. Create a login on the agent’s Logins tab and re-run with --login after removing the additional occurrence.');
   }
-  return { playbook: validatePlaybook(playbook), report };
+  return { playbook: validatePlaybook(playbook), report, fallbacks };
 }

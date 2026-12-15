@@ -7,6 +7,7 @@
   let finish;
   let recordingId;
   let activeRecordingId;
+  let safeHref = () => false;
   const editable = '[contenteditable]:not([contenteditable=false])';
   const textInputTypes = new Set(['text', 'search', 'email', 'tel', 'url', 'number']);
 
@@ -20,9 +21,10 @@
         const id = `${tag === 'select' ? tag : ''}#${CSS.escape(element.id)}`;
         if (unique(id)) return id;
       }
-      for (const attribute of ['data-testid', 'name', 'type']) {
+      // href keeps icon-only links stable when the nav layout shifts; positions do not.
+      for (const attribute of ['data-testid', 'name', 'href', 'type']) {
         const value = element.getAttribute(attribute);
-        if (!value) continue;
+        if (!value || (attribute === 'href' && !safeHref(value, element.baseURI))) continue;
         const selector = `${tag}[${attribute}=${CSS.escape(value)}]`;
         if (unique(selector)) return selector;
       }
@@ -92,7 +94,9 @@
     return false;
   }
 
-  function start(id, { isOtherSecret, isSecret, makeStep }) {
+  function start(id, { isOtherSecret, isSecret, makeStep, safeHref: hrefCheck }) {
+    // After a secret is typed, any query or fragment may carry it, as in navigation cleaning.
+    safeHref = (value, base) => hrefCheck(value, base, afterSecret);
     listeners?.abort();
     listeners = new AbortController();
     const pressed = new Set();
@@ -100,6 +104,7 @@
     const flushed = new WeakSet();
     const appeared = new WeakMap();
     let lastClick = performance.now();
+    let afterSecret = false;
     // A field once seen as a password stays secret after a show-password toggle unmasks it.
     const passwords = new WeakSet();
     const secretFields = new WeakSet();
@@ -204,8 +209,8 @@
       }
       return field;
     };
-    const emit = (step, passwordField) => {
-      if (step) chrome.runtime.sendMessage({ kind: 'recorder.step', id, step, passwordField }).catch(() => {});
+    const emit = (step, passwordField, link) => {
+      if (step) chrome.runtime.sendMessage({ kind: 'recorder.step', id, step, passwordField, link }).catch(() => {});
     };
     const add = (type, handle) => document.addEventListener(type, event => {
       if (event.isTrusted) handle(event, event.composedPath()[0]);
@@ -216,6 +221,7 @@
       const field = describeField(element);
       if (field.type !== 'password') credentialExcluded.add(element);
       if (isSecret(field)) {
+        afterSecret = true;
         // Only the background worker receives sign-in values, for the dashboard prefill.
         // A port reaches only the background worker; sendMessage would also reach the side panel.
         if (field.type === 'password' && username && element.value) {
@@ -225,22 +231,38 @@
         return makeStep({ type: 'change', field });
       }
       if (element.matches('input[type=file], input[type=hidden]')) return;
-      const value = element.isContentEditable ? element.innerText : element.value;
+      // A dropdown choice is kept as the option's visible label, which replay matches first.
+      const value = element.isContentEditable ? element.innerText
+        : element.matches('select:not([multiple])') ? (element.selectedOptions[0]?.label ?? element.value).trim() : element.value;
       if (element.matches(usernameFields)) {
         username = value;
         usernameInput = element;
       }
-      return makeStep({ type: 'change', field, value });
+      // A dropdown's position lets the converter replay it as keyboard steps.
+      const options = element.matches('select:not([multiple])') && element.selectedIndex >= 0 ? [...element.options] : null;
+      const option = options && { index: element.selectedIndex, count: options.length,
+        enabledBefore: options.slice(0, element.selectedIndex).filter(item => !item.matches(':disabled')).length };
+      return makeStep({ type: 'change', field, value, option });
     };
     const flush = field => {
       emit(change(field), passwordTyped.get(field));
       flushed.add(field);
     };
 
-    add('click', (event, node) => {
+    const click = (event, node) => {
       if (!(node instanceof Element)) return;
+      if (event.button > 1) return;
       if (event.detail === 0 && pressed.has('Enter')) return;
       const target = node.closest(`button, a, input, label, select, textarea, [role=button], [role=link], [role=option], ${editable}`) ?? node;
+      const modified = event.button === 1 || event.ctrlKey || event.metaKey;
+      const anchor = target.closest('a[href]:not([download])');
+      if (anchor && (event.shiftKey || event.altKey)) return;
+      const newTab = anchor &&
+        (modified || (anchor.target || document.querySelector('base[target]')?.target)?.toLowerCase() === '_blank');
+      if (event.type === 'auxclick' && !newTab) return;
+      if (newTab) {
+        for (const field of dirty) flush(field);
+      }
       // A label triggers a second click on its associated form control.
       if (target.control) return;
       const field = describeField(target);
@@ -261,13 +283,19 @@
         }
       }
       lastClick = performance.now();
-      emit(makeStep({ type: 'click', field, textEntry, preferCss: needsClickSelector(target, field), waitForTarget }));
-    });
+      const link = newTab && { url: makeStep({ type: 'navigate', url: anchor.href, afterSecret })?.url,
+        modified, selector: shortSelector(anchor) };
+      emit(makeStep({ type: 'click', field, textEntry, preferCss: needsClickSelector(target, field), waitForTarget }),
+        undefined, link || undefined);
+    };
+    add('click', click);
+    add('auxclick', click);
     add('input', (_, node) => {
       const field = fieldFor(node);
       if (field) flushed.delete(field);
       if (field && !field.matches('input[type=checkbox], input[type=radio], select')) {
         if (!dirty.has(field) && isSecret(describeField(field))) {
+          afterSecret = true;
           chrome.runtime.sendMessage({ kind: 'recorder.secret', id }).catch(() => {});
         }
         if (!passwords.has(field)) credentialExcluded.add(field);
@@ -284,8 +312,11 @@
       const field = fieldFor(node);
       if (dirty.has(field)) flush(field);
     });
+    window.addEventListener('blur', () => {
+      for (const field of dirty) flush(field);
+    }, { signal: listeners.signal });
     add('keydown', (event, node) => {
-      if (event.repeat || event.isComposing) return;
+      if (!(event instanceof KeyboardEvent) || event.repeat || event.isComposing) return;
       const element = fieldFor(node);
       const field = element ? describeField(element) : undefined;
       if ((event.key === 'Tab' || (event.key === 'Enter' && !element?.matches('textarea, [contenteditable]'))) && dirty.has(element)) {
@@ -298,6 +329,7 @@
       emit(step);
     });
     add('keyup', event => {
+      if (!(event instanceof KeyboardEvent)) return;
       if (pressed.delete(event.key)) emit({ type: 'keyUp', key: event.key });
     });
     add('scroll', (_, node) => {
@@ -316,8 +348,75 @@
     };
   }
 
+  function collectAiCandidates(id, action, riskyLabel) {
+    const editableSelector = 'input:is(:not([type]), [type=text], [type=search], [type=email], [type=tel], [type=url], [type=number]), textarea, [contenteditable="true"]';
+    const interactive = 'button, a[href], input:not([type=hidden]), select, textarea, summary, [contenteditable="true"], ' +
+      '[role=button], [role=link], [role=option], [role=checkbox], [role=radio], [role=switch], [role=tab], [role=menuitem]';
+    const visible = element => {
+      const box = element.getBoundingClientRect();
+      return element.isConnected && box.width > 0 && box.height > 0 &&
+        !['hidden', 'collapse'].includes(getComputedStyle(element).visibility);
+    };
+    const eligible = element => visible(element) && !element.matches('input[type=password]') &&
+      (action === 'wait_for' || !element.matches(':disabled, [aria-disabled=true]')) &&
+      (action !== 'type' || (element.matches(editableSelector) && !element.matches('[readonly]')));
+    const trim = value => (value ?? '').replace(/\s+/g, ' ').trim().slice(0, 80);
+    const visibleText = element => element.matches('input, textarea, select, [contenteditable]') ||
+      element.querySelector('input, textarea, select, [contenteditable]') ? '' : element.innerText ?? '';
+    function describe(element, text) {
+      const attr = name => trim(element.getAttribute(name));
+      let href;
+      if (element.matches('a[href]')) {
+        try {
+          const url = new URL(element.href);
+          if (['http:', 'https:'].includes(url.protocol)) href = url.pathname;
+        } catch {
+          // An invalid link still has a label but no usable destination.
+        }
+      }
+      return { tag: element.localName, role: attr('role'), text: trim(text),
+        ariaLabel: attr('aria-label'), title: attr('title'), placeholder: attr('placeholder'),
+        name: attr('name'), id: attr('id'), href,
+        // Anything that submits a form (including a plain <button> inside one) counts as risky.
+        destructive: riskyLabel([text, element.matches('input:is([type=button], [type=submit], [type=reset])') ? element.value : '',
+          element.getAttribute('aria-label'), element.getAttribute('title'), element.id].join(' ')) ||
+          element.matches('input:is([type=submit], [type=image])') || Boolean(element.form && element.type === 'submit') };
+    }
+    const signature = (element, metadata, text) => JSON.stringify([metadata, text, element.getAttribute('aria-label'),
+      element.getAttribute('href'), element.getAttribute('target'), element.getAttribute('type'),
+      element.getAttribute('formaction'), element.form?.getAttribute('action')]);
+    const entries = [];
+    function visit(root) {
+      for (const element of root.querySelectorAll('*')) {
+        if (entries.length >= 150) return;
+        if (element.matches(interactive) && eligible(element)) {
+          const text = visibleText(element);
+          const metadata = describe(element, text);
+          entries.push({ element, metadata, signature: signature(element, metadata, text) });
+        }
+        if (element.shadowRoot) visit(element.shadowRoot);
+      }
+    }
+    visit(document);
+    const href = location.href;
+    globalThis.playbookAiTarget = (snapshot, index) => {
+      if (snapshot !== id || href !== location.href) return;
+      globalThis.playbookAiTarget = undefined;
+      const entry = entries[index];
+      if (!entry || !eligible(entry.element)) return;
+      const text = visibleText(entry.element);
+      if (signature(entry.element, describe(entry.element, text), text) === entry.signature) return entry.element;
+    };
+    return { page: { title: document.title, url: location.origin + location.pathname },
+      candidates: entries.map(entry => entry.metadata) };
+  }
+
   chrome.runtime.onMessage.addListener((message, sender, reply) => {
     if (sender.id !== chrome.runtime.id) return;
+    if (message.kind === 'runner.ai.collect') {
+      builders.then(module => reply(collectAiCandidates(message.id, message.action, module.riskyLabel)), () => reply(null));
+      return true;
+    }
     if (message.kind === 'recorder.activate') {
       if (Date.now() >= message.expiresAt) return reply(false);
       if (activeRecordingId === message.id) return reply(true);
@@ -333,7 +432,8 @@
     if (message.kind === 'recorder.deactivate' && message.id === recordingId) {
       recordingId = undefined;
       activeRecordingId = undefined;
-      const pending = finish?.() ?? [];
+      listeners?.abort();
+      const pending = message.flush === false ? [] : finish?.() ?? [];
       finish = undefined;
       reply(pending);
     }

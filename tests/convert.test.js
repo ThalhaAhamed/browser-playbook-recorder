@@ -4,7 +4,8 @@ import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'n
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
-import { mapRecording } from '../src/core/convert.js';
+import { dropdownFallbackWarning, mapRecording } from '../src/core/convert.js';
+import { maxSteps } from '../src/core/playbook.js';
 
 const fixture = name => JSON.parse(readFileSync(new URL('./fixtures/' + name + '.json', import.meta.url), 'utf8'));
 const flags = { name: 'demo', description: 'Demo' };
@@ -24,12 +25,14 @@ test('maps supported Recorder steps and reports every input in order', () => {
     { type: 'wait_for', text: 'Ready', timeout_ms: 1234 },
     { type: 'wait_for', selector: '#result' },
     { type: 'wait_for', selector: '#done' },
+    { type: 'type', selector: 'select#size', text: 'large' },
     { type: 'scroll', direction: 'up', amount: 'line' }
   ]);
   assert.equal(report.length, recording.steps.length);
   assert.match(report[0], /dropped — Viewport/);
   for (const index of [3, 8, 9, 11, 13, 14, 16]) assert.match(report[index], /— merged/);
-  for (const index of [6, 20, 21, 22, 23, 24, 25, 26, 27, 28, 30]) {
+  assert.match(report[25], /— converted — MIA's browser has not been verified choosing dropdown options/);
+  for (const index of [6, 20, 21, 22, 23, 24, 26, 27, 28, 30]) {
     assert.match(report[index], /— dropped-with-warning/);
   }
 });
@@ -173,4 +176,219 @@ test('CLI import of an unmarked newpin change throws the secret error', t => {
   assert.equal(result.status, 1);
   assert.match(result.stderr, /Logins tab/);
   assert.equal((result.stdout + result.stderr).includes('4821'), false);
+});
+
+test('opens the destination of a navigating link click that is only identified by position', () => {
+  const { playbook } = mapRecording({ title: 'menu', steps: [
+    { type: 'navigate', url: 'https://example.com/' },
+    { type: 'click', selectors: [['aria/Webcasts'], ['nav > div > a:nth-of-type(2)']], preferCss: true, offsetX: 1, offsetY: 1,
+      assertedEvents: [{ type: 'navigation', url: 'https://example.com/webcasts' }] },
+    { type: 'navigate', url: 'https://example.com/webcasts', fromClick: true },
+    { type: 'click', selectors: [['nav > div > a:nth-of-type(3)']], offsetX: 1, offsetY: 1 }
+  ] }, flags);
+  assert.deepEqual(playbook.steps, [
+    { type: 'open', url: 'https://example.com/' },
+    { type: 'open', url: 'https://example.com/webcasts' },
+    { type: 'click', selector: 'nav > div > a:nth-of-type(3)' }
+  ]);
+});
+
+test('a positional click on an element inside a link opens the link destination', () => {
+  const { playbook } = mapRecording({ title: 'menu', steps: [
+    { type: 'navigate', url: 'https://example.com/' },
+    { type: 'click', selectors: [['nav > a:nth-of-type(2) > span']], preferCss: true, offsetX: 1, offsetY: 1,
+      assertedEvents: [{ type: 'navigation', url: 'https://example.com/webcasts' }] },
+    { type: 'navigate', url: 'https://example.com/webcasts', fromClick: true }
+  ] }, flags);
+  assert.deepEqual(playbook.steps, [
+    { type: 'open', url: 'https://example.com/' },
+    { type: 'open', url: 'https://example.com/webcasts' }
+  ]);
+});
+
+test('a positional form submit that navigates stays a click', () => {
+  const { playbook } = mapRecording({ title: 'form', steps: [
+    { type: 'navigate', url: 'https://example.com/' },
+    { type: 'click', selectors: [['form > button:nth-of-type(2)']], preferCss: true, offsetX: 1, offsetY: 1,
+      assertedEvents: [{ type: 'navigation', url: 'https://example.com/done' }] },
+    { type: 'navigate', url: 'https://example.com/done', fromClick: true }
+  ] }, flags);
+  assert.deepEqual(playbook.steps.map(step => step.type), ['open', 'click']);
+});
+
+test('a native dropdown choice becomes click, Home, ArrowDown and Enter, merging the clicks that opened it', () => {
+  // the-internet /dropdown: a disabled placeholder at 0, then Option 1 and Option 2.
+  const select = { selectors: [['select#dropdown']], offsetX: 1, offsetY: 1 };
+  const { playbook, report } = mapRecording({ title: 'dropdown', steps: [
+    { type: 'navigate', url: 'https://the-internet.herokuapp.com/dropdown' },
+    { type: 'click', ...select },
+    { type: 'change', selectors: [['select#dropdown']], value: 'Option 2', option: { index: 2, count: 3, enabledBefore: 1 } },
+    { type: 'click', ...select }
+  ] }, flags);
+  assert.deepEqual(playbook.steps, [
+    { type: 'open', url: 'https://the-internet.herokuapp.com/dropdown' },
+    { type: 'click', selector: 'select#dropdown' },
+    { type: 'key', keys: 'Home' },
+    { type: 'key', keys: 'ArrowDown' },
+    { type: 'key', keys: 'Enter' }
+  ]);
+  assert.match(report[1], /— merged — Opening the dropdown is part of choosing the option\./);
+  assert.match(report[3], /— merged — Opening the dropdown is part of choosing the option\./);
+  assert.match(report[2], /— converted — saved as keyboard steps \(click, Home, ↓ ×1, Enter\)\.$/);
+});
+
+test('a dropdown choice counts only enabled options and falls back to a type step past 30 arrows', () => {
+  const choose = option => mapRecording({ title: 'dropdown', steps: [
+    { type: 'navigate', url: 'https://example.com/' },
+    { type: 'change', selectors: [['select#size']], value: 'Large', option }
+  ] }, flags);
+  // Options: Small, (disabled) Medium, Large: Home lands on Small, one ArrowDown skips Medium.
+  const skipped = choose({ index: 2, count: 3, enabledBefore: 1 });
+  assert.deepEqual(skipped.playbook.steps.slice(1).map(step => step.keys ?? step.type), ['click', 'Home', 'ArrowDown', 'Enter']);
+  assert.match(skipped.report[1], /— converted — saved as keyboard steps \(click, Home, ↓ ×1, Enter\)\.$/);
+  const first = choose({ index: 0, count: 3, enabledBefore: 0 });
+  assert.deepEqual(first.playbook.steps.slice(1).map(step => step.keys ?? step.type), ['click', 'Home', 'Enter']);
+  assert.match(first.report[1], /↓ ×0, Enter/);
+  const long = choose({ index: 31, count: 40, enabledBefore: 31 });
+  assert.deepEqual(long.playbook.steps.slice(1), [{ type: 'type', selector: 'select#size', text: 'Large' }]);
+  assert.match(long.report[1], /MIA's browser has not been verified choosing dropdown options/);
+  const twice = mapRecording({ title: 'dropdown', steps: [
+    { type: 'navigate', url: 'https://example.com/' },
+    { type: 'change', selectors: [['select#size']], value: 'Small', option: { index: 0, count: 3, enabledBefore: 0 } },
+    { type: 'change', selectors: [['select#size']], value: 'Large', option: { index: 2, count: 3, enabledBefore: 1 } }
+  ] }, flags);
+  assert.deepEqual(twice.playbook.steps.slice(1).map(step => step.keys ?? step.type), ['click', 'Home', 'ArrowDown', 'Enter']);
+  assert.match(twice.report[1], /— merged — A later choice in the same dropdown replaces this one./);
+});
+
+test('over the step limit, the longest keyboard dropdown choice falls back to a type step until it fits', () => {
+  const choose = (id, value, arrows) =>
+    ({ type: 'change', selectors: [[`select#${id}`]], value, option: { index: arrows, count: 40, enabledBefore: arrows } });
+  const fillers = Array.from({ length: 17 }, (_, i) => ({ type: 'click', selectors: [[`button#b${i}`]], offsetX: 1, offsetY: 1 }));
+  // open (1) + day ↓30 (33) + month ↓28 (31) + 17 clicks = 82 steps; turning day back gives exactly 50.
+  const { playbook, report } = mapRecording({ title: 'form', steps: [
+    { type: 'navigate', url: 'https://example.com/' },
+    choose('day', '31', 30),
+    choose('month', 'November', 28),
+    ...fillers
+  ] }, flags);
+  assert.equal(playbook.steps.length, maxSteps);
+  assert.deepEqual(playbook.steps[1], { type: 'type', selector: 'select#day', text: '31' });
+  assert.deepEqual(playbook.steps.slice(2, 4), [{ type: 'click', selector: 'select#month' }, { type: 'key', keys: 'Home' }]);
+  assert.match(report[1], new RegExp(`— converted — ${dropdownFallbackWarning.replace(/[.()]/g, '\$&')}$`));
+  assert.match(report[2], /— converted — saved as keyboard steps \(click, Home, ↓ ×28, Enter\)\.$/);
+});
+
+test('every dropdown that falls back to a type step is listed by its playbook position', () => {
+  const choose = (id, value, arrows) =>
+    ({ type: 'change', selectors: [[`select#${id}`]], value, option: { index: arrows, count: 40, enabledBefore: arrows } });
+  const fillers = Array.from({ length: 20 }, (_, i) => ({ type: 'click', selectors: [[`button#b${i}`]], offsetX: 1, offsetY: 1 }));
+  // open (1) + day ↓30 (33) + month ↓28 (31) + 20 clicks = 85; turning day back gives 53, so month turns back too.
+  const { playbook, report, fallbacks } = mapRecording({ title: 'form', steps: [
+    { type: 'navigate', url: 'https://example.com/' }, choose('day', '31', 30), choose('month', 'November', 28), ...fillers
+  ] }, flags);
+  assert.deepEqual(fallbacks, [1, 2]);
+  assert.deepEqual(fallbacks.map(index => playbook.steps[index].selector), ['select#day', 'select#month']);
+  assert.ok(report[1].endsWith(dropdownFallbackWarning) && report[2].endsWith(dropdownFallbackWarning));
+  const under = mapRecording({ title: 'form', steps: [{ type: 'navigate', url: 'https://example.com/' }, choose('day', '31', 30)] }, flags);
+  assert.deepEqual(under.fallbacks, []);
+  assert.ok(under.report[1].endsWith('— converted — saved as keyboard steps (click, Home, ↓ ×30, Enter).'));
+});
+
+test('under the step limit, keyboard dropdown choices stay keyboard steps', () => {
+  const { playbook, report } = mapRecording({ title: 'form', steps: [
+    { type: 'navigate', url: 'https://example.com/' },
+    { type: 'change', selectors: [['select#day']], value: '31', option: { index: 30, count: 31, enabledBefore: 30 } }
+  ] }, flags);
+  assert.equal(playbook.steps.length, 34);
+  assert.equal(playbook.steps.filter(step => step.type === 'type').length, 0);
+  assert.doesNotMatch(report.join('\n'), /stay within/);
+});
+
+test('a repeated choice in one dropdown keeps only the last, across keyboard and type forms', () => {
+  const clicks = Array.from({ length: 49 }, (_, i) => ({ type: 'click', selectors: [[`button#b${i}`]], offsetX: 1, offsetY: 1 }));
+  const choose = (value, enabledBefore) =>
+    ({ type: 'change', selectors: [['select#size']], value, option: { index: enabledBefore, count: 40, enabledBefore } });
+  const { playbook, report } = mapRecording({ title: 'form', steps: [...clicks, choose('Small', 1), choose('Huge', 31)] }, flags);
+  assert.equal(playbook.steps.length, maxSteps);
+  assert.deepEqual(playbook.steps.at(-1), { type: 'type', selector: 'select#size', text: 'Huge' });
+  assert.equal(playbook.steps.filter(step => step.selector === 'select#size').length, 1);
+  assert.match(report[49], /— merged — A later choice in the same dropdown replaces this one\./);
+});
+
+test('a dropdown choice is replaced by identity when a released modifier inserts a step before it', () => {
+  const { playbook, report } = mapRecording({ title: 'form', steps: [
+    { type: 'keyDown', key: 'Shift' },
+    { type: 'change', selectors: [['input#city']], value: 'BOSTON' },
+    { type: 'change', selectors: [['select#size']], value: 'Small', option: { index: 0, count: 3, enabledBefore: 0 } },
+    { type: 'keyUp', key: 'Shift' },
+    { type: 'change', selectors: [['select#size']], value: 'Large', option: { index: 1, count: 3, enabledBefore: 1 } }
+  ] }, flags);
+  assert.deepEqual(playbook.steps, [
+    { type: 'key', keys: 'Shift' },
+    { type: 'type', selector: 'input#city', text: 'BOSTON' },
+    { type: 'click', selector: 'select#size' },
+    { type: 'key', keys: 'Home' },
+    { type: 'key', keys: 'ArrowDown' },
+    { type: 'key', keys: 'Enter' }
+  ]);
+  assert.match(report[1], /— converted/);
+  assert.match(report[2], /— merged — A later choice in the same dropdown replaces this one\./);
+});
+
+test('a native select choice becomes a type step with the option label; custom dropdowns are still dropped', () => {
+  const { playbook, report } = mapRecording({ steps: [
+    { type: 'navigate', url: 'https://example.com/dropdown' },
+    { type: 'change', selectors: [['aria/Choose[role="combobox"]'], ['select#dropdown']], value: 'Option 1' },
+    { type: 'change', selectors: [['div[role=combobox]']], value: 'Custom' },
+    { type: 'change', selectors: [['select#empty']], value: '' }
+  ] }, flags);
+  assert.deepEqual(playbook.steps, [
+    { type: 'open', url: 'https://example.com/dropdown' },
+    { type: 'type', selector: 'select#dropdown', text: 'Option 1' }
+  ]);
+  assert.match(report[1], /converted — MIA's browser has not been verified choosing dropdown options/);
+  assert.match(report[2], /dropped-with-warning — Select changes are unsupported\./);
+  assert.match(report[3], /dropped-with-warning — Expected a dropdown choice\./);
+});
+
+test('a navigating click followed by scrolls does not get an extra open step', () => {
+  const { playbook, report } = mapRecording({ steps: [
+    { type: 'navigate', url: 'https://example.com/catalogue' },
+    { type: 'click', selectors: [['aria/next']], assertedEvents: [{ type: 'navigation', url: 'https://example.com/page-2' }] },
+    { type: 'scroll', x: 0, y: 700 },
+    { type: 'navigate', url: 'https://example.com/page-2' },
+    { type: 'scroll', x: 0, y: 0 },
+    { type: 'navigate', url: 'https://example.com/elsewhere' }
+  ] }, flags);
+  assert.deepEqual(playbook.steps, [
+    { type: 'open', url: 'https://example.com/catalogue' },
+    { type: 'click', text: 'next' },
+    { type: 'scroll', direction: 'down', amount: 'page' },
+    { type: 'scroll', direction: 'up', amount: 'page' },
+    { type: 'open', url: 'https://example.com/elsewhere' }
+  ]);
+  assert.match(report[3], /merged — The preceding click already navigates\./);
+});
+
+test('consecutive changes to one field keep only the final text', () => {
+  const field = [['input#search']];
+  const { playbook, report } = mapRecording({ steps: [
+    { type: 'change', selectors: field, value: 'Ch' },
+    { type: 'scroll', x: 0, y: 300 },
+    { type: 'change', selectors: field, value: 'Chrome extension' },
+    { type: 'keyDown', key: 'Enter' },
+    { type: 'keyUp', key: 'Enter' },
+    { type: 'change', selectors: [['input#other']], value: 'a' },
+    { type: 'click', selectors: [['button.go']] },
+    { type: 'change', selectors: [['input#other']], value: 'b' }
+  ] }, flags);
+  assert.deepEqual(playbook.steps, [
+    { type: 'scroll', direction: 'down', amount: 'half' },
+    { type: 'type', selector: 'input#search', text: 'Chrome extension', submit: true },
+    { type: 'type', selector: 'input#other', text: 'a' },
+    { type: 'click', selector: 'button.go' },
+    { type: 'type', selector: 'input#other', text: 'b' }
+  ]);
+  assert.match(report[0], /merged — A later change to the same field replaces this text\./);
 });

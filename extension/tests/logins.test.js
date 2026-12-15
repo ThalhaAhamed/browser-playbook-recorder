@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import { runInNewContext } from 'node:vm';
 import { draftDescription } from '../lib/describe.js';
-import { credentialKey, keepCredential, newLoginFor, takeCredential } from '../lib/logins.js';
+import { credentialKey, keepCredential, newLoginFor, overlappingDomains, secureLoginUrl, sharedSuffix, takeCredential } from '../lib/logins.js';
 import { makeStep } from '../lib/recorder.js';
 import { convertForReview } from '../lib/review.js';
 import { createAgentWithPlaybook, miaClient, savePlaybook } from '../lib/save-browser.js';
@@ -50,6 +50,26 @@ const template = () => ({
   ] }
 });
 const playbook = (login, name = 'with-login') => ({ name, description: '', steps: [{ type: 'login', name: login }, { type: 'say', text: 'Hi' }] });
+
+test('remembered passwords are used only on HTTPS or loopback pages', () => {
+  for (const url of ['https://example.com/login', 'http://localhost:3000/', 'http://127.0.0.1/', 'http://[::1]/', 'http://LOCALHOST./']) {
+    assert.equal(secureLoginUrl(new URL(url)), true, url);
+  }
+  for (const url of ['http://example.com/login', 'http://vault.test/', 'http://127.0.0.2/', 'ftp://example.com/']) {
+    assert.equal(secureLoginUrl(new URL(url)), false, url);
+  }
+  assert.equal(secureLoginUrl(null), false);
+});
+
+test('public suffixes (ICANN and private) and single labels are not usable allowed sites', () => {
+  for (const domain of ['com', 'net', 'org', 'co.uk', 'com.au', 'github.io', 'gitlab.io', 'vercel.app', 'netlify.app', 'herokuapp.com',
+    'pages.dev', 'web.app', 'firebaseapp.com', 'azurewebsites.net', 'cloudfront.net', 'appspot.com', 'blogspot.com', 'intranet', 'GitHub.IO.', 'co.in', 'com.br', 'ac.uk', 'ne.jp', 'workers.dev', 'anything.ck']) {
+    assert.equal(sharedSuffix(domain), true, domain);
+  }
+  for (const domain of ['example.com', 'app.github.io', 'example.co.uk', 'example.co.in', 'co.example', 'info.io', 'tenant.workers.dev', 'www.ck', 'localhost', '127.0.0.1', '[::1]']) {
+    assert.equal(sharedSuffix(domain), false, domain);
+  }
+});
 
 test('a new agent gets only the referenced login metadata, without credentials', async () => {
   const { api, bodies } = fakeApi([template()]);
@@ -113,13 +133,14 @@ globalThis.chrome = {
   sidePanel: { setPanelBehavior: async () => {} },
   scripting: { executeScript: async () => [] },
   tabs: {
-    query: async () => [{ id: 7, url: 'https://app.example.com/sign-in', title: 'Sign in', status: 'complete' }],
+    query: async () => [{ id: 7, windowId: 1, url: 'https://app.example.com/sign-in', title: 'Sign in', status: 'complete' }],
     sendMessage: async (_, message) => message.kind === 'recorder.activate' ? true : [],
     create: async () => ({ id: 9 }),
-    get: async id => ({ id, status: 'complete' }),
-    onUpdated: on('updated'), onRemoved: on('removed')
+    get: async id => ({ id, windowId: 1, status: 'complete' }),
+    onUpdated: on('updated'), onRemoved: on('removed'), onActivated: on('activated'), onDetached: on('detached')
   },
-  webNavigation: { onCommitted: on('committed'), onHistoryStateUpdated: on('history'), onReferenceFragmentUpdated: on('fragment') },
+  webNavigation: { onCommitted: on('committed'), onCompleted: on('completed'), onHistoryStateUpdated: on('history'),
+    onReferenceFragmentUpdated: on('fragment'), onCreatedNavigationTarget: on('createdTarget') },
   alarms: { create: async name => { alarms.add(name); }, clear: async name => alarms.delete(name), onAlarm: on('alarm') }
 };
 await import('../background.js');
@@ -129,7 +150,7 @@ const send = (message, sender) => new Promise(resolve => {
   if (result !== true) resolve(undefined);
 });
 const fromPanel = { url: 'chrome-extension://test/panel.html' };
-const fromTab = { tab: { id: 7 }, frameId: 0, url: 'https://app.example.com/sign-in' };
+const fromTab = { tab: { id: 7, windowId: 1 }, frameId: 0, url: 'https://app.example.com/sign-in' };
 const fromDashboard = { tab: { id: 9 }, frameId: 0, url: 'https://app.meetstream.ai/agents?agent=new-agent&tab=logins' };
 const requestId = 'fixture-request';
 const openPasswordSave = (name = 'app-example-com', manual = false) => {
@@ -224,7 +245,7 @@ test('revokes a failed recorder start and reports a timed-out final flush', asyn
   assert.equal(session.values.recording, undefined);
   assert.equal(sent[0].kind, 'recorder.activate');
   assert(Number.isFinite(sent[0].expiresAt));
-  assert.deepEqual(sent[1], { kind: 'recorder.deactivate', id: sent[0].id });
+  assert.deepEqual(sent[1], { kind: 'recorder.deactivate', id: sent[0].id, flush: false });
 
   chrome.tabs.sendMessage = (tabId, message, options) => message.kind === 'recorder.deactivate'
     ? delayedReply([{ step: signIn.steps[2], passwordField: signInField }]) : sendToTab(tabId, message, options);
@@ -620,4 +641,12 @@ test('a credential from a different password field than the recorded one is not 
   await postCredential({ id: session.values.recording.id, username, password, paired: true, field: 'another-field' });
   assert.deepEqual(await prefillAfterStop(), {});
   await discard();
+});
+
+test('remembered-password sites are the hosts both the saved and the current login grants cover', () => {
+  assert.deepEqual(overlappingDomains(['example.com'], ['app.example.com']), ['app.example.com']);
+  assert.deepEqual(overlappingDomains(['app.example.com'], ['example.com']), ['app.example.com']);
+  assert.deepEqual(overlappingDomains(['example.com', 'other.test'], ['example.com']), ['example.com']);
+  assert.deepEqual(overlappingDomains(['example.com'], ['example.org', 'notexample.com']), []);
+  assert.deepEqual(overlappingDomains(['example.com'], []), []);
 });

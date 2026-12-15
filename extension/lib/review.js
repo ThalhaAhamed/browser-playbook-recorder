@@ -43,5 +43,5 @@ export function convertForReview(recording, login) {
   converted.report.forEach((line, index) => {
     report[indexes[index]] = line.replace(/^\d+\./, `${indexes[index] + 1}.`);
   });
-  return { steps: converted.playbook.steps, report };
+  return { steps: converted.playbook.steps, report, fallbacks: converted.fallbacks };
 }

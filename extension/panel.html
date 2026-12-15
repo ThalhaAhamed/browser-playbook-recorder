@@ -9,24 +9,24 @@
 </head>
 <body>
   <main>
-    <section class="card card-accent" aria-label="Recording">
-      <header class="recording-header">
+    <section class="card card-accent" aria-label="Playbook controls">
+      <header class="panel-header">
         <h1>Browser Playbook Recorder</h1>
         <button class="btn btn-link" id="options" type="button">Options</button>
       </header>
-      <div class="actions">
-        <button class="btn btn-primary" id="record" type="button">Record</button>
-        <button class="btn" id="stop" type="button" disabled>Stop</button>
-        <button class="btn" id="discard" type="button" disabled>Discard recording</button>
+      <div class="tabs tabs-box" id="playbook-mode" role="tablist" aria-label="Playbook mode">
+        <button class="btn tab" id="show-run" type="button" role="tab" aria-controls="run-controls" aria-selected="true">Run a playbook</button>
+        <button class="btn tab" id="show-record" type="button" role="tab" aria-controls="record-controls" aria-selected="false" tabindex="-1">Record a playbook</button>
       </div>
-      <p id="recording-status" role="status">Ready to record the active tab.</p>
     </section>
-    <section class="card" aria-labelledby="run-title">
-      <h2 id="run-title">Run a playbook</h2>
+    <section class="card" id="run-controls" role="tabpanel" aria-labelledby="show-run">
       <div class="field-group">
         <label>Agent
           <select class="select" id="run-agent" aria-describedby="agents-status"><option value="">Choose an agent</option></select>
         </label>
+        <div class="actions">
+          <button class="btn" id="run-refresh" type="button" aria-describedby="agents-status">Refresh agents</button>
+        </div>
         <p class="helper" id="agents-status" role="status"></p>
       </div>
       <div class="field-group">
@@ -34,112 +34,200 @@
           <select class="select" id="run-playbook" aria-describedby="playbooks-empty" disabled><option value="">Choose a playbook</option></select>
         </label>
         <p class="helper" id="playbooks-empty" hidden></p>
+        <p class="helper" id="local-run-note" hidden>My Browser playbooks open more tabs. To show every tab in the meeting, share the whole Chrome window, with the meeting in another window.</p>
       </div>
-      <label>Where to run
-        <select class="select" id="run-location">
-          <option value="local" selected>My browser</option>
-          <option value="meeting">MIA's browser (in a meeting)</option>
-        </select>
-      </label>
-      <div id="pacing-controls">
-        <label><input id="pacing-enabled" type="checkbox" checked> Slow down for presenting</label>
-        <label>Pause between steps (seconds)
-          <input class="input" id="pacing-seconds" type="number" value="1.5" min="0" max="5" step="0.5">
+      <div class="field-group" id="start-site" hidden>
+        <label>Start website
+          <input class="input" id="start-url" type="url" autocomplete="off" spellcheck="false" placeholder="Starts on the current page" aria-describedby="start-url-status">
         </label>
+        <p class="helper" id="start-url-status" role="status" data-state="neutral"></p>
+        <div class="actions">
+          <button class="btn" id="start-save" type="button" disabled>Save website</button>
+        </div>
       </div>
-      <div class="field-group">
-        <div class="actions" id="run-actions">
-          <button class="btn btn-primary" id="run-start" type="button" aria-describedby="run-hint" disabled>Run</button>
+      <div class="actions">
+        <button class="btn btn-primary" id="run-start" type="button" aria-describedby="run-hint" disabled>Run in this browser</button>
+        <span id="run-actions">
           <button class="btn" id="run-stop" type="button" disabled>Stop</button>
           <button class="btn" id="run-continue" type="button" hidden>Continue</button>
-        </div>
-        <p class="helper" id="run-hint" hidden></p>
+        </span>
+        <button class="btn" id="run-from-meet" type="button" aria-controls="meet-flow" aria-expanded="false">Run from a meeting</button>
       </div>
-      <p id="run-meeting" hidden>In the meeting, ask Mia to show it.</p>
+      <p class="helper" id="run-hint" hidden></p>
+      <details id="pacing-options">
+        <summary>Presenting options</summary>
+        <div id="pacing-controls">
+          <label><input id="pacing-enabled" type="checkbox" aria-describedby="pacing-help" checked> Slow down for presenting</label>
+          <p class="helper" id="pacing-help">Paces replays in this browser only. For MIA's browser, add Say steps when you save the playbook.</p>
+          <label>Pause between steps (seconds)
+            <input class="input" id="pacing-seconds" type="number" value="1.5" min="0" max="5" step="0.5">
+          </label>
+        </div>
+      </details>
       <div class="field-group">
         <p id="run-status" role="status" data-state="neutral"></p>
         <progress id="run-progress" aria-label="Walkthrough progress" hidden></progress>
       </div>
       <ul id="run-say" aria-live="polite" hidden></ul>
-      <div class="meet-controls">
-        <h3>Let Mia start it from Google Meet</h3>
-        <div class="actions">
-          <button class="btn" id="setup-run-agent" type="button" disabled>Set up agent for my browser</button>
-          <button class="btn" id="meet-listen" type="button">Listen for Mia in Google Meet</button>
-        </div>
-      </div>
-      <div class="field-group">
-        <p id="setup-run-status" role="status" data-state="neutral"></p>
-        <p id="meet-status" role="status"></p>
-        <p id="meet-demo-title"></p>
-        <p id="meet-notice" role="status" data-state="neutral"></p>
-      </div>
+      <section class="meet-controls" id="meet-flow" aria-label="Run from a meeting" hidden>
+        <ol class="meet-steps">
+          <li class="meet-step" aria-labelledby="meet-step-where">
+            <span class="step-dot" aria-hidden="true">1</span>
+            <div class="step-head"><h3 id="meet-step-where">Where Mia runs</h3><button class="btn-link step-change" type="button" aria-expanded="false">Change</button></div>
+            <p class="step-summary helper"></p>
+            <div class="step-content">
+              <fieldset class="choices">
+                <legend>Run from the meeting in</legend>
+                <label class="choice"><input type="radio" name="run-location" value="local" checked>
+                  <span><strong>My browser</strong><small>Replays here and you share it in the meeting. Works with sign-ins and multi-tab playbooks.</small></span></label>
+                <label class="choice"><input type="radio" name="run-location" value="meeting">
+                  <span><strong>MIA's browser</strong><small>Mia opens her own cloud browser and shares it. Nothing to share from your side.</small></span></label>
+              </fieldset>
+              <button class="btn btn-primary" id="setup-run-agent" type="button" disabled>Set up agent for my browser</button>
+              <p id="setup-run-status" role="status" data-state="neutral"></p>
+            </div>
+          </li>
+          <li class="meet-step" aria-labelledby="meet-step-meeting">
+            <span class="step-dot" aria-hidden="true">2</span>
+            <div class="step-head"><h3 id="meet-step-meeting">Meeting</h3><button class="btn-link step-change" type="button" aria-expanded="false">Change</button></div>
+            <p class="step-summary helper"></p>
+            <div class="step-content">
+              <label>Meeting source
+                <select class="select" id="meet-source" aria-describedby="meet-target">
+                  <option value="open">Use an open meeting tab</option>
+                  <option value="link">Paste a Google Meet, Zoom, or Teams link</option>
+                </select>
+              </label>
+              <label id="meet-link-label" hidden>Meeting link
+                <input class="input" id="meet-link" type="url" autocomplete="off" spellcheck="false" aria-describedby="meet-target">
+              </label>
+              <p id="meet-target" class="helper" role="status"></p>
+            </div>
+          </li>
+          <li class="meet-step" aria-labelledby="meet-step-send">
+            <span class="step-dot" aria-hidden="true">3</span>
+            <div class="step-head"><h3 id="meet-step-send">Bring Mia in</h3><button class="btn-link step-change" type="button" aria-expanded="false">Change</button></div>
+            <p class="step-summary helper"></p>
+            <div class="step-content">
+              <p class="helper">Mia joins as a guest. Admit her if the meeting has a lobby or waiting room.</p>
+              <p class="helper" id="meet-mia-browser-note" data-state="error" hidden>MIA's browser works only in Google Meet. Choose My browser in step 1.</p>
+              <div class="actions">
+                <button class="btn btn-primary" id="meet-send" type="button" disabled>Send Mia to the meeting</button>
+                <button class="btn" id="meet-here" type="button">Mia is already here</button>
+                <button class="btn" id="meet-refresh" type="button" hidden>Refresh status</button>
+              </div>
+              <p id="meet-launch-line"><span id="meet-launch-agent"></span><span id="meet-launch-status" role="status" data-state="neutral"></span></p>
+              <p id="meet-launch-error" role="alert" data-state="error"></p>
+            </div>
+          </li>
+          <li class="meet-step" aria-labelledby="meet-step-listen">
+            <span class="step-dot" aria-hidden="true">4</span>
+            <div class="step-head"><h3 id="meet-step-listen">Share and listen</h3></div>
+            <p class="step-summary helper"></p>
+            <div class="step-content">
+              <ul class="checklist" id="meet-share">
+                <li id="check-tab"></li>
+                <li id="check-listen"></li>
+                <li id="check-share"></li>
+              </ul>
+              <p class="helper" id="run-meeting" hidden>In the meeting, ask Mia to show it.</p>
+              <button class="btn" id="meet-listen" type="button">Listen for Mia in the meeting</button>
+              <p id="meet-status" role="status"></p>
+              <p id="meet-notice" role="status" data-state="neutral"></p>
+              <p class="say-box" id="meet-ask" hidden></p>
+            </div>
+          </li>
+        </ol>
+      </section>
     </section>
-    <form class="card" id="playbook" aria-labelledby="save-title">
-      <h2 id="save-title">Save a playbook</h2>
-      <p class="helper" id="save-empty">Record a walkthrough above, then name it and save it here.</p>
-      <div id="save-fields" hidden>
-        <div class="field-group">
-          <label>Playbook name
-            <input class="input" id="name" required maxlength="200" aria-describedby="name-help name-preview">
+    <section id="record-controls" role="tabpanel" aria-labelledby="show-record" hidden>
+      <div class="card recording-controls">
+        <div class="actions">
+          <button class="btn btn-primary" id="record" type="button">Record</button>
+          <button class="btn" id="stop" type="button" disabled>Stop</button>
+          <button class="btn" id="discard" type="button" disabled>Discard recording</button>
+        </div>
+        <p id="recording-status" role="status">Ready to record the active tab.</p>
+      </div>
+      <form class="card" id="playbook" aria-labelledby="save-title">
+        <h2 id="save-title">Save a playbook</h2>
+        <p class="helper" id="save-empty">Record a walkthrough above, then name it and save it here.</p>
+        <div id="save-fields" hidden>
+          <div class="field-group">
+            <label>Playbook name
+              <input class="input" id="name" required maxlength="200" aria-describedby="name-help name-preview">
+            </label>
+            <small id="name-help">Lowercase letters, numbers, - and _. We convert it for you.</small>
+            <small id="name-preview" aria-live="polite" hidden>Saved as: <code id="name-preview-value"></code></small>
+          </div>
+          <div class="field-group">
+            <label>Description <textarea class="textarea" id="description" rows="2" aria-describedby="description-help description-count"></textarea></label>
+            <small id="description-help">MIA uses this to decide when to run the playbook.</small>
+            <small id="description-count" aria-live="polite"></small>
+            <button class="btn btn-link" id="redraft" type="button">Redraft</button>
+          </div>
+          <p class="helper" id="flatten-note" hidden>Saved as one tab so MIA's browser can run it. Each new tab opens in the same tab, and switching back reopens that tab's page.</p>
+          <p class="helper" id="local-save-note" hidden>This multi-tab playbook is saved in this extension and runs only in My Browser. It is unavailable to MeetStream agents and meeting chat.</p>
+          <div class="field-group">
+            <label id="agent-name-label">New agent name <input class="input" id="agent-name" aria-describedby="agent-name-help"></label>
+            <small id="agent-name-help">Defaults to the playbook name.</small>
+          </div>
+        </div>
+        <div class="field-group" id="save-agent-fields">
+          <label id="destination-label">Save destination
+            <select class="select" id="destination">
+              <option value="new" selected>Save as NEW agent</option>
+              <option value="existing">Add to existing agent</option>
+              <option value="local" hidden>Save to My Browser (keeps tabs)</option>
+            </select>
           </label>
-          <small id="name-help">Lowercase letters, numbers, - and _. We convert it for you.</small>
-          <small id="name-preview" aria-live="polite" hidden>Saved as: <code id="name-preview-value"></code></small>
+          <label><span id="agent-label">Existing agent</span> <select class="select" id="agent" required><option value="">Choose an agent</option></select></label>
+          <button class="btn" id="refresh" type="button">Refresh agents</button>
+          <p id="vision-warning" class="warning" role="status" hidden></p>
+          <button class="btn btn-danger" id="restore" type="button" disabled>Restore last backup</button>
+        </div>
+        <div id="save-review" hidden>
+          <label id="login-label">Login <select class="select" id="login"><option value="">No login</option></select></label>
+          <div class="field-group">
+            <label id="new-login-label" hidden>New login name
+              <input class="input" id="new-login" maxlength="200" aria-describedby="new-login-help new-login-preview">
+            </label>
+            <small id="new-login-help" hidden>Saved on the agent with the sign-in page and its domain. We convert the name for you.</small>
+            <small id="new-login-preview" aria-live="polite" hidden>Saved as: <code id="new-login-preview-value"></code></small>
+          </div>
+          <p class="helper" id="remember-login-status" role="status" data-state="neutral" hidden></p>
+          <section aria-labelledby="steps-title">
+            <header>
+              <h2 id="steps-title">Playbook steps</h2>
+              <button class="btn" id="add-say" type="button" title="Mia says a line you write before the next step.">Add Say step</button>
+              <button class="btn" id="add-page-says" type="button" title="Adds a short 'Next, the ... page.' line before each new page so Mia pauses between pages.">Add a Say step before each page</button>
+            </header>
+            <p class="helper" id="say-help">A Say step makes Mia speak a line in the meeting before the next step. In MIA's browser it is the only way to slow her down, because she waits while she speaks.</p>
+            <p id="conversion-error" role="alert" hidden></p>
+            <ol id="steps"></ol>
+          </section>
+          <details id="report" open hidden>
+            <summary>Converter report</summary>
+            <p id="private-warning" class="warning" hidden>MIA's cloud browser may not reach this site</p>
+            <p id="dropdown-warning" class="warning" hidden>MIA's browser has not been verified choosing dropdown options; test it with Preview in this browser first.</p>
+            <ul id="report-lines"></ul>
+          </details>
+          <div class="field-group">
+            <button class="btn" id="preview" type="button" aria-describedby="preview-status" disabled>Preview</button>
+            <button class="btn" id="preview-continue" type="button" hidden>Continue</button>
+            <p id="preview-status" role="status" data-state="neutral"></p>
+          </div>
+          <div class="field-group">
+            <button class="btn btn-primary" id="save" type="submit" aria-describedby="save-hint" disabled>Save as NEW agent</button>
+            <p class="helper" id="save-hint" hidden></p>
+          </div>
         </div>
         <div class="field-group">
-          <label>Description <textarea class="textarea" id="description" rows="2" aria-describedby="description-help description-count"></textarea></label>
-          <small id="description-help">MIA uses this to decide when to run the playbook.</small>
-          <small id="description-count" aria-live="polite"></small>
-          <button class="btn btn-link" id="redraft" type="button">Redraft</button>
+          <p id="save-status" role="status" data-state="neutral"></p>
+          <ul id="login-reminders" aria-live="polite" hidden></ul>
         </div>
-        <label>Save destination
-          <select class="select" id="destination">
-            <option value="new" selected>Save as NEW agent</option>
-            <option value="existing">Add to existing agent</option>
-          </select>
-        </label>
-        <div class="field-group">
-          <label id="agent-name-label">New agent name <input class="input" id="agent-name" aria-describedby="agent-name-help"></label>
-          <small id="agent-name-help">Defaults to the playbook name.</small>
-        </div>
-      </div>
-      <div class="field-group">
-        <label><span id="agent-label">Existing agent</span> <select class="select" id="agent" required><option value="">Choose an agent</option></select></label>
-        <button class="btn btn-link" id="refresh" type="button">Refresh agents</button>
-        <p id="vision-warning" class="warning" role="status" hidden></p>
-        <button class="btn" id="restore" type="button" disabled>Restore last backup</button>
-      </div>
-      <div id="save-review" hidden>
-        <label>Login <select class="select" id="login"><option value="">No login</option></select></label>
-        <div class="field-group">
-          <label id="new-login-label" hidden>New login name
-            <input class="input" id="new-login" maxlength="40" pattern="[a-z0-9][a-z0-9_\-]{0,39}" aria-describedby="new-login-help">
-          </label>
-          <small id="new-login-help" hidden>Saved on the agent with the sign-in page and its domain. Same rules as the playbook name.</small>
-        </div>
-        <section aria-labelledby="steps-title">
-          <header>
-            <h2 id="steps-title">Playbook steps</h2>
-            <button class="btn" id="add-say" type="button">Add Say step</button>
-          </header>
-          <p id="conversion-error" role="alert" hidden></p>
-          <ol id="steps"></ol>
-        </section>
-        <details id="report" open hidden>
-          <summary>Converter report</summary>
-          <p id="private-warning" class="warning" hidden>MIA's cloud browser may not reach this site</p>
-          <ul id="report-lines"></ul>
-        </details>
-        <div class="field-group">
-          <button class="btn btn-primary" id="save" type="submit" aria-describedby="save-hint" disabled>Save as NEW agent</button>
-          <p class="helper" id="save-hint" hidden></p>
-        </div>
-      </div>
-      <div class="field-group">
-        <p id="save-status" role="status" data-state="neutral"></p>
-        <ul id="login-reminders" aria-live="polite" hidden></ul>
-      </div>
-    </form>
+      </form>
+    </section>
   </main>
   <dialog class="modal" id="confirm" aria-labelledby="confirm-title">
     <form method="dialog" class="modal-box">

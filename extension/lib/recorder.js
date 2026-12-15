@@ -7,6 +7,11 @@ const navigationKeys = new Set(['Enter', 'Tab']);
 const modifierKeys = new Set(['Alt', 'Control', 'Meta', 'Shift']);
 const shortcutKeys = new Set(['Escape', ...Array.from({ length: 24 }, (_, i) => `F${i + 1}`)]);
 
+// Labels of controls whose click is hard to undo; AI fallback pauses for confirmation before choosing one.
+// Whole words only, so "Repayment" and "Resend" do not match.
+const riskyWords = /\b(?:delete|remove|pay|buy|purchase|send|submit|transfer|unsubscribe|cancel (?:my |your |the )?subscription|place (?:my |your |the )?order|check ?out|confirm|approve|deactivate|close (?:my |your |the )?account|archive|revoke|discard|reset|erase|sign ?out|log ?out)\b/i;
+export const riskyLabel = text => riskyWords.test(splitIdentifier(String(text ?? '')).replace(/[\s_-]+/g, ' '));
+
 const clean = value => typeof value === 'string' ? value.replace(/\s+/g, ' ').trim() : '';
 
 // One-time codes, PINs and card fields can be masked without an autocomplete hint.
@@ -37,6 +42,14 @@ export function selectorsFor(field) {
     field.css
   ];
   return candidates.filter(Boolean).map(selector => [selector]);
+}
+
+// A link's href may join a selector only when navigation cleaning would keep it whole.
+export function safeHref(value, base, afterSecret = false) {
+  try {
+    const url = new URL(value, base).href;
+    return makeStep({ type: 'navigate', url, afterSecret })?.url === url;
+  } catch { return false; }
 }
 
 export function makeStep(event) {
@@ -71,6 +84,10 @@ export function makeStep(event) {
         if (event.type === 'click' && event.field.css) selectors.push([event.field.css]);
       }
       if (event.type === 'change') step.value = secret ? '' : (event.value ?? '');
+      if (event.type === 'change' && !secret && event.option &&
+          ['index', 'count', 'enabledBefore'].every(key => Number.isSafeInteger(event.option[key]) && event.option[key] >= 0)) {
+        step.option = { index: event.option.index, count: event.option.count, enabledBefore: event.option.enabledBefore };
+      }
       if (event.type === 'click') {
         if (event.textEntry) step.textEntry = true;
         if (event.preferCss && event.field.css) step.preferCss = true;
@@ -80,6 +97,7 @@ export function makeStep(event) {
     }
     case 'keyDown':
     case 'keyUp': {
+      if (typeof event.key !== 'string') return;
       if (!navigationKeys.has(event.key) && (isSecret(event.field) ||
           !(modifierKeys.has(event.key) || shortcutKeys.has(event.key) ||
             (!event.altGraph && (event.ctrl || event.meta || event.alt) && /^[a-z0-9+ -]$/i.test(event.key))))) return;

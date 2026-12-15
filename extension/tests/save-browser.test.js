@@ -104,7 +104,8 @@ function setup({ beforeGet, beforePut, afterPut, toolCredentials = false } = {})
     assert.equal(data.agent_config_id, id);
     payloads.push(structuredClone(data));
     puts.push(structuredClone(data.agent));
-    beforePut?.(puts.length);
+    const rejection = beforePut?.(puts.length);
+    if (rejection) return rejection;
     config.Agent = data.agent;
     if (data.model) config.Model = data.model;
     config.UpdatedAt = `version-${puts.length}`;
@@ -189,14 +190,52 @@ test('accepts a save PUT that applied before the request failed', async () => {
   assert.deepEqual(storage.values[key].Agent.playbooks, [existing]);
 });
 
-test('rolls back a save PUT that failed before applying', async () => {
-  const { config, original, payloads, args } = setup({
-    beforePut(count) { if (count === 1) throw new Error('Connection closed before write'); }
+test('reports the sanitized PUT error and skips rollback when the configuration is unchanged', async () => {
+  const { config, original, payloads, args, storage } = setup({
+    beforePut(count) {
+      if (count === 1) return Response.json({ detail: 'Agent validation failed for test-key' }, { status: 400 });
+    }
   });
-  await assert.rejects(savePlaybook(added, args), /restored from backup/);
+  await assert.rejects(savePlaybook(added, args), {
+    message: 'MeetStream PUT failed (HTTP 400): Agent validation failed for [redacted]', status: 400
+  });
+  assert.equal(payloads.length, 1);
+  assert.deepEqual(config, original);
+  assert.deepEqual(Object.values(storage.values), [original]);
+});
+
+test('keeps the PUT failure when verification cannot read the current configuration', async () => {
+  const { payloads, args } = setup({
+    beforePut() { return new Response(null, { status: 500 }); },
+    beforeGet(count) { if (count) throw new Error('Read failed'); }
+  });
+  await assert.rejects(savePlaybook(added, args), /MeetStream PUT failed \(HTTP 500\).*current state could not be checked/);
+  assert.equal(payloads.length, 1);
+});
+
+test('skips rollback when an acknowledged PUT changed only the version timestamp', async () => {
+  const { config, original, payloads, args } = setup({ afterPut(current) {
+    current.Agent = structuredClone(original.Agent);
+  } });
+  await assert.rejects(savePlaybook(added, args), /previous configuration is still in place/);
+  assert.equal(payloads.length, 1);
+  assert.notEqual(config.UpdatedAt, original.UpdatedAt);
+});
+
+test('rolls back attributable partial changes while retaining the original PUT failure', async () => {
+  const { config, payloads, args } = setup({ afterPut(current, count) {
+    if (count === 1) {
+      current.Model.system_prompt = managedPrompt;
+      throw new Error('Connection closed during write');
+    }
+  } });
+  config.Model.system_prompt = managedPrompt;
+  const before = structuredClone(config);
+  await assert.rejects(savePlaybook(added, args), /MeetStream PUT request failed\..*restored from backup/);
   assert.equal(payloads.length, 2);
-  assert.deepEqual(payloads[1], { agent_config_id: id, agent: original.Agent });
-  assert.deepEqual(config.Agent, original.Agent);
+  assert.deepEqual(payloads[1], { agent_config_id: id, agent: before.Agent, model: before.Model });
+  assert.deepEqual(config.Agent, before.Agent);
+  assert.deepEqual(config.Model, before.Model);
 });
 
 test('leaves a concurrent dashboard edit intact after a failed save PUT', async () => {
@@ -211,6 +250,18 @@ test('leaves a concurrent dashboard edit intact after a failed save PUT', async 
   assert.equal(payloads.length, 1);
   assert.deepEqual(config.Agent, { ...original.Agent, instructions: 'Concurrent dashboard edit' });
   assert.deepEqual(Object.values(storage.values), [original]);
+});
+
+test('leaves edits with the same timestamp intact when they arrive before rollback', async () => {
+  let readsAfterPut = 0;
+  const { config, payloads, args } = setup({
+    afterPut(current, count) { if (count === 1) current.Model.system_prompt = managedPrompt; },
+    beforeGet(count) { if (count === 1 && ++readsAfterPut === 2) config.Agent.instructions = 'Concurrent edit'; }
+  });
+  config.Model.system_prompt = managedPrompt;
+  await assert.rejects(savePlaybook(added, args), /version could not be confirmed before rollback/);
+  assert.equal(payloads.length, 1);
+  assert.equal(config.Agent.instructions, 'Concurrent edit');
 });
 
 test('leaves a newer dashboard Model intact after an acknowledged save PUT', async () => {
@@ -329,7 +380,7 @@ test('creates a new agent from selected settings and verifies the new ID', async
     assert.equal(info.template.AgentConfigID, id);
     return true;
   } });
-  assert.deepEqual(calls, ['GET', 'GET', 'POST', {
+  assert.deepEqual(calls, ['GET', 'POST', {
     agent_name: 'Renamed agent', mode: 'pipeline', model: template.Model, voice: template.Voice,
     transcriber: template.Transcriber, wake_word: template.WakeWord,
     agent: { instructions: 'Keep these settings', tools: ['current_time', 'screen'], playbooks: [playbook],
@@ -347,7 +398,7 @@ test('defaults the agent name to the playbook name and preserves a single screen
   const result = await createAgentWithPlaybook(added, args);
   assert.equal(result.name, added.name);
   assert.deepEqual(result.logins, []);
-  assert.deepEqual(calls[3], { agent_name: added.name, mode: 'realtime', model: template.Model,
+  assert.deepEqual(calls[2], { agent_name: added.name, mode: 'realtime', model: template.Model,
     agent: { instructions: 'Keep these settings', tools: ['screen', 'current_time'], playbooks: [added] } });
 });
 
@@ -394,7 +445,7 @@ test('preserves unmasked headers without a confirmation or success warning', asy
     return true;
   } });
   assert.equal(toolCredentialsWarning(result.missingToolHeaders), '');
-  assert.deepEqual(calls[3].agent.custom_functions, [fn]);
+  assert.deepEqual(calls[2].agent.custom_functions, [fn]);
 });
 
 test('does not POST after cancellation or modify any agent when a new agent fails verification', async () => {
@@ -402,7 +453,7 @@ test('does not POST after cancellation or modify any agent when a new agent fail
   await assert.rejects(createAgentWithPlaybook(added, { ...args, confirm: () => false }), /cancelled/);
   assert.deepEqual(calls, ['GET']);
   await assert.rejects(createAgentWithPlaybook(added, args), /could not be verified.*new-agent/);
-  assert.deepEqual(calls.filter(item => typeof item === 'string'), ['GET', 'GET', 'GET', 'POST', 'GET']);
+  assert.deepEqual(calls.filter(item => typeof item === 'string'), ['GET', 'GET', 'POST', 'GET']);
 });
 
 test('omits empty tool headers and pipeline-only sections from a realtime create', async () => {
@@ -420,21 +471,28 @@ test('omits empty tool headers and pipeline-only sections from a realtime create
   assert.deepEqual(result.missingToolHeaders, [{ tool: 'only-secret', headers: ['Authorization'] }]);
 });
 
-function setupServerError(statuses, { createdAnyway = false, alterCreated, failGet } = {}) {
+test('lets MeetStream select the xAI realtime model without changing other copied settings', async () => {
+  const { template, calls, args } = setupCreate();
+  template.Mode = 'realtime';
+  template.Model = { provider: 'xai', model: 'stored-model', voice: 'Ara', system_prompt: 'Keep this prompt.', temperature: 0.6 };
+  await createAgentWithPlaybook(added, args);
+  const sent = calls.find(call => typeof call === 'object');
+  assert.deepEqual(sent.model, { provider: 'xai', voice: 'Ara', system_prompt: 'Keep this prompt.', temperature: 0.6 });
+  assert.equal(template.Model.model, 'stored-model');
+});
+
+function setupServerError(statuses, { createdAnyway = false } = {}) {
   const template = { AgentConfigID: id, AgentName: 'Template', Mode: 'pipeline', Model: { provider: 'openai', model: 'fixture' },
     Agent: { tools: [] } };
   // An identical agent that existed before this save must never be mistaken for the one it created.
   const older = { AgentConfigID: 'older', AgentName: added.name, Mode: 'pipeline', Model: structuredClone(template.Model),
     Agent: { playbooks: [added], tools: ['screen'] } };
   const posts = [];
-  let gets = 0;
+  const calls = [];
   let created;
   const api = miaClient('test-key', async (url, request) => {
-    if (request.method === 'GET') {
-      gets++;
-      if (gets === failGet) return Response.json({ detail: 'Unavailable' }, { status: 503 });
-      return Response.json({ agent_configs: [template, older, ...(created ? [created] : [])] });
-    }
+    calls.push(request.method);
+    if (request.method === 'GET') return Response.json({ agent_configs: [template, older, ...(created ? [created] : [])] });
     assert.equal(request.method, 'POST');
     const body = JSON.parse(request.body);
     posts.push(body);
@@ -442,59 +500,37 @@ function setupServerError(statuses, { createdAnyway = false, alterCreated, failG
     if (status === 200 || createdAnyway) {
       created = { AgentConfigID: `new-${posts.length}`, AgentName: body.agent_name, Mode: body.mode,
         Agent: structuredClone(body.agent), Model: structuredClone(body.model) };
-      alterCreated?.(created);
     }
+    if (status === 'transport') throw new Error('Connection closed after write');
     return status === 200 ? Response.json({ agent_config_id: created.AgentConfigID }) :
-      Response.json({ detail: 'Internal server error' }, { status });
+      Response.json({ detail: 'Rejected test-key' }, { status });
   });
-  return { posts, args: { templateId: id, api, confirm: () => true } };
+  return { posts, calls, args: { templateId: id, api, confirm: () => true } };
 }
 
-test('stops without retrying when a same-name agent with other settings appears after a server error', async () => {
-  const { posts, args } = setupServerError([500, 200], { createdAnyway: true,
-    alterCreated(config) { config.Model.model = 'other'; } });
+test('does not repeat a POST after a server error even if the new agent is absent from the list', async () => {
+  const { posts, calls, args } = setupServerError([500, 200]);
   await assert.rejects(createAgentWithPlaybook(added, args), {
-    message: `MeetStream had a server error (HTTP 500). Check the dashboard for an agent named ${added.name} before trying again.`
+    message: `MeetStream POST failed (HTTP 500): Rejected [redacted]. Check the dashboard for an agent named ${added.name} before retrying.`, status: 500
   });
   assert.equal(posts.length, 1);
+  assert.deepEqual(calls, ['GET', 'POST']);
 });
 
-test('does not retry a server error when the agent list could not be read first', async () => {
-  // The first GET loads the template; the second is the snapshot taken just before the POST.
-  const { posts, args } = setupServerError([500, 200], { failGet: 2 });
-  await assert.rejects(createAgentWithPlaybook(added, args), {
-    message: `MeetStream had a server error (HTTP 500). Check the dashboard for an agent named ${added.name} before trying again.`
-  });
-  assert.equal(posts.length, 1);
-});
-
-test('retries a server error once with the same body', async () => {
-  const { posts, args } = setupServerError([500, 200]);
-  const result = await createAgentWithPlaybook(added, args);
-  assert.equal(result.id, 'new-2');
-  assert.equal(posts.length, 2);
-  assert.deepEqual(posts[0], posts[1]);
-});
-
-test('stops after a second server error and says nothing was created', async () => {
-  const { posts, args } = setupServerError([500, 503]);
-  await assert.rejects(createAgentWithPlaybook(added, args), {
-    message: 'MeetStream had a server error (HTTP 503). Nothing was created. Try again, or use Add to existing agent.'
-  });
-  assert.equal(posts.length, 2);
-});
-
-test('does not create a duplicate or claim an agent that appeared despite a server error', async () => {
-  const { posts, args } = setupServerError([500, 200], { createdAnyway: true });
-  await assert.rejects(createAgentWithPlaybook(added, args), {
-    message: `MeetStream had a server error (HTTP 500). Check the dashboard for an agent named ${added.name} before trying again.`
-  });
-  assert.equal(posts.length, 1);
+test('reports an ambiguous result when a POST creates an agent before a server or transport failure', async () => {
+  for (const [status, message] of [[503, 'MeetStream POST failed (HTTP 503): Rejected [redacted].'],
+    ['transport', 'MeetStream POST request failed.']]) {
+    const { calls, args } = setupServerError([status, 200], { createdAnyway: true });
+    await assert.rejects(createAgentWithPlaybook(added, args), {
+      message: `${message} Check the dashboard for an agent named ${added.name} before retrying.`
+    });
+    assert.deepEqual(calls, ['GET', 'POST']);
+  }
 });
 
 test('does not retry a client error', async () => {
   const { posts, args } = setupServerError([400]);
-  await assert.rejects(createAgentWithPlaybook(added, args), /HTTP 400/);
+  await assert.rejects(createAgentWithPlaybook(added, args), { message: 'MeetStream POST failed (HTTP 400): Rejected [redacted]' });
   assert.equal(posts.length, 1);
 });
 
@@ -697,7 +733,7 @@ test('creates a new agent without inheriting the template’s my-browser prompt'
   const { template, calls, args } = setupCreate();
   template.Model.system_prompt = managedPrompt;
   await createAgentWithPlaybook(added, args);
-  assert.deepEqual(calls[3].model, { ...template.Model, system_prompt: 'Keep this prompt.' });
+  assert.deepEqual(calls[2].model, { ...template.Model, system_prompt: 'Keep this prompt.' });
   assert.equal(template.Model.system_prompt, managedPrompt);
 });
 
@@ -752,4 +788,15 @@ test('keeps drafted descriptions within 500 characters at a word boundary', asyn
   assert.match(long, /word…$/);
   const draft = fitDescription(draftDescription({ titles: ['T'.repeat(800)], steps: [] }, { name: 'n'.repeat(800) }));
   assert.ok([...draft].length <= descriptionLimit);
+});
+
+test('replaces a same-named playbook after a confirmation that says so', async () => {
+  const { config, puts, args } = setup();
+  const updated = { ...existing, description: 'Paced with Say steps', steps: [...existing.steps, { type: 'say', text: 'Next.' }] };
+  let seen;
+  await savePlaybook(updated, { ...args, replace: true, confirm: async info => { seen = info; return true; } });
+  assert.equal(seen.replacing, existing.name);
+  assert.equal(seen.before, seen.after);
+  assert.equal(puts.length, 1);
+  assert.deepEqual(config.Agent.playbooks.filter(item => item.name === existing.name), [updated]);
 });
