@@ -62,6 +62,19 @@ for (const [provider, { url, auth, model, refusal }] of Object.entries(providerF
       assert.equal(format.type, 'json_schema');
       if (provider !== 'anthropic') assert.equal(format.json_schema.strict, true);
     }
+    // Thinking counts against the cap, so each provider gets 8000 tokens and low thinking where supported.
+    const limits = {
+      anthropic: () => [body.max_tokens, body.output_config.effort], openai: () => [body.max_completion_tokens, body.reasoning_effort],
+      google: () => [body.generationConfig.maxOutputTokens, body.generationConfig.thinkingConfig?.thinkingLevel],
+      xai: () => [body.max_tokens, body.reasoning_effort]
+    };
+    assert.deepEqual(limits[provider](), [8000, provider === 'xai' ? undefined : 'low']);
+    const truncated = { anthropic: { stop_reason: 'max_tokens', content: [{ type: 'text', text: '{"index":' }] },
+      google: { candidates: [{ finishReason: 'MAX_TOKENS', content: { parts: [{ thought: true, text: 'thinking' }] } }] },
+      openai: { choices: [{ finish_reason: 'length', message: { content: '' } }] },
+      xai: { choices: [{ finish_reason: 'length', message: { content: '{"index":' } }] } }[provider];
+    assert.deepEqual(await healStep({ ...input, fetchImpl: async () => Response.json(truncated) }),
+      { error: `invalid response (finish reason ${truncated.stop_reason ?? truncated.candidates?.[0].finishReason ?? 'length'})` });
     assert.deepEqual(await healStep({ ...input, fetchImpl: async () => Response.json(refusal) }), { error: 'refused' });
     if (provider === 'google') {
       assert.deepEqual(await healStep({ ...input, fetchImpl: async () =>
@@ -93,7 +106,8 @@ test('Claude request retries an unsupported fallbacks parameter once and shares 
   assert.equal(calls.length, 2);
   const bodies = calls.map(call => JSON.parse(call.body));
   assert.equal(bodies[0].fallbacks, 'default');
-  assert.equal(bodies[0].max_tokens, 2000);
+  assert.equal(bodies[0].max_tokens, 8000);
+  assert.equal(bodies[0].output_config.effort, 'low');
   assert.equal(bodies[0].model, 'claude-opus-5-5');
   assert.equal(bodies[0].output_config.format.type, 'json_schema');
   assert.equal(Object.hasOwn(bodies[0], 'thinking'), false);

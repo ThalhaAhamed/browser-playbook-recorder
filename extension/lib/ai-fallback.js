@@ -9,6 +9,7 @@ export const aiProviders = {
   xai: { key: 'xaiApiKey', model: 'xaiFallbackModel', defaultModel: 'grok-4.7', label: 'Grok' }
 };
 
+const outputTokens = 8000;
 const modelFallbackBeta = 'server-side-fallback-2026-07-01';
 const candidateFields = ['tag', 'role', 'text', 'ariaLabel', 'title', 'placeholder', 'name', 'id', 'href'];
 const schema = {
@@ -26,20 +27,25 @@ function providerRequest(provider, model, key, content, fallback) {
     url: 'https://api.anthropic.com/v1/messages',
     headers: { 'x-api-key': key, 'anthropic-version': '2026-10-21',
       ...(fallback ? { 'anthropic-beta': modelFallbackBeta } : {}) },
-    body: { model, messages, max_tokens: 2000, output_config: { format: { type: 'json_schema', schema } },
+    // Thinking counts against max_tokens, and current Claude models always think.
+    body: { model, messages, max_tokens: outputTokens, output_config: { effort: 'low', format: { type: 'json_schema', schema } },
       ...(fallback ? { fallbacks: 'default' } : {}) }
   };
   if (provider === 'google') return {
     url: `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
     headers: { 'x-goog-api-key': key },
     body: { contents: [{ role: 'user', parts: [{ text: content }] }], generationConfig: {
-      maxOutputTokens: 2000, responseMimeType: 'application/json', responseJsonSchema: schema
+      maxOutputTokens: outputTokens, responseMimeType: 'application/json', responseJsonSchema: schema,
+      // Gemini 3 defaults to high thinking; earlier models reject thinkingLevel.
+      ...(/^gemini-(?:[3-9]|\d{2,})/.test(model) ? { thinkingConfig: { thinkingLevel: 'low' } } : {})
     } }
   };
   return {
     url: provider === 'xai' ? 'https://api.x.ai/v1/chat/completions' : 'https://api.openai.com/v1/chat/completions',
     headers: { Authorization: `Bearer ${key}` },
-    body: { model, messages, ...(provider === 'xai' ? { max_tokens: 2000 } : { max_completion_tokens: 2000 }),
+    body: { model, messages, ...(provider === 'xai' ? { max_tokens: outputTokens } : { max_completion_tokens: outputTokens }),
+      // Only OpenAI reasoning models accept reasoning_effort.
+      ...(provider === 'openai' && /^(?:gpt-(?:[5-9]|\d{2,})|o\d)/.test(model) ? { reasoning_effort: 'low' } : {}),
       response_format: { type: 'json_schema', json_schema: { name: 'target_match', strict: true, schema } } }
   };
 }
