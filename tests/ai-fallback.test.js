@@ -158,6 +158,7 @@ async function launchFixture(t) {
     reply.end(`<title>AI fixture</title>
       <button id="target" onclick="this.dataset.hit = 'yes'">Open details</button>
       <button id="danger" onclick="this.dataset.hit = 'yes'">Remove item</button>
+      <form onsubmit="event.preventDefault()"><button id="form-next" onclick="this.dataset.hit = 'yes'">Next step</button></form>
       <input id="replacement-field" value="private-input">
       <textarea id="private-notes">private-textarea</textarea>
       <input id="excluded-password" type="password" value="private-password">
@@ -213,7 +214,7 @@ async function launchFixture(t) {
       if (provider !== 'anthropic') mockAi.safe &&= provider === 'google'
         ? url.endsWith('/fixture-google-model:generateContent') : body.model === `fixture-${provider}-model`;
       const data = JSON.parse(prompt.split('\n').at(-1));
-      const id = { danger: 'danger', type: 'replacement-field' }[mockAi.mode] ?? 'target';
+      const id = { danger: 'danger', submit: 'form-next', type: 'replacement-field' }[mockAi.mode] ?? 'target';
       const index = mockAi.mode === 'out-of-range' ? 900 : data.candidates.find(item => item.id === id).index;
       const text = JSON.stringify({ index, confidence: mockAi.mode === 'low-confidence' ? 0.4 : 0.9,
         reason: 'Matched the fixture' });
@@ -329,6 +330,15 @@ test('manual Chrome recovery is opt-in, validates responses, logs actions, and k
   await status('Finished');
   assert.equal(await demo.$eval('#danger', button => button.dataset.hit), 'yes');
   assert.match(await panel.$eval('#run-healing-log', log => log.textContent), /clicked 'Remove item'/);
+
+  // A plain <button> inside a form submits it, so it pauses even without a risky word.
+  await mode('submit');
+  await start();
+  await status("AI suggests 'Next step' for step 1. Continue to click it?");
+  assert.equal(await demo.$eval('#form-next', button => button.dataset.hit), undefined);
+  await panel.$eval('#run-stop', button => button.click());
+  await status('Stopped');
+  assert.equal(await demo.$eval('#form-next', button => button.dataset.hit), undefined);
 
   async function selectProvider(provider) {
     await options.select('#ai-provider', provider);

@@ -339,11 +339,10 @@
     };
   }
 
-  function collectAiCandidates(id, action) {
+  function collectAiCandidates(id, action, riskyLabel) {
     const editableSelector = 'input:is(:not([type]), [type=text], [type=search], [type=email], [type=tel], [type=url], [type=number]), textarea, [contenteditable="true"]';
     const interactive = 'button, a[href], input:not([type=hidden]), select, textarea, summary, [contenteditable="true"], ' +
       '[role=button], [role=link], [role=option], [role=checkbox], [role=radio], [role=switch], [role=tab], [role=menuitem]';
-    const destructive = /delete|remove|pay|buy|purchase|send|submit order|transfer|unsubscribe|cancel subscription/i;
     const visible = element => {
       const box = element.getBoundingClientRect();
       return element.isConnected && box.width > 0 && box.height > 0 &&
@@ -369,8 +368,10 @@
       return { tag: element.localName, role: attr('role'), text: trim(text),
         ariaLabel: attr('aria-label'), title: attr('title'), placeholder: attr('placeholder'),
         name: attr('name'), id: attr('id'), href,
-        destructive: destructive.test([text.replace(/\s+/g, ' '), element.getAttribute('aria-label'),
-          element.getAttribute('title'), element.id].join(' ')) || element.matches('input:is([type=submit], [type=image])') };
+        // Anything that submits a form (including a plain <button> inside one) counts as risky.
+        destructive: riskyLabel([text, element.matches('input:is([type=button], [type=submit], [type=reset])') ? element.value : '',
+          element.getAttribute('aria-label'), element.getAttribute('title'), element.id].join(' ')) ||
+          element.matches('input:is([type=submit], [type=image])') || Boolean(element.form && element.type === 'submit') };
     }
     const signature = (element, metadata, text) => JSON.stringify([metadata, text, element.getAttribute('aria-label'),
       element.getAttribute('href'), element.getAttribute('target'), element.getAttribute('type'),
@@ -403,7 +404,10 @@
 
   chrome.runtime.onMessage.addListener((message, sender, reply) => {
     if (sender.id !== chrome.runtime.id) return;
-    if (message.kind === 'runner.ai.collect') return reply(collectAiCandidates(message.id, message.action));
+    if (message.kind === 'runner.ai.collect') {
+      builders.then(module => reply(collectAiCandidates(message.id, message.action, module.riskyLabel)), () => reply(null));
+      return true;
+    }
     if (message.kind === 'recorder.activate') {
       if (Date.now() >= message.expiresAt) return reply(false);
       if (activeRecordingId === message.id) return reply(true);
