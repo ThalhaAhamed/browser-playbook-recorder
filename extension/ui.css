@@ -98,7 +98,10 @@ small, .helper, #meet-launch-agent { color: var(--color-muted); }
 .step-content:not(:has(> :not([hidden], p:empty))) { display: none; }
 .say-box { padding: 8px 10px; font-size: 12.5px; border: 1px solid rgb(132 216 165 / .4); border-radius: 8px; background: rgb(132 216 165 / .08); }
 #meet-launch-line:has(#meet-launch-status:empty) { display: none; }
-#meet-launch-status { white-space: nowrap; }
+/* The status sits on its own line under the agent and wraps; its dot hangs beside the first line so it never parts from the text. */
+#meet-launch-status { display: block; white-space: normal; overflow-wrap: anywhere; }
+#meet-launch-status[data-state="waiting"]:not(:empty) { position: relative; padding-inline-start: 15px; }
+#meet-launch-status[data-state="waiting"]:not(:empty)::before { position: absolute; inset-inline-start: 0; top: calc(.5lh - 3.5px); }
 small, .helper { font-size: 12px; }
 h1, h2, h3, p, li, label, small, summary { overflow-wrap: anywhere; }
 p:empty { display: none; }

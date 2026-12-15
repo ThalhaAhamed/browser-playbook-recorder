@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { checkPlaybook } from '../../src/check.js';
 import { findTestChrome } from '../../tests/helpers/chrome.js';
+import { launchStatus } from '../lib/meet-launch.js';
 
 const extension = fileURLToPath(new URL('../', import.meta.url));
 
@@ -1587,6 +1588,32 @@ test('long targets, URLs and names stay inside the panel at 320 and 400 px', { t
     await check('confirm', width);
     await panel.$eval('#confirm button[value="cancel"]', button => button.click());
     await press('mia-recovery-change');
+    // Run step 4: every launch status, after a long agent label, wraps inside its step with its dot.
+    const stateOf = key => ({ admitted: 'success', failed: 'error', rejected: 'error', unknown: 'error', ended: 'neutral' })[key] ?? 'waiting';
+    const launchTexts = [...Object.entries(launchStatus).map(([key, text]) => [text, stateOf(key)]),
+      ['Sending request…', 'waiting'], ['Refreshing status…', 'waiting'],
+      ['Send could not be confirmed. Select the original agent to retry.', 'error']];
+    assert.ok(launchTexts.some(([text]) => text === 'Request sent. Checking whether Mia has joined…'));
+    // The panel re-renders step 4 on its own; an observer puts the shown status back before each frame.
+    await panel.evaluate(() => {
+      const content = document.getElementById('meet-launch-line').closest('.step-content');
+      const agent = document.getElementById('meet-launch-agent');
+      const status = document.getElementById('meet-launch-status');
+      globalThis.showLaunch = shown => {
+        globalThis.launchShown = shown;
+        if (content.hidden) content.hidden = false;
+        if (agent.textContent !== shown.label) agent.textContent = shown.label;
+        if (status.textContent !== shown.text) status.textContent = shown.text;
+        if (status.dataset.state !== shown.state) status.dataset.state = shown.state;
+      };
+      globalThis.keepLaunch = new MutationObserver(() => globalThis.showLaunch(globalThis.launchShown));
+      globalThis.keepLaunch.observe(content, { attributes: true, childList: true, characterData: true, subtree: true });
+    });
+    for (const [text, state] of launchTexts) {
+      await panel.evaluate(shown => globalThis.showLaunch(shown), { label: longName + ' (long-age…): ', text, state });
+      await check('launch: ' + text, width);
+    }
+    await panel.evaluate(() => globalThis.keepLaunch.disconnect());
     // Record tab: step cards, position note, banners and the converter report with long targets.
     await press('show-record');
     await panel.evaluate(({ base, longUrl, videoSelector, unbroken }) => chrome.storage.session.set({ recording: {
