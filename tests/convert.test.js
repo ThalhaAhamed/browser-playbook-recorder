@@ -4,7 +4,8 @@ import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'n
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
-import { mapRecording } from '../src/core/convert.js';
+import { dropdownFallbackWarning, mapRecording } from '../src/core/convert.js';
+import { maxSteps } from '../src/core/playbook.js';
 
 const fixture = name => JSON.parse(readFileSync(new URL('./fixtures/' + name + '.json', import.meta.url), 'utf8'));
 const flags = { name: 'demo', description: 'Demo' };
@@ -259,6 +260,34 @@ test('a dropdown choice counts only enabled options and falls back to a type ste
   ] }, flags);
   assert.deepEqual(twice.playbook.steps.slice(1).map(step => step.keys ?? step.type), ['click', 'Home', 'ArrowDown', 'Enter']);
   assert.match(twice.report[1], /— merged — A later choice in the same dropdown replaces this one./);
+});
+
+test('over the step limit, the longest keyboard dropdown choice falls back to a type step until it fits', () => {
+  const choose = (id, value, arrows) =>
+    ({ type: 'change', selectors: [[`select#${id}`]], value, option: { index: arrows, count: 40, enabledBefore: arrows } });
+  const fillers = Array.from({ length: 17 }, (_, i) => ({ type: 'click', selectors: [[`button#b${i}`]], offsetX: 1, offsetY: 1 }));
+  // open (1) + day ↓30 (33) + month ↓28 (31) + 17 clicks = 82 steps; turning day back gives exactly 50.
+  const { playbook, report } = mapRecording({ title: 'form', steps: [
+    { type: 'navigate', url: 'https://example.com/' },
+    choose('day', '31', 30),
+    choose('month', 'November', 28),
+    ...fillers
+  ] }, flags);
+  assert.equal(playbook.steps.length, maxSteps);
+  assert.deepEqual(playbook.steps[1], { type: 'type', selector: 'select#day', text: '31' });
+  assert.deepEqual(playbook.steps.slice(2, 4), [{ type: 'click', selector: 'select#month' }, { type: 'key', keys: 'Home' }]);
+  assert.match(report[1], new RegExp(`— converted — ${dropdownFallbackWarning.replace(/[.()]/g, '\$&')}$`));
+  assert.match(report[2], /Dropdown choice saved as keyboard steps \(click, Home, ↓ ×28, Enter\)/);
+});
+
+test('under the step limit, keyboard dropdown choices stay keyboard steps', () => {
+  const { playbook, report } = mapRecording({ title: 'form', steps: [
+    { type: 'navigate', url: 'https://example.com/' },
+    { type: 'change', selectors: [['select#day']], value: '31', option: { index: 30, count: 31, enabledBefore: 30 } }
+  ] }, flags);
+  assert.equal(playbook.steps.length, 34);
+  assert.equal(playbook.steps.filter(step => step.type === 'type').length, 0);
+  assert.doesNotMatch(report.join('\n'), /stay within/);
 });
 
 test('a native select choice becomes a type step with the option label; custom dropdowns are still dropped', () => {

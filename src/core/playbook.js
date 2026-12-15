@@ -11,14 +11,16 @@ export function webUrl(value) {
   }
 }
 
+export const maxSteps = 50;
+
 export function validatePlaybook(playbook) {
   if (!object(playbook) || !nonempty(playbook.name) || !namePattern.test(playbook.name)) {
     throw new Error('Playbook name must match ^[a-z0-9][a-z0-9_-]{0,39}$.');
   }
   if (typeof playbook.description !== 'string') throw new Error('Playbook description must be a string.');
   const { steps } = playbook;
-  if (!Array.isArray(steps) || steps.length < 1 || steps.length > 50) {
-    throw new Error('A playbook must have 1–50 steps.');
+  if (!Array.isArray(steps) || steps.length < 1 || steps.length > maxSteps) {
+    throw new Error(`A playbook must have 1–${maxSteps} steps.`);
   }
 
   const oneOf = (step, first, second) =>

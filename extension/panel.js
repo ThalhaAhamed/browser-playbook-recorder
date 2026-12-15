@@ -1,5 +1,5 @@
 import { validatePlaybook, webUrl } from './core/playbook.js';
-import { dropdownKeysWarning, dropdownWarning } from './core/convert.js';
+import { dropdownFallbackWarning, dropdownKeysWarning, dropdownWarning } from './core/convert.js';
 import { addPageSays, draftDescription, nextDescription } from './lib/describe.js';
 import { hasSignIn, loginNamePattern, newLoginFor, referencedLogins, singleSignIn } from './lib/logins.js';
 import { flattenRecording, localRoutesKey, reviewRoute, validateRoute } from './lib/local-routes.js';
@@ -754,11 +754,14 @@ function renderReview() {
   byId('private-warning').hidden = !hasPrivate;
   byId('private-warning').textContent = privateWarning;
   // Saving stays allowed; the warning only matters for playbooks MIA's browser runs.
-  const dropdownLine = lines.find(line => line.includes(dropdownWarning) || line.includes(dropdownKeysWarning));
+  // A choice turned back to a type step for the step limit is the one MIA's browser cannot run, so it shows first.
+  const dropdownLine = lines.find(line => line.includes(dropdownFallbackWarning)) ??
+    lines.find(line => line.includes(dropdownWarning) || line.includes(dropdownKeysWarning));
   byId('dropdown-warning').hidden = localRecording() || !dropdownLine;
   if (dropdownLine) {
-    byId('dropdown-warning').textContent = dropdownLine.includes(dropdownWarning) ? dropdownWarning
-      : dropdownLine.slice(dropdownLine.indexOf(dropdownKeysWarning));
+    byId('dropdown-warning').textContent = dropdownLine.includes(dropdownFallbackWarning) ? dropdownFallbackWarning
+      : dropdownLine.includes(dropdownWarning) ? dropdownWarning
+        : dropdownLine.slice(dropdownLine.indexOf(dropdownKeysWarning));
   }
   renderSteps();
 }

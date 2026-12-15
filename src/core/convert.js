@@ -1,4 +1,4 @@
-import { validatePlaybook, webUrl } from './playbook.js';
+import { maxSteps, validatePlaybook, webUrl } from './playbook.js';
 
 const secretField = /pass(word|code)?|pwd|secret|token|api.?key|(?:^|[^a-z0-9])(?:t?otp[a-z0-9]*|pin(?:code|number|input|field|entry|value|digit|[0-9])*|(?:cvv|cvc|csc)[0-9]*|one[-_ ]?time(?:[-_ ]?code)?|card[-_ ]?(?:number|code|security)|(?:security|verification)[-_ ]?code|[a-z]*(?:otp|pin)|(?:mfa|2fa|auth|sms|login|access|verify)[-_ ]?code|digit[-_ ]?code)(?=$|[^a-z0-9])|(?:^|[#/"'=])code(?=$|["'\]])/i;
 const splitIdentifier = value => value.replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2').replace(/([a-z0-9])([A-Z])/g, '$1 $2');
@@ -50,6 +50,7 @@ function nativeSelect(step) {
 export const dropdownWarning = "MIA's browser has not been verified choosing dropdown options; test it with Preview in this browser first.";
 export const dropdownKeysWarning = 'Dropdown choice saved as keyboard steps';
 const openingDropdown = 'Opening the dropdown is part of choosing the option.';
+export const dropdownFallbackWarning = `Saved as a type step to stay within ${maxSteps} steps. MIA's browser cannot choose this dropdown option; it works in this browser.`;
 const maxDropdownArrows = 30;
 
 function navigations(step) {
@@ -138,6 +139,7 @@ export function mapRecording(recording, { name, description, login } = {}) {
   let beforeScroll;
   let scroll;
   let dropdown;
+  const keyboardChoices = [];
   const sources = new Map();
   const record = (index, status, detail = '') => {
     const type = recording.steps[index]?.type;
@@ -240,6 +242,7 @@ export function mapRecording(recording, { name, description, login } = {}) {
             `${dropdownKeysWarning} (click, Home, ↓ ×${arrows}, Enter). Test it once with Mia.${skipsDisabled}`);
           steps.push(...keys);
           dropdown = { selector, start, last: keys.at(-1) };
+          keyboardChoices.push({ index, click: steps[start], length: keys.length + 1, arrows, type: { type: 'type', selector, text: step.value } });
           return;
         }
         if (step.type === 'change' && !canType(step)) return drop(index, 'Select changes are unsupported.');
@@ -354,6 +357,13 @@ export function mapRecording(recording, { name, description, login } = {}) {
 
   for (const [key, entry] of pressed) {
     if (!entry.used) drop(entry.index, 'Modifier ' + key + ' was never released or used.');
+  }
+  // Over the step limit, the longest keyboard dropdown choices go back to single type steps until it fits.
+  const live = keyboardChoices.filter(choice => steps.includes(choice.click)).sort((a, b) => b.arrows - a.arrows);
+  for (const choice of live) {
+    if (steps.length <= maxSteps) break;
+    steps.splice(steps.indexOf(choice.click), choice.length, choice.type);
+    record(choice.index, 'converted', dropdownFallbackWarning);
   }
   const playbook = { name, description, steps };
   const containsSecret = value => {
