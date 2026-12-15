@@ -2215,6 +2215,13 @@ test('a Meet popup starts the demo once, even if the chat history and a duplicat
   await run.status('Finished');
   assert.equal(await clickCount(run), 1);
   assert.equal(run.meet.url(), meetingUrl);
+  // Sharing cannot be detected, so listening alone completes step 4.
+  assert.deepEqual(await run.panel.$$eval('.meet-step', steps => steps.map(step => step.dataset.state)), ['done', 'done', 'done', 'done']);
+  assert.equal(await run.panel.$eval('.meet-step:last-child .step-content', node => node.hidden), false);
+  assert.equal(await run.panel.$eval('#meet-status', node => node.textContent), 'Listening on Demo fixture.');
+  assert.equal(await run.panel.$eval('#meet-listen', node => node.textContent), 'Stop listening');
+  assert.equal(await run.panel.$eval('#meet-ask', node => node.hidden), false);
+  assert.match(await run.panel.$eval('#meet-last-run', node => node.hidden ? '' : node.textContent), /^Mia ran local-runner at \d{1,2}:\d{2}/);
   await openChat(run.meet, ['run local-runner']);
   await settleMeet(1_100);
   await chatRow(run.meet, 'run local-runner');
@@ -2247,7 +2254,7 @@ for (const { platform, url, target, inApp } of [
     // The passcode is sent to MeetStream but never shown in the panel.
     await waitPanelText(run.panel, '#meet-target', target);
     assert.equal(await run.panel.$eval('#check-share', node => node.textContent),
-      `In ${platform}: Share screen, choose Tab, then the demo tab.`);
+      'Share this tab in ' + platform + ': Share screen → Tab → Demo fixture.');
     assert.equal(await run.panel.$eval('#run-from-meet', node => node.textContent), 'Run from a meeting');
     await openChat(run.meet, ['run other']);
     await settleMeet(400);
@@ -2464,7 +2471,9 @@ test('Meet flow opens one step at a time and checks admission automatically', { 
   await run.press('meet-here');
   assert.deepEqual(await states(), ['done', 'done', 'done', 'current']);
   assert.equal(await summary(2), 'Mia is already in the meeting');
-  assert.equal(await panel.$eval('#check-share', node => node.textContent), 'In Google Meet: Share screen, choose Tab, then the demo tab.');
+  assert.equal(await panel.$eval('#check-share', node => node.textContent), 'Share this tab in Google Meet: Share screen → Tab → the demo tab.');
+  assert.equal(await panel.$eval('#meet-share li', node => node.id), 'check-tab');
+  assert.equal(await panel.$eval('#meet-last-run', node => node.hidden), true);
 
   await mockBotRequests(run, [mockCreated], [{ code: 200, body: { bot_id: 'fixture-bot', status: 'InMeeting' } }]);
   await change(2);

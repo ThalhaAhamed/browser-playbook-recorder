@@ -62,6 +62,8 @@ let acting = false;
 let recordingAction = false;
 let conversionError = false;
 let runner;
+let runStartedAt = 0;
+let miaRan = '';
 let runnerAction = false;
 let runnerError = '';
 let previewing = false;
@@ -322,16 +324,20 @@ function renderMeetSteps() {
     admitted || Boolean(meetLink && miaHere === meetLink) ||
       (meetEntry?.status !== 'ended' && Boolean(listening?.active))
   ];
+  const active = Boolean(listening?.active);
+  // Tab sharing cannot be detected, so step 4 is complete once listening is on.
+  if (local) done.push(active);
   const current = [...done, false].indexOf(false);
   const summaries = [
     local ? 'My browser · agent set up' : "MIA's browser · agent ready",
     shownLink(meetLink).replace(/^https:\/\//, '') + (meetSource.value === 'open' ? ' (open tab)' : ''),
-    admitted ? 'Mia is in the meeting' : 'Mia is already in the meeting'
+    admitted ? 'Mia is in the meeting' : 'Mia is already in the meeting',
+    ''
   ];
   if (meetSteps[openStep] && openStep >= current) openStep = -1;
   meetSteps.forEach((step, index) => {
     const state = index < current ? 'done' : index === current ? 'current' : 'locked';
-    const open = state === 'current' || openStep === index;
+    const open = state === 'current' || openStep === index || (index === 3 && active);
     step.dataset.state = state;
     step.querySelector('.step-dot').textContent = state === 'done' ? '✓' : String(index + 1);
     step.querySelector('.step-content').hidden = !open;
@@ -343,14 +349,16 @@ function renderMeetSteps() {
     change.setAttribute('aria-expanded', String(open));
     change.disabled = Boolean(listening?.active || listenAction);
   });
-  const active = Boolean(listening?.active);
   byId('check-tab').textContent = active ? `Demo tab: ${listening.demoTitle}` : 'Switch to the tab you want to show.';
   byId('check-listen').textContent = active ? 'Listening for Mia' : 'Click Listen.';
   for (const id of ['check-tab', 'check-listen']) byId(id).dataset.done = String(active);
   const platform = meetingPlatform(meetLink) ?? 'the meeting';
   byId('check-share').textContent = localRun()
-    ? `In ${platform}: Share screen, choose Window, then this Chrome window. Keep the meeting in another window.`
-    : `In ${platform}: Share screen, choose Tab, then the demo tab.`;
+    ? `Share this window in ${platform}: Share screen → Window → this Chrome window. Keep the meeting in another window.`
+    : `Share this tab in ${platform}: Share screen → Tab → ${active ? listening.demoTitle : 'the demo tab'}.`;
+  if (!active) miaRan = '';
+  byId('meet-last-run').textContent = miaRan;
+  byId('meet-last-run').hidden = !miaRan;
   const names = [...new Set([...(Array.isArray(agent?.Agent?.playbooks) ? agent.Agent.playbooks : []),
     ...(local ? localRoutes : [])].map(item => item?.name).filter(Boolean))];
   const ask = byId('meet-ask');
@@ -398,8 +406,17 @@ function setMeetFlowVisible(visible) {
 }
 
 function renderRunner(value) {
+  const previous = runner?.status;
   runner = value;
   const status = runner?.status;
+  if (status === 'running' && !['running', 'paused'].includes(previous)) runStartedAt = Date.now();
+  if (status === 'finished' && previous && previous !== 'finished' && listening?.active) {
+    // The worker records each accepted chat command just before it starts that run.
+    const [name, at] = Object.entries(listening.recent ?? {}).sort((a, b) => b[1] - a[1])[0] ?? [];
+    if (name && at <= runStartedAt && runStartedAt - at < 60_000) {
+      miaRan = `Mia ran ${name} at ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}.`;
+    }
+  }
   const state = runnerError || status === 'failed' ? 'error'
     : status === 'finished' ? 'success' : ['running', 'paused'].includes(status) ? 'waiting' : 'neutral';
   setStatus('run-status', runnerError || runner?.message || '', state);

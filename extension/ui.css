@@ -89,6 +89,7 @@ small, .helper, #meet-launch-agent { color: var(--color-muted); }
 .meet-step[data-state="done"]::before { background: var(--color-success); }
 .step-dot { grid-row: 1 / span 3; width: 24px; height: 24px; border-radius: 50%; display: grid; place-items: center; font-size: 12px; font-weight: 700; color: var(--color-muted); background: var(--color-base-200); }
 .meet-step[data-state="done"] .step-dot { color: var(--color-primary-content); background: var(--color-success); }
+.meet-step[data-state="done"] .step-content { border-color: var(--color-base-300); }
 .meet-step[data-state="current"] .step-dot { color: var(--color-primary-content); background: var(--color-primary); }
 .step-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 24px; }
 .meet-steps h3 { color: var(--color-base-content); font-size: 13.5px; font-weight: 700; }
