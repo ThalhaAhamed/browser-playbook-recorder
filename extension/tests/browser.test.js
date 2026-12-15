@@ -2153,6 +2153,16 @@ test('Meet flow opens one step at a time and checks admission automatically', { 
   assert.equal(await summary(3), 'After Mia is in the meeting');
   assert.equal(await panel.$eval('#setup-run-agent', node => node.checkVisibility()), true);
 
+  // A cancelled setup is not an error.
+  await run.press('setup-run-agent');
+  await panel.waitForSelector('#confirm[open]', storedStep);
+  await panel.bringToFront();
+  await panel.click('#confirm button[value="cancel"]');
+  await panel.waitForFunction(() => !document.querySelector('#confirm').open &&
+    !document.querySelector('#setup-run-agent').disabled, { polling: 100, timeout: 5_000 });
+  assert.equal(await panel.$eval('#setup-run-status', node => node.textContent), '');
+  assert.deepEqual(await states(), ['current', 'locked', 'locked', 'locked']);
+
   await run.press('setup-run-agent');
   await panel.waitForSelector('#confirm[open]', storedStep);
   await panel.bringToFront();

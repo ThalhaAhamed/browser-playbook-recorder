@@ -935,7 +935,7 @@ async function setupRunAgent() {
     agents = agents.map(config => config.AgentConfigID === id ? saved : config);
     setStatus('setup-run-status', "Agent set up for MIA's browser.", 'success');
   } catch (error) {
-    setStatus('setup-run-status', error.message, 'error');
+    setStatus('setup-run-status', error.message === 'Setup cancelled.' ? '' : error.message, 'error');
   } finally {
     acting = false;
     renderSavedPlaybooks();
