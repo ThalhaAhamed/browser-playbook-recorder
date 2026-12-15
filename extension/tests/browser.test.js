@@ -3437,6 +3437,21 @@ test('same-document Back stops a running walkthrough', { timeout: 45_000 }, asyn
   await run.status('Stopped: the tab was navigated away during the walkthrough.');
 });
 
+test('a replayed click whose page calls history.back() keeps the walkthrough running', { timeout: 45_000 }, async t => {
+  const run = await setupRunner(t, [
+    { type: 'click', selector: '#forward' },
+    { type: 'click', selector: '#back' },
+    { type: 'click', selector: '#done' }
+  ], url => url.startsWith('/second')
+    ? '<button id="back" onclick="history.back()">Back</button>'
+    : '<a id="forward" href="/second">Forward</a><button id="done" onclick="document.title = \'done\'">Done</button>');
+  if (!run) return;
+  await run.press('run-start');
+  await run.status('Finished');
+  assert.equal(new URL(run.tab.url()).pathname, '/');
+  assert.equal(await run.tab.title(), 'done');
+});
+
 test('allows a replay click to navigate with pushState and continue', { timeout: 45_000 }, async t => {
   const run = await setupRunner(t, [
     { type: 'click', selector: '#next' },

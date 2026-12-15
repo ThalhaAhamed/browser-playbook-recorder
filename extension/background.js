@@ -3,7 +3,7 @@ import { allowsHost, sharedSuffix, clearCredential, credentialKey, keepCredentia
 import { launchKey, inMeeting, meetingCode, meetingPlatform, meetingTabsQuery, refreshMeetingStatus, resolveMeeting,
   sendToMeeting } from './lib/meet-launch.js';
 import { validatePlaybook, webUrl } from './core/playbook.js';
-import { assertOutsideMeeting, cancelledOrFailed, isMeetingPage, navigationStop, normalizePacing, pacingSetting,
+import { assertOutsideMeeting, cancelledOrFailed, isMeetingPage, navigationStop, normalizePacing, pacingSetting, recentPageAction,
   replay } from './lib/runner.js';
 import { hasCurrentMyBrowserSetup, keySetting, miaClient } from './lib/save-browser.js';
 import { localRoutesKey, validateRoute } from './lib/local-routes.js';
@@ -717,8 +717,10 @@ storage.get(credentialKey).then(value => {
 function navigation(details, reinject) {
   if (details.frameId !== 0) return;
   const qualifiers = details.transitionQualifiers ?? [];
-  const userNavigation = qualifiers.includes('from_address_bar') || qualifiers.includes('forward_back') ||
-    ['typed', 'auto_bookmark', 'generated', 'reload'].includes(details.transitionType);
+  // Script-initiated history.back() also arrives as typed | forward_back; allow it just after a replayed click or key.
+  const pageBack = qualifiers.includes('forward_back') && !qualifiers.includes('from_address_bar') && recentPageAction(details.tabId);
+  const userNavigation = !pageBack && (qualifiers.includes('from_address_bar') || qualifiers.includes('forward_back') ||
+    ['typed', 'auto_bookmark', 'generated', 'reload'].includes(details.transitionType));
   if (userNavigation && runIncludesTab(activeRun, details.tabId)) activeRun.controller.abort(navigationStop);
   enqueue(async () => {
     if (userNavigation) await stopRun(navigationStop, details.tabId);

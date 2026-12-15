@@ -11,6 +11,10 @@ const stepTimeouts = { open: 30_000, click: targetTimeout, type: targetTimeout }
 const loginPrompt = 'Sign in on the page, then choose Continue';
 export const navigationStop = 'Stopped: the tab was navigated away during the walkthrough.';
 export const pacingSetting = 'presenterPacing';
+// A page's own history.back() right after a replayed click or key press is not the user navigating away.
+const pageActions = new Map();
+export const recentPageAction = tabId => Date.now() - (pageActions.get(tabId) ?? -Infinity) < 3_000;
+const markPageAction = (step, tabId) => { if (['click', 'key'].includes(step.type)) pageActions.set(tabId, Date.now()); };
 
 export function normalizePacing(value) {
   const seconds = Number.isFinite(value?.seconds) ? value.seconds : 1.5;
@@ -242,6 +246,7 @@ async function replayStep(tabId, step, next, signal, paced, windowId, allowAi = 
     let injection;
     const loginFields = authorized ? { username: remembered.username, password: remembered.password,
       allowed_domains: remembered.allowed_domains, origin: frameUrl.origin } : null;
+    markPageAction(step, tabId);
     try {
       [injection] = await chrome.scripting.executeScript({
         target, func: actOnPage, args: [step, next, presentation, loginFields, loginSubmitted, null, highlight],
@@ -277,6 +282,7 @@ async function replayStep(tabId, step, next, signal, paced, windowId, allowAi = 
         }
       }
     }
+    markPageAction(step, tabId);
     if (injection?.result === 'http-error') throw new Error('The page returned an HTTP error.');
     if (injection?.result === 'invalid-selector') throw new Error('Invalid selector: ' + step.selector);
     if (injection?.result === 'invalid-link') throw new Error('The link to the next walkthrough tab changed.');
