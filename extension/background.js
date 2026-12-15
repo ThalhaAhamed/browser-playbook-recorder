@@ -799,18 +799,21 @@ function navigation(details, reinject) {
       }
       return;
     }
-    const last = recording.steps.at(-1);
+    // A click often scrolls its target into view, so look past this tab's trailing scrolls for the step that navigated.
+    let at = recording.steps.length - 1;
+    while (recording.steps[at]?.type === 'scroll' && (recording.steps[at].tab ?? 0) === tab.ref) at--;
+    const last = recording.steps[at];
     const previous = (last?.tab ?? 0) === tab.ref ? last : undefined;
     const followsClick = !reinject || qualifiers.includes('client_redirect');
     const continuesChain = followsClick && previous?.fromClick === true;
-    const trigger = continuesChain ? recording.steps.at(-2) : previous;
+    const trigger = continuesChain ? recording.steps[at - 1] : previous;
     const directNavigation = details.transitionType === 'reload' ||
       qualifiers.includes('forward_back') || qualifiers.includes('from_address_bar');
     if (!directNavigation && trigger?.type === 'click' && (followsClick || details.transitionType === 'link')) {
       trigger.assertedEvents = [{ type: 'navigation', url: step.url }];
       step.fromClick = true;
       // Keep the final destination of consecutive updates and redirects from this click.
-      if (continuesChain) recording.steps.pop();
+      if (continuesChain) recording.steps.splice(at, 1);
     }
     if (!directNavigation && details.transitionType === 'form_submit') {
       const submit = previous?.type === 'keyUp' && previous.key === 'Enter' ? recording.steps.at(-2) : previous;

@@ -3193,6 +3193,31 @@ const signInPage = url => url.split('?')[0] === '/signed-in'
   ? '<button id="continue-here" onclick="this.textContent = \'Clicked\'">Continue here</button>'
   : '<form action="/signed-in"><input type="password" required><button>Sign in</button></form>';
 
+test('a click that scrolls before its page navigates still owns the navigation', { timeout: 45_000 }, async t => {
+  const recording = await startLocalRecording(t, (request, response) => response.end(request.url === '/page-2'
+    ? '<h1>Page 2</h1>'
+    : `<a id="next" href="/page-2" onclick="event.preventDefault();
+        setTimeout(() => { location.href = this.href; }, 1000)">next</a><div style="height: 3000px"></div>`));
+  if (!recording) return;
+  const { fixture, panel } = recording;
+  // The page navigates a moment after the click; the user scrolls in between.
+  await fixture.click('#next');
+  await fixture.mouse.wheel({ deltaY: 900 });
+  await panel.waitForFunction(async () => (await chrome.storage.session.get('recording')).recording.steps
+    .some(step => step.type === 'navigate' && new URL(step.url).pathname === '/page-2'), storedStep);
+  assert.deepEqual(await panel.evaluate(() => chrome.runtime.sendMessage({ kind: 'recorder.stop' })), { ok: true });
+  const result = await panel.evaluate(async () => {
+    const { recording } = await chrome.storage.session.get('recording');
+    const { convertForReview } = await import(chrome.runtime.getURL('lib/review.js'));
+    return { types: recording.steps.map(step => step.type),
+      asserted: recording.steps.find(step => step.type === 'click')?.assertedEvents?.map(event => new URL(event.url).pathname),
+      opens: convertForReview(recording).steps.filter(step => step.type === 'open').map(step => new URL(step.url).pathname) };
+  });
+  assert.deepEqual(result.types.slice(-3), ['click', 'scroll', 'navigate']);
+  assert.deepEqual(result.asserted, ['/page-2']);
+  assert.deepEqual(result.opens, ['/']);
+});
+
 async function recordVaultLogin(t, enabled, { existing = false, newName = 'vault-login', host, allowedDomains = null } = {}) {
   const username = 'vault-fixture@example.test';
   const password = crypto.randomUUID();
