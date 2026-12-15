@@ -8,7 +8,7 @@ For installation and agent setup, see the [root README](../README.md).
 2. Follow an ordinary link that opens a new tab in the same window. You can use a link with `target="_blank"`, Ctrl-click (Command-click on macOS), or middle-click. Wait for the linked page to load before interacting, then switch among walkthrough tabs as needed.
 3. Select **Stop**, review the steps, give it a name, and save it to an agent.
 
-MIA's browser runs a playbook in one tab, so the steps are saved as one tab: a link that opened a new tab opens in the same tab, and switching back reopens the last page that tab showed. Tabs you open separately are ignored. In the Run picker, **Refresh agents** reloads the agent list and keeps the selected agent and playbook when they are still available.
+MIA's browser runs a playbook in one tab, so the steps are saved as one tab: a link that opened a new tab opens in the same tab, and switching back reopens the last page that tab showed. Tabs you open separately are ignored. In the Agent step of the Run tab, **Refresh agents** reloads the agent list and keeps the selected agent and playbook when they are still available.
 
 ## Build
 

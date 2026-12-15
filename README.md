@@ -89,16 +89,14 @@ If you signed in while recording, choose a **Login** before saving. After the sa
 
 Mia runs saved playbooks in her own cloud browser and shares it in the call. MeetStream's screen tool supports only Google Meet, so a Zoom or Teams link shows "MIA's browser joins Google Meet only." [MeetStream screen tools](https://docs.meetstream.ai/guides/features/mia-screen-sharing-and-custom-agents)
 
-Click **Run a playbook**, choose an **Agent**, and open **Run from a meeting**. It guides you through four steps. Only the current step is open; finished steps collapse to one line with **Change**, and later steps unlock in order.
+Click **Run a playbook**. The tab guides you through five steps. Only the current step is open; finished steps collapse to one line with **Change**, and later steps unlock in order.
 
-1. **Agent:** ready on its own. If an older version of this extension set the agent up to run walkthroughs in your own browser, click **Set up agent for MIA's browser** and confirm. That removes the old instructions from the agent's system prompt.
-2. **Meeting:** the open Google Meet tab is picked up on its own, or paste the meeting link. If several meetings are open, paste the link for yours.
-3. **Bring Mia in:** click **Send Mia to the meeting** and confirm the agent and meeting link, then admit her from the lobby. The panel checks every few seconds until she is in; **Refresh status** checks right away. The request disables saved meeting audio and video. If Mia is already in the call, click **Mia is already here**.
-4. **Ask Mia:** the panel lists the playbook names she can run. Ask her in the call to show one.
-
-**Pace Mia between steps** is the recommended way to slow Mia down. Enter whole seconds from 0 to 10 and click **Apply to agent**. After a confirmation, the extension adds one marked pacing line to the agent's system prompt that asks Mia to pause that long after each step. 0 removes the line. Use Say steps for lines Mia should speak.
-
-**Start website:** choose a **Saved playbook**, edit **Start website**, and click **Save website** to change only the page the playbook opens first. It is saved to the agent after a confirmation.
+1. **Agent:** choose the agent. **Refresh agents** reloads the list and keeps your choices when they still exist. If an older version of this extension set the agent up to run walkthroughs in your own browser, click **Set up agent for MIA's browser** and confirm. That removes the old instructions from the agent's system prompt.
+   - **Pacing:** the line under the agent shows the current pause, such as "Pacing: 0 s". Click **Change** to open **Pace Mia between steps**, enter whole seconds from 0 to 10, and click **Apply to agent**. After a confirmation, the extension adds one marked pacing line to the agent's system prompt that asks Mia to pause that long after each step. 0 removes the line. This is the recommended way to slow Mia down; use Say steps for lines Mia should speak.
+2. **Playbook:** choose a saved playbook. The line under it shows "Starts at" and the page it opens first. To change that page, click **Edit**, change **Start website**, and click **Save website**. Only the first page changes, and it is saved to the agent after a confirmation.
+3. **Meeting:** the open Google Meet tab is picked up on its own, or paste the meeting link. If several meetings are open, paste the link for yours.
+4. **Bring Mia in:** click **Send Mia to the meeting** and confirm the agent and meeting link, then admit her from the lobby. The panel checks every few seconds until she is in; **Refresh status** checks right away. The request disables saved meeting audio and video. If Mia is already in the call, click **Mia is already here**.
+5. **Ask Mia:** the panel shows what to say for the playbook you chose. Ask her in the call to show it.
 
 Saving a playbook or pacing to an agent that still has the old instructions for your own browser removes them too. The confirmation says so.
 
