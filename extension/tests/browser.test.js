@@ -1464,8 +1464,22 @@ test('position-only clicks warn in a banner and on each affected step', { timeou
   const position = "Warning: this click is saved only by its position on the page, so MIA's browser may not find it. Test it with Preview, or re-record it.";
   assert.equal(await panel.$eval('#position-warning', node => !node.hidden && node.textContent),
     "2 clicks are saved only by their position on the page, so MIA's browser may not find them. Test them with Preview, or re-record them.");
-  assert.deepEqual(await panel.$$eval('#steps > li', rows => rows.map(row => row.querySelector('p.warning')?.textContent ?? '')),
-    ['', position, '', position]);
+  const notes = () => panel.$$eval('#steps > li', rows => rows.map(row => row.querySelector('p.warning')?.textContent ?? ''));
+  assert.deepEqual(await notes(), ['', position, '', position]);
+  // Editing the target updates the note and banner at once, without a redraw.
+  const editTarget = value => panel.evaluate(value => {
+    const input = [...document.querySelectorAll('#steps > li')[3].querySelectorAll('input')].find(field => field.value.includes('button'));
+    input.value = value;
+    input.dispatchEvent(new Event('input'));
+  }, value);
+  await editTarget('button.play-alt');
+  assert.deepEqual(await notes(), ['', position, '', '']);
+  assert.equal(await panel.$eval('#position-warning', node => !node.hidden && node.textContent), position);
+  await editTarget('body > button:nth-of-type(2)');
+  assert.deepEqual(await notes(), ['', position, '', position]);
+  assert.match(await panel.$eval('#position-warning', node => node.textContent), /^2 clicks/);
+  // The note sits above the step's buttons.
+  assert.equal(await panel.evaluate(() => document.querySelectorAll('#steps > li')[3].lastElementChild.className), 'actions');
   // One position-only click gets the single-click text.
   await panel.evaluate(base => chrome.storage.session.set({ recording: { id: 'one-position-click', active: false, steps: [
     { type: 'navigate', url: base + '/' },
@@ -1504,6 +1518,17 @@ test('an invalid stored Preview pause shows as 0', { timeout: 45_000 }, async t 
   const run = await setupRunner(t, [{ type: 'open', url: '/' }], pausePage);
   if (!run) return;
   const { panel } = run;
+
+  // A typed value is clamped to whole seconds from 0 to 10.
+  for (const [typed, shown] of [['25', 10], ['1.5', 2], ['-3', 0], ['7', 7]]) {
+    await panel.evaluate(typed => {
+      const field = document.getElementById('preview-pause');
+      field.value = typed;
+      field.dispatchEvent(new Event('change'));
+    }, typed);
+    await panel.waitForFunction(async shown => (await chrome.storage.local.get('previewPause')).previewPause === shown, storedStep, shown);
+    assert.equal(await panel.$eval('#preview-pause', field => field.value), String(shown));
+  }
   // A valid value is read back, so the 0s below come from validation, not the field's default.
   for (const [stored, shown] of [[4, '4'], ['3', '0'], [4, '4'], [2.5, '0'], [4, '4'], [11, '0'], [4, '4'], [-1, '0']]) {
     await panel.evaluate(stored => chrome.storage.local.set({ previewPause: stored }), stored);
@@ -2257,6 +2282,8 @@ test('Pace Mia between steps writes, reads back and removes the pacing line in t
   await set('3');
   await apply('Pace Mia 3 seconds between steps?');
   await waitPanelText(panel, '#mia-pacing-status', 'Mia is asked to pause about 3 seconds after each step.');
+  // The applied button is disabled, so focus goes to the Done link instead of the page.
+  await panel.waitForFunction(() => document.activeElement.id === 'mia-pacing-change', storedStep);
   const line = 'When you run a playbook in your browser, pause about 3 seconds after each step before the next one so people ' +
     'in the meeting can follow what changed. Do not skip steps or change their order.';
   const paced = await savedAgent(panel);
@@ -2296,7 +2323,9 @@ test('Recovery turns the recovery block in the agent prompt on and off, and Canc
   const apply = async (title, choice) => {
     await run.press('mia-recovery-apply');
     await waitPanelText(panel, '#confirm-title', title);
-    assert.equal(await panel.$eval('#confirm-count', node => node.textContent), 'Add or remove one recovery block in the system prompt.');
+    assert.equal(await panel.$eval('#confirm-count', node => node.textContent), title.includes('on')
+      ? "Add one recovery line to the system prompt: if a step's target isn't found, Mia uses the closest visible match."
+      : 'Remove the recovery line from the system prompt.');
     await panel.$eval(`#confirm button[value="${choice}"]`, button => button.click());
   };
   await toggle();
@@ -2307,6 +2336,7 @@ test('Recovery turns the recovery block in the agent prompt on and off, and Canc
   assert.equal((await savedAgent(panel)).Model.system_prompt, 'Keep this prompt.');
   await apply('Turn on recovery for Mia?', 'confirm');
   await waitPanelText(panel, '#mia-recovery-status', 'Recovery added to the agent prompt.');
+  await panel.waitForFunction(() => document.activeElement.id === 'mia-recovery-change', storedStep);
   const line = "When you run a playbook in your browser and cannot find a step's target, do not give up at once. Look at the screen " +
     'for the visible control that best matches the step (its text, label, icon or place on the page), use it, and say in one ' +
     'short sentence what you clicked. If nothing on the screen matches, tell the meeting which step you could not do and stop ' +
@@ -3113,6 +3143,11 @@ test('adds a saved playbook to the Run picker without a manual refresh', { timeo
   await panel.waitForFunction(() => [...document.querySelector('#run-playbook').options]
     .some(option => option.textContent === 'new-demo'), storedStep);
   assert.equal(await panel.$eval('#run-playbook', picker => picker.selectedOptions[0].textContent), 'existing');
+  // Discard clears the save result, so a new recording does not look saved.
+  await panel.click('#show-record');
+  await panel.waitForSelector('#discard:enabled', storedStep);
+  await panel.click('#discard');
+  await panel.waitForFunction(() => document.getElementById('save-status').textContent === '', storedStep);
 });
 
 test('password-typed fields are tagged so a second sign-in on a field named code blocks the handoff', { timeout: 45_000 }, async t => {

@@ -470,6 +470,26 @@ function renderDestination() {
 const titles = { open: 'Open page', click: 'Click', type: 'Type', key: 'Press keys', scroll: 'Scroll',
   wait_for: 'Wait', say: 'Say', login: 'Log in' };
 
+const positionOnly = step => step.type === 'click' && Boolean(step.selector?.includes(':nth-of-type('));
+
+// The converter warns on a click found only by its :nth-of-type position. The note and banner follow the
+// current steps, so editing that target updates them at once.
+function showPositionNote(row, step) {
+  row.querySelector(':scope > .position-note')?.remove();
+  if (positionOnly(step)) {
+    const note = node('p', positionWarning);
+    note.className = 'warning position-note';
+    const actions = row.querySelector(':scope > .actions');
+    if (actions) actions.before(note);
+    else row.append(note);
+  }
+  const positions = steps.filter(positionOnly).length;
+  byId('position-warning').hidden = !positions;
+  byId('position-warning').textContent = positions > 1
+    ? `${positions} clicks are saved only by their position on the page, so MIA's browser may not find them. Test them with Preview, or re-record them.`
+    : positionWarning;
+}
+
 function renderSteps() {
   stepList.replaceChildren(...steps.map((step, index) => {
     const row = node('li');
@@ -484,7 +504,10 @@ function renderSteps() {
       const control = node(tag);
       control.className = tag === 'textarea' ? 'textarea' : 'input';
       control.value = step[key] ?? '';
-      control.addEventListener('input', () => { step[key] = control.value; });
+      control.addEventListener('input', () => {
+        step[key] = control.value;
+        if (key === 'selector') showPositionNote(row, step);
+      });
       field(label, control);
     };
     const choice = (key, label, values) => {
@@ -557,12 +580,7 @@ function renderSteps() {
       note.className = 'warning';
       row.append(note);
     }
-    // The converter warns on a click found only by its :nth-of-type position; an edited target clears the note.
-    if (step.type === 'click' && step.selector?.includes(':nth-of-type(')) {
-      const note = node('p', positionWarning);
-      note.className = 'warning';
-      row.append(note);
-    }
+    showPositionNote(row, step);
 
     const actions = node('div');
     actions.className = 'actions';
@@ -638,11 +656,7 @@ function renderReview() {
     : [dropdownFallbackWarning, dropdownWarning].find(text => lines.some(line => line.includes(text)));
   byId('dropdown-warning').hidden = !dropdownText;
   if (dropdownText) byId('dropdown-warning').textContent = dropdownText;
-  const positions = lines.filter(line => line.includes(positionWarning)).length;
-  byId('position-warning').hidden = !positions;
-  byId('position-warning').textContent = positions > 1
-    ? `${positions} clicks are saved only by their position on the page, so MIA's browser may not find them. Test them with Preview, or re-record them.`
-    : positionWarning;
+  byId('position-warning').hidden = true;
   renderSteps();
 }
 
@@ -770,7 +784,8 @@ function confirmChange(action, { config, before, after, template, name, restores
     setup: 'Remove the old My browser walkthrough instructions from the system prompt and keep chat input enabled.',
     pacing: seconds ? `Add or update one pacing line in the system prompt: pause about ${seconds} seconds after each step.`
       : 'Remove the pacing line from the system prompt.',
-    recovery: 'Add or remove one recovery block in the system prompt.',
+    recovery: on ? "Add one recovery line to the system prompt: if a step's target isn't found, Mia uses the closest visible match."
+      : 'Remove the recovery line from the system prompt.',
     launch: shownLink(meetingLink ?? ''), retry: shownLink(meetingLink ?? ''), password: ''
   };
   byId('confirm-title').textContent = replacing ? 'Replace playbook on this agent?' : title[action];
@@ -899,6 +914,8 @@ async function runMutation(action, trigger) {
 }
 
 async function toggleRecording(action) {
+  // A save result belongs to the playbook it saved, not to a discarded or new recording.
+  if (action !== 'stop') setStatus('save-status', '');
   recordingAction = true;
   updateControls();
   try {
@@ -917,7 +934,7 @@ async function controlRunner(action, playbook) {
   runnerError = '';
   renderRunner(runner);
   try {
-    const pause = previewPause(byId('preview-pause').valueAsNumber);
+    const pause = typedPause(byId('preview-pause').valueAsNumber);
     const result = await chrome.runtime.sendMessage({ kind: `runner.${action}`, ...(playbook ? { playbook, pause } : {}) });
     if (!result?.ok) throw new Error(result?.error || 'Runner did not respond.');
   } catch (error) {
@@ -1008,7 +1025,7 @@ async function applyMiaPacing() {
   } finally {
     acting = false;
     renderSavedPlaybooks();
-    if (showedDialog) byId('mia-pacing-apply').focus();
+    if (showedDialog) (byId('mia-pacing-apply').disabled ? byId('mia-pacing-change') : byId('mia-pacing-apply')).focus();
   }
 }
 
@@ -1035,7 +1052,7 @@ async function applyMiaRecovery() {
   } finally {
     acting = false;
     renderSavedPlaybooks();
-    if (showedDialog) byId('mia-recovery-apply').focus();
+    if (showedDialog) (byId('mia-recovery-apply').disabled ? byId('mia-recovery-change') : byId('mia-recovery-apply')).focus();
   }
 }
 
@@ -1111,8 +1128,10 @@ byId('preview').addEventListener('click', () => {
   void controlRunner('start', { name: 'preview', description: '', steps });
 });
 byId('preview-continue').addEventListener('click', () => controlRunner('continue'));
+// A typed pause is clamped to whole seconds from 0 to 10, so 25 means the longest pause, not none.
+const typedPause = value => Number.isFinite(value) ? Math.min(10, Math.max(0, Math.round(value))) : 0;
 byId('preview-pause').addEventListener('change', event => {
-  const pause = previewPause(event.target.valueAsNumber);
+  const pause = typedPause(event.target.valueAsNumber);
   event.target.value = String(pause);
   void storage.set({ [previewPauseKey]: pause });
 });
