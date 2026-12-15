@@ -2,6 +2,7 @@ import { webUrl } from '../core/playbook.js';
 import { makeStep } from './recorder.js';
 import { allowsHost } from './logins.js';
 import { load as loadPassword, rememberGeneration } from './vault.js';
+import { highlightSetting } from './focus-outline.js';
 import { aiFallbackSetting, aiProviderSetting, aiProviders, defaultAiProvider, healStep } from './ai-fallback.js';
 
 const timeout = 5_000;
@@ -13,9 +14,7 @@ export const pacingSetting = 'presenterPacing';
 
 export function normalizePacing(value) {
   const seconds = Number.isFinite(value?.seconds) ? value.seconds : 1.5;
-  // Settings saved before the highlight switch existed keep the highlight on.
-  return { enabled: value?.enabled !== false, seconds: Math.min(5, Math.max(0, Math.round(seconds * 2) / 2)),
-    highlight: value?.highlight !== false };
+  return { enabled: value?.enabled !== false, seconds: Math.min(5, Math.max(0, Math.round(seconds * 2) / 2)) };
 }
 
 function wait(ms, signal) {
@@ -236,12 +235,15 @@ async function replayStep(tabId, step, next, signal, paced, windowId, allowAi = 
       }).catch(() => {});
     };
     if (presentation) signal.addEventListener('abort', cancel, { once: true });
+    // Without the Orange highlight setting the paced pause stays but no box is drawn.
+    const highlight = Boolean(presentation) &&
+      (await chrome.storage.local.get(highlightSetting).catch(() => ({})))[highlightSetting] !== false;
     let injection;
     const loginFields = authorized ? { username: remembered.username, password: remembered.password,
       allowed_domains: remembered.allowed_domains, origin: frameUrl.origin } : null;
     try {
       [injection] = await chrome.scripting.executeScript({
-        target, func: actOnPage, args: [step, next, presentation, loginFields, loginSubmitted, null, paced?.highlight !== false],
+        target, func: actOnPage, args: [step, next, presentation, loginFields, loginSubmitted, null, highlight],
         injectImmediately: true
       });
     } catch (error) {
@@ -265,7 +267,7 @@ async function replayStep(tabId, step, next, signal, paced, windowId, allowAi = 
         if (child.frameId === 0 || child.errorOccurred || !webUrl(child.url)) continue;
         const [probe] = await chrome.scripting.executeScript({
           target: { tabId, documentIds: [child.documentId] }, func: actOnPage,
-          args: [step, next, presentation, null, false, null, paced?.highlight !== false]
+          args: [step, next, presentation, null, false, null, highlight]
         }).catch(() => []);
         signal.throwIfAborted();
         if (probe?.result && probe.result !== 'pending') {

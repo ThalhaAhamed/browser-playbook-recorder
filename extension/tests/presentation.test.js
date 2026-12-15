@@ -117,9 +117,28 @@ test('a malformed CSS selector is shown in the failed walkthrough status', testO
   assert.equal(state, 'error');
 });
 
-test('pacing saved before the highlight switch keeps the highlight on', async () => {
+test('the two older highlight switches migrate into one Orange highlight setting', async () => {
+  const { migrateHighlight } = await import('../lib/focus-outline.js');
+  const migrate = async values => {
+    const data = structuredClone(values);
+    let writes = 0;
+    await migrateHighlight({
+      get: async keys => Object.fromEntries(keys.filter(key => key in data).map(key => [key, data[key]])),
+      set: async items => { writes++; Object.assign(data, items); },
+      remove: async key => { writes++; delete data[key]; }
+    });
+    return { data, writes };
+  };
+  const pacing = { enabled: true, seconds: 2 };
+  assert.deepEqual((await migrate({ focusOutline: false })).data, { orangeHighlight: false });
+  assert.deepEqual((await migrate({ presenterPacing: { ...pacing, highlight: false } })).data,
+    { orangeHighlight: false, presenterPacing: pacing });
+  assert.deepEqual((await migrate({ focusOutline: true, presenterPacing: { ...pacing, highlight: true } })).data,
+    { orangeHighlight: true, presenterPacing: pacing });
+  assert.deepEqual((await migrate({ focusOutline: true, presenterPacing: { ...pacing, highlight: false } })).data,
+    { orangeHighlight: false, presenterPacing: pacing });
+  assert.deepEqual((await migrate({ orangeHighlight: true, focusOutline: false })).data, { orangeHighlight: true });
+  assert.deepEqual(await migrate({ presenterPacing: pacing }), { data: { presenterPacing: pacing }, writes: 0 });
   const { normalizePacing } = await import('../lib/runner.js');
-  assert.deepEqual(normalizePacing({ enabled: true, seconds: 2 }), { enabled: true, seconds: 2, highlight: true });
-  assert.deepEqual(normalizePacing(undefined), { enabled: true, seconds: 1.5, highlight: true });
-  assert.equal(normalizePacing({ enabled: true, seconds: 1, highlight: false }).highlight, false);
+  assert.deepEqual(normalizePacing({ ...pacing, highlight: false }), pacing);
 });

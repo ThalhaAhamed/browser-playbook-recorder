@@ -1486,7 +1486,7 @@ async function waitPanelText(panel, selector, expected) {
   }
 }
 
-test('the focus outline is off by default and an Options checkbox turns it on live', { timeout: 45_000 }, async t => {
+test('the Orange highlight is on by default and its Options switch turns the focus ring off live', { timeout: 45_000 }, async t => {
   const loaded = await launchExtension(t);
   if (!loaded) return;
   const { browser, extensionId } = loaded;
@@ -1497,12 +1497,35 @@ test('the focus outline is off by default and an Options checkbox turns it on li
     await panel.keyboard.press('Tab');
     return panel.evaluate(() => document.activeElement !== document.body && getComputedStyle(document.activeElement).outlineStyle);
   };
-  assert.equal(await outline(), 'none');
+  await panel.waitForFunction(() => document.documentElement.hasAttribute('data-focus-outline'), { polling: 100 });
+  assert.equal(await outline(), 'solid');
+  assert.equal(await panel.$('#highlight-enabled'), null);
   const options = await browser.newPage();
   await options.goto(`chrome-extension://${extensionId}/options.html`);
-  await options.click('#focus-outline');
-  await panel.waitForFunction(() => document.documentElement.hasAttribute('data-focus-outline'));
-  assert.equal(await outline(), 'solid');
+  assert.equal(await options.$('#focus-outline'), null);
+  for (const width of [320, 400]) {
+    await options.setViewport({ width, height: 800 });
+    const layout = await options.$eval('#orange-highlight', element => {
+      const row = element.closest('.switch-row').getBoundingClientRect();
+      const label = document.getElementById('orange-highlight-label').getBoundingClientRect();
+      const box = element.getBoundingClientRect();
+      return { role: element.getAttribute('role'), checked: element.getAttribute('aria-checked'),
+        name: element.getAttribute('aria-labelledby'), right: Math.abs(row.right - box.right) < 1,
+        besideLabel: box.left >= label.right, height: box.height, width: box.width };
+    });
+    assert.deepEqual(layout, { role: 'switch', checked: 'true', name: 'orange-highlight-label', right: true,
+      besideLabel: true, height: 44, width: 52 }, `layout at ${width}px`);
+  }
+  await options.bringToFront();
+  await options.focus('#orange-highlight');
+  await options.keyboard.press('Space');
+  await options.waitForFunction(() => document.getElementById('orange-highlight').getAttribute('aria-checked') === 'false');
+  await panel.waitForFunction(() => !document.documentElement.hasAttribute('data-focus-outline'), { polling: 100 });
+  assert.equal(await outline(), 'none');
+  await options.bringToFront();
+  await options.keyboard.press('Enter');
+  await panel.waitForFunction(() => document.documentElement.hasAttribute('data-focus-outline'), { polling: 100 });
+  assert.equal(await options.$eval('#orange-highlight', element => element.getAttribute('aria-checked')), 'true');
 });
 
 test('the dark-only theme meets contrast targets and fits a 320px viewport', { timeout: 45_000 }, async t => {
@@ -2799,7 +2822,6 @@ test('presentation pacing defaults on, outlines targets, and types one character
   const { panel, tab } = run;
   assert.equal(await panel.$eval('#pacing-enabled', field => field.checked), true);
   assert.equal(await panel.$eval('#pacing-seconds', field => field.valueAsNumber), 1.5);
-  assert.deepEqual(await panel.$eval('#highlight-enabled', field => [field.checked, field.disabled]), [true, false]);
   await run.press('run-start');
   await tab.waitForSelector('[data-playbook-highlight]');
   assert.deepEqual(await tab.$eval('[data-playbook-highlight]', element => {
@@ -2818,17 +2840,16 @@ test('presentation pacing defaults on, outlines targets, and types one character
   assert.equal(await tab.$eval('#field', field => field.value), 'abc');
 });
 
-test('Highlight what\'s clicked off keeps the paced pause but draws no box', { timeout: 45_000 }, async t => {
+test('Orange highlight off in Options keeps the paced pause but draws no box', { timeout: 45_000 }, async t => {
   const run = await setupRunner(t, [{ type: 'click', selector: '#first' }], presentationFixture, { useDefaultPacing: true });
   if (!run) return;
-  const { panel, tab } = run;
-  await run.press('highlight-enabled');
-  await panel.waitForFunction(async () => (await chrome.storage.local.get('presenterPacing')).presenterPacing?.highlight === false);
-  await panel.reload();
-  await panel.waitForFunction(() => !document.getElementById('highlight-enabled').checked);
-  await panel.waitForSelector('#run-agent option[value="fixture-agent"]');
-  await panel.select('#run-agent', 'fixture-agent');
-  await panel.select('#run-playbook', '0');
+  const { browser, panel, tab } = run;
+  const options = await browser.newPage();
+  await options.goto(new URL('options.html', panel.url()).href);
+  await options.click('#orange-highlight');
+  await panel.waitForFunction(async () => (await chrome.storage.local.get('orangeHighlight')).orangeHighlight === false,
+    { polling: 100 });
+  await options.close();
   await tab.bringToFront();
   const pressedAt = await tab.evaluate(() => performance.now());
   await run.press('run-start');
@@ -2890,7 +2911,6 @@ test('switching presentation pacing off persists and keeps immediate replay', { 
   await panel.waitForFunction(async () => (await chrome.storage.local.get('presenterPacing')).presenterPacing?.seconds === 2.5);
   await run.press('pacing-enabled');
   await panel.waitForFunction(async () => (await chrome.storage.local.get('presenterPacing')).presenterPacing?.enabled === false);
-  assert.equal(await panel.$eval('#highlight-enabled', field => field.disabled), true);
   await panel.reload();
   await panel.waitForFunction(() => document.getElementById('pacing-seconds').disabled);
   assert.equal(await panel.$eval('#pacing-seconds', field => field.valueAsNumber), 2.5);
