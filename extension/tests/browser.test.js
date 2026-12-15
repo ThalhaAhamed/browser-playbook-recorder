@@ -1499,9 +1499,9 @@ test('a recorded dropdown choice replays as keyboard steps and fires change', { 
   assert.deepEqual(await panel.evaluate(async () => (await chrome.storage.session.get('recording')).recording.steps
     .filter(step => step.type === 'change').map(step => [step.value, step.option])), [
     ['Option 1', { index: 1, count: 3, enabledBefore: 0 }], ['Option 2', { index: 2, count: 3, enabledBefore: 1 }]]);
-  assert.equal(await panel.$eval('#dropdown-warning', node => node.hidden), false);
-  assert.match(await panel.$eval('#dropdown-warning', node => node.textContent),
-    /^Dropdown choice saved as keyboard steps \(click, Home, ↓ ×1, Enter\)\. Test it once with Mia\./);
+  // Keyboard dropdown steps are verified in MIA's browser: a note in the report, no warning.
+  assert.equal(await panel.$eval('#dropdown-warning', node => node.hidden), true);
+  assert.match(await panel.$eval('#report', node => node.textContent), /saved as keyboard steps \(click, Home, down x 1, Enter\)\./);
   await run.press('preview');
   await panel.waitForFunction(() => document.querySelector('#preview-status').textContent.includes('Finished'), storedStep);
   const replayed = (await browser.pages()).at(-1);

@@ -48,7 +48,6 @@ function nativeSelect(step) {
 }
 
 export const dropdownWarning = "MIA's browser has not been verified choosing dropdown options; test it with Preview in this browser first.";
-export const dropdownKeysWarning = 'Dropdown choice saved as keyboard steps';
 const openingDropdown = 'Opening the dropdown is part of choosing the option.';
 export const dropdownFallbackWarning = `Saved as a type step to stay within ${maxSteps} steps. MIA's browser cannot choose this dropdown option; it works in this browser.`;
 const maxDropdownArrows = 30;
@@ -236,10 +235,9 @@ export function mapRecording(recording, { name, description, login } = {}) {
           // Home reaches the first enabled option; ArrowDown, like Chrome, skips disabled ones.
           const keys = [{ type: 'key', keys: 'Home' }, ...Array.from({ length: arrows }, () => ({ type: 'key', keys: 'ArrowDown' })),
             { type: 'key', keys: 'Enter' }];
-          const skipsDisabled = step.option.index > arrows ? ' A disabled option sits before it; ArrowDown skips disabled options in Chrome.' : '';
           const start = steps.length;
-          add(index, { type: 'click', selector },
-            `${dropdownKeysWarning} (click, Home, ↓ ×${arrows}, Enter). Test it once with Mia.${skipsDisabled}`);
+          // Verified in MIA's browser, so this is a note, not a warning.
+          add(index, { type: 'click', selector }, `saved as keyboard steps (click, Home, down x ${arrows}, Enter).`);
           steps.push(...keys);
           dropdown = { selector, start, last: keys.at(-1) };
           keyboardChoices.push({ index, click: steps[start], length: keys.length + 1, arrows, type: { type: 'type', selector, text: step.value } });
