@@ -132,20 +132,33 @@ export function mapRecording(recording, { name, description, login } = {}) {
   const pressed = new Map();
   const positions = new Map();
   let previous;
+  let beforeScroll;
   let scroll;
+  const sources = new Map();
   const record = (index, status, detail = '') => {
     const type = recording.steps[index]?.type;
     report[index] = (index + 1) + '. ' + (supported.has(type) ? type : 'unsupported') +
       ' — ' + status + (detail ? ' — ' + detail : '');
   };
   const add = (index, step, detail) => {
+    // A field's earlier partial text (e.g. an autocomplete firing change mid-typing) is replaced by the later one.
+    const at = steps.findLastIndex(item => item.type !== 'scroll');
+    const earlier = steps[at];
+    if (step.type === 'type' && earlier?.type === 'type' && !earlier.submit &&
+        earlier.selector === step.selector && earlier.target === step.target) {
+      steps.splice(at, 1);
+      record(sources.get(earlier), 'merged', 'A later change to the same field replaces this text.');
+    }
     steps.push(step);
+    sources.set(step, index);
     record(index, 'converted', detail);
   };
   const drop = (index, detail) => record(index, 'dropped-with-warning', detail);
 
   recording.steps.forEach((step, index) => {
     if (step?.type !== 'scroll') scroll = undefined;
+    // The step before any scrolls that lead up to this one.
+    if (recording.steps[index - 1]?.type !== 'scroll') beforeScroll = previous;
     if (replacements.has(index)) {
       const replacement = replacements.get(index);
       if (replacement) steps.push(replacement);
@@ -175,7 +188,9 @@ export function mapRecording(recording, { name, description, login } = {}) {
           positions.clear();
           return record(index, 'merged', ['The preceding submit already navigates.', warning].filter(Boolean).join(' '));
         }
-        if (prior?.type === 'click' && navigations(prior).some(event => !event.url || event.url === step.url)) {
+        // Clicking scrolls the target into view first, so the click can sit before scroll steps.
+        const trigger = prior?.type === 'scroll' ? beforeScroll : prior;
+        if (trigger?.type === 'click' && navigations(trigger).some(event => !event.url || event.url === step.url)) {
           return record(index, 'merged', ['The preceding click already navigates.', warning].filter(Boolean).join(' '));
         }
         positions.clear();

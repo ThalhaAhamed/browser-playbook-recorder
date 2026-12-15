@@ -207,3 +207,44 @@ test('a native select choice becomes a type step with the option label; custom d
   assert.match(report[2], /dropped-with-warning — Select changes are unsupported\./);
   assert.match(report[3], /dropped-with-warning — Expected a dropdown choice\./);
 });
+
+test('a navigating click followed by scrolls does not get an extra open step', () => {
+  const { playbook, report } = mapRecording({ steps: [
+    { type: 'navigate', url: 'https://example.com/catalogue' },
+    { type: 'click', selectors: [['aria/next']], assertedEvents: [{ type: 'navigation', url: 'https://example.com/page-2' }] },
+    { type: 'scroll', x: 0, y: 700 },
+    { type: 'navigate', url: 'https://example.com/page-2' },
+    { type: 'scroll', x: 0, y: 0 },
+    { type: 'navigate', url: 'https://example.com/elsewhere' }
+  ] }, flags);
+  assert.deepEqual(playbook.steps, [
+    { type: 'open', url: 'https://example.com/catalogue' },
+    { type: 'click', text: 'next' },
+    { type: 'scroll', direction: 'down', amount: 'page' },
+    { type: 'scroll', direction: 'up', amount: 'page' },
+    { type: 'open', url: 'https://example.com/elsewhere' }
+  ]);
+  assert.match(report[3], /merged — The preceding click already navigates\./);
+});
+
+test('consecutive changes to one field keep only the final text', () => {
+  const field = [['input#search']];
+  const { playbook, report } = mapRecording({ steps: [
+    { type: 'change', selectors: field, value: 'Ch' },
+    { type: 'scroll', x: 0, y: 300 },
+    { type: 'change', selectors: field, value: 'Chrome extension' },
+    { type: 'keyDown', key: 'Enter' },
+    { type: 'keyUp', key: 'Enter' },
+    { type: 'change', selectors: [['input#other']], value: 'a' },
+    { type: 'click', selectors: [['button.go']] },
+    { type: 'change', selectors: [['input#other']], value: 'b' }
+  ] }, flags);
+  assert.deepEqual(playbook.steps, [
+    { type: 'scroll', direction: 'down', amount: 'half' },
+    { type: 'type', selector: 'input#search', text: 'Chrome extension', submit: true },
+    { type: 'type', selector: 'input#other', text: 'a' },
+    { type: 'click', selector: 'button.go' },
+    { type: 'type', selector: 'input#other', text: 'b' }
+  ]);
+  assert.match(report[0], /merged — A later change to the same field replaces this text\./);
+});
