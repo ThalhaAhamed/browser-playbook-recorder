@@ -2179,8 +2179,11 @@ test('Meet flow opens one step at a time and checks admission automatically', { 
   assert.equal(await panel.$eval('#setup-run-status', node => node.checkVisibility()), true);
   assert.deepEqual(await open(), [false, false, true, false]);
 
-  await run.press('meet-here');
+  // A real click focuses the button; step 3 still collapses.
+  await panel.bringToFront();
+  await panel.click('#meet-here');
   assert.deepEqual(await states(), ['done', 'done', 'done', 'current']);
+  assert.deepEqual(await open(), [false, false, false, true]);
   assert.equal(await summary(2), 'Mia is already in the meeting');
   await waitPanelText(panel, '#meet-ask', 'Now ask Mia to show it. She can run: local-runner');
   assert.equal(await panel.$eval('#meet-ask', node => node.hidden), false);

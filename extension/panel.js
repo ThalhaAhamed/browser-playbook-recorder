@@ -999,7 +999,10 @@ startUrlInput.addEventListener('input', checkStartUrl);
 startSave.addEventListener('click', () => void saveStartWebsite());
 meetSteps.forEach((step, index) => {
   const content = step.querySelector('.step-content');
-  content.addEventListener('focusin', () => { focusedStep = index; });
+  // Only fields hold a step open; a clicked button keeps focus but must let its step collapse.
+  content.addEventListener('focusin', event => {
+    focusedStep = event.target.matches('input, select, textarea') ? index : -1;
+  });
   // Typing a valid link marks the step done; it collapses only once focus leaves the step.
   step.addEventListener('focusout', event => {
     if (focusedStep !== index || step.contains(event.relatedTarget)) return;
