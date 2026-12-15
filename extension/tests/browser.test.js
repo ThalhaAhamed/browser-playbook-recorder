@@ -3802,6 +3802,31 @@ test('Back while a click step is still looking for its target stops the walkthro
   await run.status('Stopped: the tab was navigated away during the walkthrough.');
 });
 
+test('Back during an undelivered click attempt stops the walkthrough', { timeout: 45_000 }, async t => {
+  const run = await setupRunner(t, [{ type: 'click', selector: '#missing' }], () => '<p>Fixture is ready.</p>');
+  if (!run) return;
+  await run.tab.evaluate(() => history.pushState({}, '', '?step=next'));
+  // Hold each page attempt so the Back lands while one is in flight, as it can by chance on a slow machine.
+  await launchWorker(run, () => {
+    const inject = chrome.scripting.executeScript.bind(chrome.scripting);
+    globalThis.attemptInFlight = false;
+    chrome.scripting.executeScript = async options => {
+      if (options.func?.name !== 'actOnPage') return inject(options);
+      globalThis.attemptInFlight = true;
+      await new Promise(resolve => setTimeout(resolve, 400));
+      try { return await inject(options); } finally { globalThis.attemptInFlight = false; }
+    };
+  });
+  await run.press('run-start');
+  await run.status('Step 1 of 1: Click #missing');
+  for (let tries = 0; !await launchWorker(run, () => globalThis.attemptInFlight); tries++) {
+    assert.ok(tries < 100, 'No click attempt started.');
+    await settleMeet(20);
+  }
+  await run.tab.goBack({ timeout: 5_000 });
+  await run.status('Stopped: the tab was navigated away during the walkthrough.');
+});
+
 test('a replayed click whose page calls history.back() keeps the walkthrough running', { timeout: 45_000 }, async t => {
   const run = await setupRunner(t, [
     { type: 'click', selector: '#forward' },

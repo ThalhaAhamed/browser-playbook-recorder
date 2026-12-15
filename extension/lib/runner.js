@@ -15,7 +15,23 @@ export const pacingSetting = 'presenterPacing';
 const pageActions = new Map();
 export const recentPageAction = tabId => Date.now() - (pageActions.get(tabId) ?? -Infinity) < 3_000;
 const markPageAction = (step, tabId) => { if (['click', 'key'].includes(step.type)) pageActions.set(tabId, Date.now()); };
-const restorePageAction = (tabId, time) => time === undefined ? pageActions.delete(tabId) : pageActions.set(tabId, time);
+// A click or key still running in the page; a Back reported meanwhile waits to learn whether it was delivered.
+const actionsInFlight = new Map();
+export const pageActionInFlight = tabId => actionsInFlight.get(tabId);
+async function trackPageAction(step, tabId, inject) {
+  if (!['click', 'key'].includes(step.type)) return inject();
+  let settle;
+  const settled = new Promise(resolve => { settle = resolve; });
+  actionsInFlight.set(tabId, settled);
+  let results;
+  try {
+    return results = await inject();
+  } finally {
+    if (results?.[0]?.result === 'done') markPageAction(step, tabId);
+    if (actionsInFlight.get(tabId) === settled) actionsInFlight.delete(tabId);
+    settle();
+  }
+}
 
 export function normalizePacing(value) {
   const seconds = Number.isFinite(value?.seconds) ? value.seconds : 1.5;
@@ -261,16 +277,12 @@ async function replayStep(tabId, step, next, signal, paced, windowId, allowAi = 
     let injection;
     const loginFields = authorized ? { username: remembered.username, password: remembered.password,
       allowed_domains: remembered.allowed_domains, origin: frameUrl.origin } : null;
-    // Marked before injection because the page's navigation can be reported before the script returns.
-    const previousAction = pageActions.get(tabId);
-    markPageAction(step, tabId);
     try {
-      [injection] = await chrome.scripting.executeScript({
+      [injection] = await trackPageAction(step, tabId, () => chrome.scripting.executeScript({
         target, func: actOnPage, args: [step, next, presentation, loginFields, loginSubmitted, null, highlight],
         injectImmediately: true
-      });
+      }));
     } catch (error) {
-      restorePageAction(tabId, previousAction);
       signal.throwIfAborted();
       if (authorized) return 'pause';
       const current = await chrome.webNavigation.getFrame(frameOptions);
@@ -308,7 +320,6 @@ async function replayStep(tabId, step, next, signal, paced, windowId, allowAi = 
     }
     // Only a delivered action counts; a step still looking for its target does not excuse a user Back.
     if (injection?.result === 'done') markPageAction(step, tabId);
-    else restorePageAction(tabId, previousAction);
     if (injection?.result === 'http-error') throw new Error('The page returned an HTTP error.');
     if (injection?.result === 'invalid-selector') throw new Error('Invalid selector: ' + step.selector);
     if (injection?.result === 'missing-option') throw new Error(`Could not find the option "${step.text}" in that dropdown.`);
@@ -395,19 +406,11 @@ async function applyAiChoice(choice, step, signal, windowId) {
     const frame = await chrome.webNavigation.getFrame({ tabId: choice.tabId, frameId: 0 });
     if (frame?.documentId !== choice.documentId || frame.errorOccurred || !webUrl(frame.url) || isMeetingPage(frame.url)) return false;
     signal.throwIfAborted();
-    // As for ordinary clicks, mark first: the healed click's own navigation can be reported before it returns.
-    const previousAction = pageActions.get(choice.tabId);
-    markPageAction(step, choice.tabId);
-    let injection;
-    try {
-      [injection] = await chrome.scripting.executeScript({
-        target: { tabId: choice.tabId, documentIds: [choice.documentId] }, func: actOnPage,
-        args: [step, null, null, null, false, { snapshot: choice.snapshot, index: choice.index }]
-      });
-    } finally {
-      if (injection?.result === 'done') markPageAction(step, choice.tabId);
-      else restorePageAction(choice.tabId, previousAction);
-    }
+    // As for ordinary clicks, the healed click's own navigation can be reported before it returns.
+    const [injection] = await trackPageAction(step, choice.tabId, () => chrome.scripting.executeScript({
+      target: { tabId: choice.tabId, documentIds: [choice.documentId] }, func: actOnPage,
+      args: [step, null, null, null, false, { snapshot: choice.snapshot, index: choice.index }]
+    }));
     signal.throwIfAborted();
     return injection?.result === 'done';
   } catch {
