@@ -65,7 +65,7 @@
     }
     for (const { name, value } of element.attributes) {
       if (!name.startsWith('data-') || unstableName.test(value) || value.length > 40 || /[\x00-\x1f\x7f]/.test(value)) continue;
-      const selector = `${tag}[${name}${value ? `="${value.replace(/["\\]/g, '\\$&')}"` : ''}]`;
+      const selector = `${tag}[${CSS.escape(name)}${value ? `="${value.replace(/["\\]/g, '\\$&')}"` : ''}]`;
       if (unique(selector)) return selector;
     }
     for (const name of element.classList) {

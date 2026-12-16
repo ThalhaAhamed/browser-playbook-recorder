@@ -1688,6 +1688,16 @@ test('a video player control in a shadow root records a state-free selector with
     assert.deepEqual(await replay.evaluate(() => [document.querySelector('video').muted, document.body.dataset.saved]), [true, 'yes']);
   });
 
+test('a click on a control named only by a data attribute with a colon is still recorded', { timeout: 45_000 }, async t => {
+  const loaded = await startLocalRecording(t, (_request, response) => response.end(
+    '<button data-ui:action="save" style="width: 40px; height: 40px"><svg width="20" height="20"></svg></button>'));
+  if (!loaded) return;
+  const { fixture, panel } = loaded;
+  await fixture.click('button');
+  await waitForSteps(panel, 2);
+  assert.deepEqual((await recordedSteps(panel))[1].selectors, [[String.raw`button[data-ui\:action="save"]`]]);
+});
+
 test('selector clicks use the visible match when an earlier copy is hidden', { timeout: 45_000 }, async t => {
   const run = await setupRunner(t, [{ type: 'click', selector: 'nav a' }], () => `
     <nav><a href="#desktop" style="display:none" onclick="document.body.dataset.hit = 'hidden'">Home</a>
