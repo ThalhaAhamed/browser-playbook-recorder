@@ -3554,3 +3554,75 @@ test('password-typed fields are tagged so a second sign-in on a field named code
   await fixture.click('button');
   assert.deepEqual(await stopAndInspect(), { single: false, fields: 2, distinct: 2, matches: true });
 });
+
+async function oldPlaybooksPanel(t, stored) {
+  const loaded = await launchExtension(t);
+  if (!loaded) return;
+  const panel = await loaded.browser.newPage();
+  await panel.goto(`chrome-extension://${loaded.extensionId}/panel.html`);
+  if (stored) {
+    await panel.evaluate(values => chrome.storage.local.set(values), stored);
+    await panel.reload();
+  }
+  await panel.click('#show-record');
+  await panel.waitForSelector('#record', { visible: true });
+  return panel;
+}
+const oldPlaybooksStored = panel => panel.evaluate(async () => (await chrome.storage.local.get('localPlaybookRoutes')).localPlaybookRoutes);
+const oldPlaybooks = [{ name: 'old-route', description: 'Two tabs', steps: [{ action: 'click', selector: '#go' }] },
+  { name: 'second-route', description: '', steps: [] }];
+
+test('the Record tab hides the old playbooks notice when none are stored', { timeout: 45_000 }, async t => {
+  const panel = await oldPlaybooksPanel(t);
+  if (!panel) return;
+  assert.equal(await panel.$eval('#old-playbooks', notice => notice.hidden), true);
+});
+
+test('old playbooks download as JSON without secrets, then Remove deletes them', { timeout: 45_000 }, async t => {
+  const panel = await oldPlaybooksPanel(t, { localPlaybookRoutes: oldPlaybooks, anthropicApiKey: 'sk-fixture',
+    passwordVault: { secret: 'fixture' }, apiKey: 'kept-key' });
+  if (!panel) return;
+  await panel.waitForSelector('#old-playbooks', { visible: true });
+  await waitPanelText(panel, '#old-playbooks-text',
+    "2 playbooks from an earlier version can't run in MIA's browser. Download them as a file before they are removed.");
+  assert.equal(await panel.$eval('#old-remove', button => button.hidden), true);
+  await panel.evaluate(() => {
+    HTMLAnchorElement.prototype.click = function () { window.oldDownload = { name: this.download, href: this.href }; };
+  });
+  await panel.click('#old-download');
+  await waitPanelText(panel, '#old-playbooks-text', 'Downloaded. Remove them from the extension now?');
+  const download = await panel.evaluate(async () => ({ ...window.oldDownload, text: await (await fetch(window.oldDownload.href)).text() }));
+  assert.match(download.name, /^browser-playbook-recorder-old-playbooks-\d{4}-\d{2}-\d{2}\.json$/);
+  const file = JSON.parse(download.text);
+  assert.deepEqual(Object.keys(file), ['exportedAt', 'version', 'playbooks']);
+  assert.deepEqual(file.playbooks, oldPlaybooks);
+  assert.ok(!Number.isNaN(Date.parse(file.exportedAt)));
+  assert.match(file.version, /^\d+(\.\d+)*$/);
+  assert.equal(download.text, JSON.stringify(file, null, 2));
+  assert.doesNotMatch(download.text, /apiKey|password|vault|sk-fixture/i);
+  assert.deepEqual(await oldPlaybooksStored(panel), oldPlaybooks, 'nothing is deleted by the download');
+  assert.deepEqual(await panel.$$eval('#old-playbooks button', buttons => buttons.map(button => button.hidden)), [true, true, false]);
+  await panel.click('#old-remove');
+  await panel.waitForSelector('#old-playbooks', { hidden: true });
+  assert.equal(await oldPlaybooksStored(panel), undefined);
+  assert.equal(await panel.evaluate(async () => (await chrome.storage.local.get('apiKey')).apiKey), 'kept-key');
+});
+
+test('Delete without downloading keeps old playbooks on Cancel and deletes them after one confirm', { timeout: 45_000 }, async t => {
+  const panel = await oldPlaybooksPanel(t, { localPlaybookRoutes: oldPlaybooks.slice(0, 1) });
+  if (!panel) return;
+  await waitPanelText(panel, '#old-playbooks-text',
+    "1 playbook from an earlier version can't run in MIA's browser. Download them as a file before they are removed.");
+  await panel.click('#old-delete');
+  await panel.waitForSelector('#confirm[open]');
+  await waitPanelText(panel, '#confirm-title', 'Delete old playbooks?');
+  await panel.click('#confirm button[value="cancel"]');
+  await panel.waitForSelector('#confirm:not([open])');
+  assert.deepEqual(await oldPlaybooksStored(panel), oldPlaybooks.slice(0, 1));
+  assert.equal(await panel.$eval('#old-playbooks', notice => notice.hidden), false);
+  await panel.click('#old-delete');
+  await panel.waitForSelector('#confirm[open]');
+  await panel.click('#confirm-action');
+  await panel.waitForSelector('#old-playbooks', { hidden: true });
+  assert.equal(await oldPlaybooksStored(panel), undefined);
+});

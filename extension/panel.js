@@ -8,6 +8,7 @@ import { launchIsTerminal, launchKey, launchStatus, meetingTabsQuery, resolveMee
 const shownLink = link => link.split('?')[0];
 import { convertForReview, privateWarning } from './lib/review.js';
 import { previewPause, previewPauseKey } from './lib/runner.js';
+import { hasOldPlaybooks, oldPlaybooksKey } from './lib/retired-data.js';
 import { availablePlaybookName, createAgentWithPlaybook, descriptionLength, descriptionLimit, descriptionTooLong,
   fitDescription, formatPlaybookName, hasMyBrowserBlock, keySetting, miaClient, removeMyBrowserSetup, restoreLastBackup, savePlaybook,
   toolCredentialsWarning } from './lib/save-browser.js';
@@ -772,20 +773,21 @@ async function loadAgents() {
 }
 
 function confirmChange(action, { config, before, after, template, name, restoresModel, removesMyBrowserPrompt,
-  agentName, meetingLink, missingToolHeaders, replacing, removesRetiredLines, passwordLogin }) {
+  agentName, meetingLink, missingToolHeaders, replacing, removesRetiredLines, passwordLogin, oldCount }) {
   const dialog = byId('confirm');
   if (dialog.open) return Promise.resolve(false);
   const title = { new: 'Create a new agent?', existing: 'Add playbook to this agent?', restore: 'Restore last backup?',
     setup: "Set up agent for MIA's browser?",
-    launch: 'Send Mia to Google Meet?', retry: 'Retry sending Mia to Google Meet?' };
+    launch: 'Send Mia to Google Meet?', retry: 'Retry sending Mia to Google Meet?', old: 'Delete old playbooks?' };
   const label = { new: 'Create agent', existing: 'Add playbook', restore: 'Restore',
-    setup: 'Set up agent', launch: 'Send Mia', retry: 'Retry send' };
+    setup: 'Set up agent', launch: 'Send Mia', retry: 'Retry send', old: 'Delete' };
   const changes = {
     setup: 'Remove the old My browser walkthrough instructions from the system prompt and keep chat input enabled.',
-    launch: shownLink(meetingLink ?? ''), retry: shownLink(meetingLink ?? '')
+    launch: shownLink(meetingLink ?? ''), retry: shownLink(meetingLink ?? ''),
+    old: `Deletes ${oldCount} ${oldCount === 1 ? 'playbook' : 'playbooks'} from an earlier version without a download.`
   };
   byId('confirm-title').textContent = replacing ? 'Replace playbook on this agent?' : title[action];
-  byId('confirm-agent').textContent = action === 'new' ? `Create ${name} using ${agentLabel(template)} as the template.` :
+  byId('confirm-agent').textContent = action === 'old' ? 'They are not saved anywhere else.' : action === 'new' ? `Create ${name} using ${agentLabel(template)} as the template.` :
     meetingLink ? agentName : agentLabel(config);
   byId('confirm-count').textContent = changes[action] ?? (action === 'new' ? 'Playbooks 0 → 1'
     : `${replacing ? `Replaces the saved ${replacing}. ` : ''}Playbooks ${before} → ${after}`);
@@ -1180,7 +1182,38 @@ form.addEventListener('submit', event => {
 byId('restore').addEventListener('click', event => {
   if (!createsAgent()) void runMutation('restore', event.currentTarget);
 });
+async function renderOldPlaybooks(downloaded = false) {
+  const playbooks = (await storage.get(oldPlaybooksKey))[oldPlaybooksKey];
+  const count = hasOldPlaybooks(playbooks) ? playbooks.length : 0;
+  byId('old-playbooks').hidden = !count;
+  byId('old-playbooks-text').textContent = downloaded ? 'Downloaded. Remove them from the extension now?'
+    : `${count} ${count === 1 ? 'playbook' : 'playbooks'} from an earlier version can't run in MIA's browser. ` +
+      'Download them as a file before they are removed.';
+  byId('old-download').hidden = byId('old-delete').hidden = downloaded;
+  byId('old-remove').hidden = !downloaded;
+  return count;
+}
+// Only the stored playbooks go in the file: keys and passwords of removed features are never exported.
+byId('old-download').addEventListener('click', async () => {
+  const playbooks = (await storage.get(oldPlaybooksKey))[oldPlaybooksKey];
+  if (!hasOldPlaybooks(playbooks)) return renderOldPlaybooks();
+  const now = new Date();
+  const day = new Date(now - now.getTimezoneOffset() * 60_000).toISOString().slice(0, 10);
+  const file = { exportedAt: now.toISOString(), version: chrome.runtime.getManifest().version, playbooks };
+  const link = document.createElement('a');
+  // shortcut: the blob URL is not revoked, so it lives until the panel closes; fine for one small file.
+  link.href = URL.createObjectURL(new Blob([JSON.stringify(file, null, 2)], { type: 'application/json' }));
+  link.download = `browser-playbook-recorder-old-playbooks-${day}.json`;
+  link.click();
+  await renderOldPlaybooks(true);
+});
+byId('old-remove').addEventListener('click', () => storage.remove(oldPlaybooksKey));
+byId('old-delete').addEventListener('click', async () => {
+  const oldCount = await renderOldPlaybooks();
+  if (oldCount && await confirmChange('old', { oldCount })) await storage.remove(oldPlaybooksKey);
+});
 chrome.storage.onChanged.addListener((changes, area) => {
+  if (area === 'local' && changes[oldPlaybooksKey]) void renderOldPlaybooks();
   if (area === 'session' && changes.recording) renderRecording(changes.recording.newValue);
   if (area === 'session' && changes.runner) {
     runnerError = '';
@@ -1199,6 +1232,7 @@ chrome.storage.onChanged.addListener((changes, area) => {
 const initial = await chrome.storage.session.get(['recording', 'runner']);
 byId('preview-pause').value = String(previewPause((await storage.get(previewPauseKey))[previewPauseKey]));
 renderSavedPlaybooks();
+void renderOldPlaybooks();
 if (initial.recording?.active) selectMode(byId('show-record'));
 renderRecording(initial.recording);
 renderRunner(initial.runner);

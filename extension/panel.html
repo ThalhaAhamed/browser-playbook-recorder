@@ -102,6 +102,14 @@
       </ol>
     </section>
     <section id="record-controls" role="tabpanel" aria-labelledby="show-record" hidden>
+      <div class="card" id="old-playbooks" role="region" aria-labelledby="old-playbooks-text" hidden>
+        <p class="warning" id="old-playbooks-text"></p>
+        <div class="actions">
+          <button class="btn btn-primary" id="old-download" type="button">Download playbooks (JSON)</button>
+          <button class="btn" id="old-delete" type="button">Delete without downloading</button>
+          <button class="btn btn-primary" id="old-remove" type="button" hidden>Remove</button>
+        </div>
+      </div>
       <div class="card recording-controls">
         <div class="actions">
           <button class="btn btn-primary" id="record" type="button">Record</button>

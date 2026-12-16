@@ -16,7 +16,7 @@ A link that opens a new tab (`target="_blank"`, Ctrl-click, Command-click or mid
 
 ## Files
 
-- `background.js`: service worker. Owns recording state, the Preview runner and the credential hand-off, and deletes stored data of removed features on update (`lib/retired-data.js`). Every message checks its sender (side panel, tab main frame, or the MeetStream dashboard origin).
+- `background.js`: service worker. Owns recording state, the Preview runner and the credential hand-off, and deletes stored data of removed features on update (`lib/retired-data.js`). Stored playbooks from earlier versions stay until the user downloads them as JSON from the Record tab notice and removes them, or deletes them without downloading. Every message checks its sender (side panel, tab main frame, or the MeetStream dashboard origin).
 - `content.js`: injected into the recorded tab. Turns user events into steps with `lib/recorder.js`.
 - `panel.html`, `panel.js`: the side panel. `options.html`, `options.js`: the API key page.
 - `prefill.js`: injected into the agent's Logins tab to fill the password after the user confirms.

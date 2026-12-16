@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { removeRetiredData, retiredLocalKeys, retiredSessionKeys } from '../lib/retired-data.js';
+import { oldPlaybooksKey, removeRetiredData, retiredLocalKeys, retiredSessionKeys } from '../lib/retired-data.js';
 
 const area = values => ({
   values,
@@ -26,4 +26,24 @@ test('an update deletes the data of removed features and keeps the rest', async 
   assert.deepEqual(session.values, { recording: { id: 'kept' } });
   assert.deepEqual(cleared, ['meet-listen-check']);
   assert.deepEqual(deleted, ['playbook-password-vault']);
+});
+
+const cleanup = local => removeRetiredData({ local, session: area({}), alarms: { clear: async () => {} },
+  indexedDB: { deleteDatabase() { const request = {}; queueMicrotask(() => request.onsuccess()); return request; } } });
+
+test('an update keeps stored old playbooks for the panel export and still removes every other retired key', async () => {
+  const playbooks = [{ name: 'old-route', description: '', steps: [] }];
+  const local = area({ ...Object.fromEntries(retiredLocalKeys.map(key => [key, 'old'])), [oldPlaybooksKey]: playbooks,
+    'miaMeetLaunch:zoom:87150426398': {} });
+  await cleanup(local);
+  assert.deepEqual(local.values, { [oldPlaybooksKey]: playbooks });
+});
+
+test('an update removes an empty or missing old playbook list as before', async () => {
+  const empty = area({ [oldPlaybooksKey]: [], passwordVault: 'old' });
+  await cleanup(empty);
+  assert.deepEqual(empty.values, {});
+  const missing = area({ passwordVault: 'old' });
+  await cleanup(missing);
+  assert.deepEqual(missing.values, {});
 });
