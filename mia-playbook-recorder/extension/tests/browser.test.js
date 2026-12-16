@@ -1853,22 +1853,26 @@ test('Stop during a Preview pause stops at once', { timeout: 45_000 }, async t =
   const run = await pausedPreview(t, 10);
   if (!run) return;
   const { browser, panel, base } = run;
+  const before = await browser.pages();
   await run.press('preview');
   // The open step has loaded the page, so the run now sits in its 10 s pause.
   await panel.waitForFunction(async () => (await chrome.storage.session.get('runner')).runner?.status === 'running', storedStep);
   let replayed;
   const deadline = Date.now() + 10_000;
   while (!replayed && Date.now() < deadline) {
-    for (const page of await browser.pages()) if (page.url().startsWith(base)
+    for (const page of await browser.pages()) if (!before.includes(page) && page.url().startsWith(base)
       && await page.evaluate(() => document.readyState === 'complete' && Array.isArray(window.clicks)).catch(() => false)) replayed = page;
     if (!replayed) await new Promise(resolve => setTimeout(resolve, 50));
   }
   assert.ok(replayed, 'Preview opened the page.');
+  const pausedAt = Date.now();
   await new Promise(resolve => setTimeout(resolve, 500));
   const stopped = Date.now();
   await run.press('preview');
   await panel.waitForFunction(async () => (await chrome.storage.session.get('runner')).runner?.status === 'stopped', { polling: 20, timeout: 5_000 });
   assert.ok(Date.now() - stopped < 500, `Stopped after ${Date.now() - stopped} ms.`);
+  // Wait past the point where the pause would have ended: a runner that clicked late would fail here.
+  await new Promise(resolve => setTimeout(resolve, Math.max(0, pausedAt + 10_500 - Date.now())));
   assert.deepEqual(await replayed.evaluate(() => window.clicks), []);
 });
 

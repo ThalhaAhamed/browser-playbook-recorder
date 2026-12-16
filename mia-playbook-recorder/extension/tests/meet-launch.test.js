@@ -52,13 +52,16 @@ for (const status of ['Stopped', 'Kicked', 'Done', 'MediaProcessing', 'MediaExpi
     let record;
     const api = { agentId: 'fixture-agent', apiKey: 'unit-test-key', link: room,
       read: async () => record, write: async value => { record = value; } };
-    const create = () => Response.json({ bot_id: 'fixture-bot', status: 'Active' }, { status: 201 });
+    let creates = 0;
+    const create = () => (creates++, Response.json({ bot_id: 'fixture-bot', status: 'Active' }, { status: 201 }));
     await sendToMeeting({ ...api, fetchImpl: create });
     const firstIntent = record.intent;
     await refreshMeetingStatus({ ...api, fetchImpl: () => Response.json({ status }) });
     assert.equal(record.status, 'ended');
     assert.equal(launchIsTerminal(record.status), true);
     await sendToMeeting({ ...api, confirmedIntent: firstIntent, fetchImpl: create });
+    assert.equal(creates, 2, 'the second send reaches the API');
+    assert.equal(record.status, 'sent');
     assert.notEqual(record.intent, firstIntent);
   });
 }
