@@ -43,7 +43,7 @@ Updating from an older version deletes the stored data of removed features once:
 
 ## Environment variables
 
-Only the CLI and the tests read these. Copy `.env.example` to `.env` for the CLI.
+The CLI reads these from `.env` (copy `.env.example`) or the shell; the tests read `PUPPETEER_EXECUTABLE_PATH` from the shell only.
 
 | Variable | Required | Meaning |
 | --- | --- | --- |
@@ -114,7 +114,7 @@ Export a recording from Chrome DevTools (**More tools → Recorder → Export �
 | `node src/cli.js save onboarding.json --agent YOUR_AGENT_CONFIG_ID` | Back up the agent, add the playbook, and verify it. |
 | `node src/cli.js restore backups/YOUR_AGENT_CONFIG_ID-TIMESTAMP.json` | Restore a backup. |
 
-Try it on the sample: `node src/cli.js convert examples/recorder.json --name demo --description "demo flow"`. `convert` never overwrites a file; pick a new `--out` name to convert again. The Recorder export can contain raw passwords, so treat it as sensitive. For a sign-in, create a login on the agent's Logins tab and pass its name with `--login example-login`. `npm start` runs `src/cli.js` and prints its usage.
+Try it on the sample: `node src/cli.js convert examples/recorder.json --name demo --description "demo flow"`. `convert` never overwrites a file; pick a new `--out` name to convert again. The Recorder export can contain raw passwords, so treat it as sensitive. For a sign-in, create a login on the agent's Logins tab and pass its name with `--login example-login`. `npm start -- --help` lists the CLI commands.
 
 ## How it works
 
@@ -122,7 +122,7 @@ The content script captures events in the recorded tab, the service worker turns
 
 | Action | Endpoint |
 | --- | --- |
-| **Test key**, agent lists and save checks | [`GET /api/v1/mia`](https://docs.meetstream.ai/guides/mia/mia-api-guide#get-apiv1mia) |
+| **Test key**, agent lists and save checks; CLI `save` backup and verify | [`GET /api/v1/mia`](https://docs.meetstream.ai/guides/mia/mia-api-guide#get-apiv1mia) |
 | **Save as NEW agent** | [`POST /api/v1/mia`](https://docs.meetstream.ai/guides/mia/mia-api-guide#post-apiv1mia) |
 | **Add to existing agent**, **Restore last backup**, **Save website**, agent setup; CLI `save` and `restore` | [`PUT /api/v1/mia`](https://docs.meetstream.ai/guides/mia/mia-api-guide#put-apiv1mia) |
 | **Send Mia to the meeting**, with `meeting_link`, `agent_config_id`, `audio_required: false` and `video_required: false` | [`POST /api/v1/bots/create_bot`](https://docs.meetstream.ai/api-reference) |
@@ -143,7 +143,7 @@ What it saves blank: passwords, one-time codes, PINs and card codes, when the re
 
 Project layout: `extension/` the extension (developer notes in [extension/README.md](extension/README.md)), `src/core/` shared conversion, validation and playbook merge code, `src/` the CLI, Chrome replay and API client, `tests/` and `extension/tests/` offline tests, `fixtures/` and `examples/` sample recordings.
 
-Tests are offline: `node:test` with Puppeteer driving a real Chrome against local pages and mocked API responses. On Windows PowerShell use `npm.cmd install` and `npm.cmd test`.
+Tests are offline: `node:test` with Puppeteer driving a real Chrome against local pages and mocked API responses. The browser tests look for Chrome in `PUPPETEER_EXECUTABLE_PATH`, then Puppeteer's download, then the normal install location; without Chrome they skip locally and fail in CI. On Windows PowerShell use `npm.cmd install` and `npm.cmd test`.
 
 ## Limitations
 
