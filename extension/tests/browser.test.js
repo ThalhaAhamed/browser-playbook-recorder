@@ -602,6 +602,57 @@ async function startLocalRecording(t, respond, path = '/', host = '127.0.0.1') {
 
 const storedStep = { polling: 50, timeout: 5_000 };
 
+test('saves clicks by a stable name, a named ancestor, then position, and keeps a page link opening its page',
+  { timeout: 45_000 }, async t => {
+    const html = `<!doctype html><meta charset="utf-8"><title>Selector fixture</title>
+      <style>
+        button, a, #stage div, .plain div, .hz-cut, .hz-cut img {
+          display: inline-block; width: 40px; height: 40px;
+        }
+      </style>
+      <button id="named-action" aria-label="Named action"><img alt=""></button>
+      <div id="stage"><section><div></div></section><article><div></div></article></div>
+      <div class="plain"><div><div></div></div><div><div></div></div></div>
+      <div id="cards"><div class="hz-cut"><img alt="Raj, the RevOps teammate"></div>
+        <div class="hz-cut"><img alt="Other teammate"></div></div>
+      <nav><a href="/next"><img alt=""></a><a href="/next"><img alt=""></a></nav>`;
+    const run = await startLocalRecording(t, (request, response) => response.end(
+      request.url === '/next' ? '<p>Next page</p>' : html));
+    if (!run) return;
+    const { fixture, panel, url } = run;
+    await fixture.click('#named-action');
+    await fixture.click('#stage section > div');
+    await fixture.click('.plain > div:first-child > div');
+    await fixture.click('#cards .hz-cut:first-child');
+    await panel.waitForFunction(async () => (await chrome.storage.session.get('recording')).recording.steps
+      .filter(step => step.type === 'click').length === 4, storedStep);
+
+    const clicks = (await recordedSteps(panel)).filter(step => step.type === 'click');
+    // Own id beats the aria label; the unnamed child uses the named ancestor; the plain tree keeps positions.
+    assert.equal(clicks[0].selectors.at(-1)[0], '#named-action');
+    assert.equal(clicks[1].selectors.at(-1)[0], '#stage > section > div');
+    assert.match(clicks[2].selectors.at(-1)[0], /:nth-of-type\(/);
+    // A hero card with only an image alt is named by that alt, not by its position.
+    assert.equal(clicks[3].selectors[0][0], 'aria/Raj, the RevOps teammate');
+
+    // An icon-only page link with a repeated href keeps its position path, so it still opens its page.
+    await Promise.all([fixture.waitForNavigation(), fixture.click('nav a:first-child')]);
+    await panel.waitForFunction(async () => (await chrome.storage.session.get('recording')).recording.steps
+      .some(step => step.type === 'navigate' && new URL(step.url).pathname === '/next'), storedStep);
+    const pageClick = (await recordedSteps(panel)).filter(step => step.type === 'click').at(-1);
+    assert.match(pageClick.selectors.at(-1)[0], /a:nth-of-type\(1\)$/);
+
+    const { playbook, report } = await stopLocalRecording(panel);
+    assert.deepEqual(playbook.steps.filter(step => step.type === 'click'), [
+      { type: 'click', selector: '#named-action' },
+      { type: 'click', selector: '#stage > section > div' },
+      { type: 'click', selector: clicks[2].selectors.at(-1)[0] },
+      { type: 'click', text: 'Raj, the RevOps teammate' }
+    ]);
+    assert.ok(report.some(line => line.includes('position')), report.join('\n'));
+    assert.deepEqual(playbook.steps.at(-1), { type: 'open', url: new URL('/next', url).href });
+  });
+
 test('recording ignores plain key events and continues recording real input', { timeout: 45_000 }, async t => {
   const run = await startLocalRecording(t, (_request, response) => response.end(
     '<label for="entry">Entry</label><input id="entry"><button>Finish</button>'));

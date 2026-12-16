@@ -11,40 +11,89 @@
   const editable = '[contenteditable]:not([contenteditable=false])';
   const textInputTypes = new Set(['text', 'search', 'email', 'tel', 'url', 'number']);
 
+  // State (is-active), framework (w-inline-block) and generated (css-1x2y) names change between loads.
+  const unstableName = /\d|^(?:w|is|has)-|(?:^|[-_])(?:active|current|selected|open|shown?|hidden|hover|focus|disabled|checked|playing|paused)$/i;
+  const pageLinkSelector = 'a[href]:not([href^="#"], [href^="javascript:" i])';
+
+  // An icon's own name, used when the clicked element has no visible text or label.
+  function iconLabel(element) {
+    const images = element.matches('img[alt]') ? [element] : element.querySelectorAll('img[alt]');
+    for (const image of images) {
+      const alt = image.getAttribute('alt')?.replace(/\s+/g, ' ').trim();
+      if (alt && alt.length <= 160 && !/[\x00-\x1f\x7f]/.test(alt)) return alt;
+    }
+    const titles = element.matches('svg') ? element.querySelectorAll('title') : element.querySelectorAll('svg title');
+    for (const title of titles) {
+      const text = title.textContent?.replace(/\s+/g, ' ').trim();
+      if (text && text.length <= 160 && !/[\x00-\x1f\x7f]/.test(text)) return text;
+    }
+    return '';
+  }
+
+  // A selector from the element's own id, attributes, label or class, or '' when it has none that is unique.
+  function stableSelector(element) {
+    const tag = element.localName;
+    const root = element.getRootNode();
+    const unique = selector => root.querySelectorAll(selector).length === 1;
+    if (element.id) {
+      // The converter needs the tag to recognize unsupported select changes.
+      const id = `${tag === 'select' ? tag : ''}#${CSS.escape(element.id)}`;
+      if (unique(id)) return id;
+    }
+    // href keeps icon-only links stable when the nav layout shifts; positions do not.
+    for (const attribute of ['data-testid', 'name', 'href', 'type']) {
+      const value = element.getAttribute(attribute);
+      if (!value || (attribute === 'href' && !safeHref(value, element.baseURI))) continue;
+      const selector = `${tag}[${attribute}=${CSS.escape(value)}]`;
+      if (unique(selector)) return selector;
+    }
+    // Icon-only controls (a video's play button) have no text; their label or own class finds them
+    // in MIA's browser where a long position path does not. A toggle's label flips (Pause/Play), so it is skipped.
+    // A page link keeps its position path, which the converter turns into opening its page (hover menus).
+    if (element.matches(pageLinkSelector)) return '';
+    const label = element.getAttribute('aria-label');
+    if (label && !/[\x00-\x1f\x7f]/.test(label) && !element.matches('[aria-pressed], [aria-expanded]')) {
+      const selector = `${tag}[aria-label="${label.replace(/["\\]/g, '\\$&')}"]`;
+      if (unique(selector)) return selector;
+    }
+    // A title names an icon-only control that has no visible text; a toggle's title can flip too.
+    const title = element.getAttribute('title');
+    if (title && title.length <= 160 && !/[\x00-\x1f\x7f]/.test(title) &&
+        !element.matches('[aria-pressed], [aria-expanded]')) {
+      const selector = `${tag}[title="${title.replace(/["\\]/g, '\\$&')}"]`;
+      if (unique(selector)) return selector;
+    }
+    for (const { name, value } of element.attributes) {
+      if (!name.startsWith('data-') || unstableName.test(value) || value.length > 40 || /[\x00-\x1f\x7f]/.test(value)) continue;
+      const selector = `${tag}[${name}${value ? `="${value.replace(/["\\]/g, '\\$&')}"` : ''}]`;
+      if (unique(selector)) return selector;
+    }
+    for (const name of element.classList) {
+      if (unstableName.test(name)) continue;
+      const selector = `${tag}.${CSS.escape(name)}`;
+      if (unique(selector)) return selector;
+    }
+    return '';
+  }
+
   function shortSelector(element, structuralOnly = false) {
     const tag = element.localName;
     const root = element.getRootNode();
     const unique = selector => root.querySelectorAll(selector).length === 1;
     if (!structuralOnly) {
-      if (element.id) {
-        // The converter needs the tag to recognize unsupported select changes.
-        const id = `${tag === 'select' ? tag : ''}#${CSS.escape(element.id)}`;
-        if (unique(id)) return id;
-      }
-      // href keeps icon-only links stable when the nav layout shifts; positions do not.
-      for (const attribute of ['data-testid', 'name', 'href', 'type']) {
-        const value = element.getAttribute(attribute);
-        if (!value || (attribute === 'href' && !safeHref(value, element.baseURI))) continue;
-        const selector = `${tag}[${attribute}=${CSS.escape(value)}]`;
-        if (unique(selector)) return selector;
-      }
-      // Icon-only controls (a video's play button) have no text; their label or own class finds them
-      // in MIA's browser where a long position path does not. A toggle's label flips (Pause/Play), so it is skipped.
-      // A page link keeps its position path, which the converter turns into opening its page (hover menus).
-      const pageLink = element.matches('a[href]:not([href^="#"], [href^="javascript:" i])');
-      const label = element.getAttribute('aria-label');
-      if (!pageLink && label && !/[\x00-\x1f\x7f]/.test(label) && !element.matches('[aria-pressed], [aria-expanded]')) {
-        const selector = `${tag}[aria-label="${label.replace(/["\\]/g, '\\$&')}"]`;
-        if (unique(selector)) return selector;
-      }
-      for (const name of pageLink ? [] : element.classList) {
-        // State (is-active), framework (w-inline-block) and generated (css-1x2y) classes change between loads.
-        if (/\d|^(?:w|is|has)-|(?:^|[-_])(?:active|current|selected|open|shown?|hidden|hover|focus|disabled|checked|playing|paused)$/i.test(name)) continue;
-        const selector = `${tag}.${CSS.escape(name)}`;
-        if (unique(selector)) return selector;
-      }
+      const own = stableSelector(element);
+      if (own) return own;
     }
     if (unique(tag)) return tag;
+    if (!structuralOnly && !element.matches(pageLinkSelector)) {
+      // The nearest named ancestor plus a tag path without positions still finds an unnamed element.
+      let path = tag;
+      for (let node = element.parentElement, depth = 0; node && depth < 4; node = node.parentElement, depth++) {
+        const anchor = stableSelector(node);
+        if (anchor && unique(`${anchor} > ${path}`)) return `${anchor} > ${path}`;
+        path = `${node.localName} > ${path}`;
+      }
+    }
     const parts = [];
     for (let node = element; node; node = node.parentElement) {
       const siblings = Array.from(node.parentNode?.children ?? []).filter(sibling => sibling.localName === node.localName);
@@ -70,15 +119,21 @@
       .map(id => element.getRootNode().getElementById(id)?.textContent).filter(Boolean).join(' ');
     const labels = Array.from(element.labels ?? []).map(label => label.innerText).join(' ');
     const { placeholder } = attributes;
+    const aria = element.getAttribute('aria-label');
+    const alt = element.getAttribute('alt');
+    const title = element.getAttribute('title');
     const text = control ? '' : (element.innerText ?? '').trim().slice(0, 160);
     const buttonText = element.matches('input[type=submit], input[type=button], input[type=reset]')
       ? element.getAttribute('value') : '';
+    const ownName = referenced || aria || labels || alt || buttonText || placeholder || title || text;
+    // An icon-only control's alt or SVG title is its only name, and can become a text target.
+    const icon = ownName ? '' : iconLabel(element);
     return {
       ...attributes,
       control,
-      accessibleName: referenced || element.getAttribute('aria-label') || labels ||
-        element.getAttribute('alt') || buttonText || placeholder || element.getAttribute('title') || text,
-      text
+      accessibleName: ownName || icon,
+      text,
+      iconLabel: Boolean((!referenced && !aria && !labels && alt) || icon)
     };
   }
 
@@ -96,10 +151,25 @@
     return text;
   }
 
+  // How many icons on the page carry this alt or SVG title.
+  function iconLabelCount(text) {
+    let count = 0;
+    for (const image of document.querySelectorAll('img[alt]')) {
+      if ((image.getAttribute('alt') ?? '').replace(/\s+/g, ' ').trim() === text) count++;
+    }
+    for (const title of document.querySelectorAll('svg title')) {
+      if ((title.textContent ?? '').replace(/\s+/g, ' ').trim() === text) count++;
+    }
+    return count;
+  }
+
   function needsClickSelector(element, field) {
     const text = field.accessibleName?.replace(/\s+/g, ' ').trim();
     if (field.control || !text || !document.body?.contains(element)) return false;
-    if (!pageText(element).includes(text)) return true;
+    if (field.iconLabel) {
+      // Alt and SVG title are not page text; they are safe only when no other icon repeats them.
+      if (iconLabelCount(text) !== 1) return true;
+    } else if (!pageText(element).includes(text)) return true;
     // Another text match within the body can make replay select a different target.
     for (let branch = element; branch?.parentElement && branch !== document.body; branch = branch.parentElement) {
       for (const sibling of branch.parentElement.children) {
