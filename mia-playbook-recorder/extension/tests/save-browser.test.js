@@ -586,6 +586,27 @@ test('a retired block in the middle of the prompt is removed with only its own t
   }
 });
 
+test('every copy of a retired block is removed', async () => {
+  for (const block of [pacingBlock, recoveryBlock]) {
+    const { config, payloads, args } = setup();
+    config.Model.system_prompt = `Before.
+
+${block}
+
+Middle.
+
+${block}
+
+After.`;
+    await savePlaybook(added, args);
+    assert.equal(payloads[0].model.system_prompt, 'Before.
+
+Middle.
+
+After.');
+  }
+});
+
 test('a prompt without old blocks is left byte for byte and no Model section is sent', async () => {
   for (const prompt of ['Keep this prompt.', 'You are Mia.\r\n  Keep  this  spacing.\r\n',
     'The text mentions [browser-playbook-recorder:pacing] but is not a block.\n']) {

@@ -350,15 +350,16 @@ export function hasMyBrowserBlock(config) {
 export const hasRetiredPromptLines = config => retiredBlocks.some(block => block.test(promptOf(config)));
 const hasOldPromptBlock = config => hasMyBrowserBlock(config) || hasRetiredPromptLines(config);
 
-// Removes the block with one of the blank-line separators around it.
+// Removes every copy of the block, each with one of the blank-line separators around it.
 function removeBlock(prompt, block) {
-  const existing = block.exec(prompt);
-  if (!existing) return prompt;
-  const before = prompt.slice(0, existing.index);
-  const after = prompt.slice(existing.index + existing[0].length);
-  const separator = /^(?:\r?\n){2}/;
-  if (after && !separator.test(after)) return before + after;
-  return before.replace(/(?:\r?\n){2}$/, '') + (before ? after : after.replace(separator, ''));
+  for (let existing = block.exec(prompt); existing; existing = block.exec(prompt)) {
+    const before = prompt.slice(0, existing.index);
+    const after = prompt.slice(existing.index + existing[0].length);
+    const separator = /^(?:\r?\n){2}/;
+    prompt = after && !separator.test(after) ? before + after
+      : before.replace(/(?:\r?\n){2}$/, '') + (before ? after : after.replace(separator, ''));
+  }
+  return prompt;
 }
 
 // Removes the old My Browser, pacing and recovery blocks; any other part of the prompt is left byte for byte.
