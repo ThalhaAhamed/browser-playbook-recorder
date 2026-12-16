@@ -171,7 +171,7 @@ Try it on the sample: `node src/cli.js convert examples/recorder.json --name dem
 - **Extension:** the API key is set in **Options** and stored only in Chrome's local extension storage.
 - **Orange highlight:** on by default. The **Options** > **Appearance** > **Orange highlight** switch turns the orange focus ring on the extension's own buttons and fields on or off.
 - **CLI:** set `MEETSTREAM_API_KEY` in `.env` (copy [.env.example](.env.example)) or in the shell before `save` or `restore`.
-- **Updating from an older version** deletes the stored data of removed features once: My Browser playbooks, presenting settings, remembered passwords and their encrypted store, AI fallback settings and keys, meeting listening state, and Send Mia records for Zoom and Teams meetings.
+- **Updating from an older version** deletes the stored data of removed features once: presenting settings, remembered passwords and their encrypted store, AI fallback settings and keys, meeting listening state, and Send Mia records for Zoom and Teams meetings. Stored My Browser playbooks stay until you download them from the Record tab notice and remove them, or delete them without downloading.
 - **CLI sign-ins:** create a login on the agent's Logins tab and pass its name with `--login example-login`. For `check`, set `PLAYBOOK_LOGIN_EXAMPLE_LOGIN_USERNAME` and `PLAYBOOK_LOGIN_EXAMPLE_LOGIN_PASSWORD`.
 
 ## Permissions
