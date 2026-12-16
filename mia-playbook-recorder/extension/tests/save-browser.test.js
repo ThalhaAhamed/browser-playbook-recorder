@@ -588,22 +588,10 @@ test('a retired block in the middle of the prompt is removed with only its own t
 
 test('every copy of a retired block is removed', async () => {
   for (const block of [pacingBlock, recoveryBlock]) {
-    const { config, payloads, args } = setup();
-    config.Model.system_prompt = `Before.
-
-${block}
-
-Middle.
-
-${block}
-
-After.`;
+    const { payloads, config, args } = setup();
+    config.Model.system_prompt = `Before.\n\n${block}\n\nMiddle.\n\n${block}\n\nAfter.`;
     await savePlaybook(added, args);
-    assert.equal(payloads[0].model.system_prompt, 'Before.
-
-Middle.
-
-After.');
+    assert.equal(payloads[0].model.system_prompt, 'Before.\n\nMiddle.\n\nAfter.');
   }
 });
 
