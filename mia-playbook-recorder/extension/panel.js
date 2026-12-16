@@ -59,7 +59,6 @@ let conversionError = false;
 let runner;
 let runnerAction = false;
 let runnerError = '';
-let previewing = false;
 let savedPlaybooks = [];
 let openMeetTabs = [];
 let meetLink = '';
@@ -200,8 +199,10 @@ async function saveStartWebsite() {
   }
 }
 
+const previewIsActive = () => runner?.status === 'running' || runner?.status === 'paused';
+
 function updateControls() {
-  const running = runner?.status === 'running' || runner?.status === 'paused';
+  const running = previewIsActive();
   const agent = selectedRunAgent();
   const savingPassword = passwordSavePending();
   for (const id of ['refresh', 'run-refresh']) byId(id).disabled = Boolean(agentRefresh || acting);
@@ -234,10 +235,9 @@ function updateControls() {
   byId('save').textContent = createsAgent() ? 'Save as NEW agent'
     : replacesPlaybook() ? 'Replace playbook on agent' : 'Add to existing agent';
   byId('save').disabled = savingPassword || acting || recordingAction || !recording || Boolean(saveHint);
-  const previewRunning = previewing && running;
-  byId('preview').textContent = previewRunning ? 'Stop preview' : 'Preview';
-  byId('preview').disabled = previewRunning ? runnerAction : !recording || Boolean(recording.active) ||
-    conversionError || !steps.length || running || runnerAction || recordingAction || acting;
+  byId('preview').textContent = running ? 'Stop preview' : 'Preview';
+  byId('preview').disabled = running ? runnerAction : !recording || Boolean(recording.active) ||
+    conversionError || !steps.length || runnerAction || recordingAction || acting;
   byId('preview-pause').disabled = running || runnerAction;
   byId('preview-continue').hidden = runner?.status !== 'paused';
   byId('preview-continue').disabled = runnerAction;
@@ -406,7 +406,7 @@ function renderRunner(value) {
   const status = runner?.status;
   const state = runnerError || status === 'failed' ? 'error'
     : status === 'finished' ? 'success' : ['running', 'paused'].includes(status) ? 'waiting' : 'neutral';
-  if (previewing) setStatus('preview-status', runnerError || runner?.message || '', state);
+  setStatus('preview-status', runnerError || runner?.message || '', state);
   updateControls();
 }
 
@@ -640,7 +640,6 @@ function renderRecording(value) {
   byId('other-tab-notice').textContent = recording?.active && recording.elsewhere
     ? 'Only the recorded tab is captured. Go back to it to keep recording.' : '';
   if (!recording || recording.active) {
-    previewing = false;
     setStatus('preview-status', '');
   }
   if (!recording) {
@@ -773,7 +772,7 @@ async function loadAgents() {
 }
 
 function confirmChange(action, { config, before, after, template, name, restoresModel, removesMyBrowserPrompt,
-  agentName, meetingLink, missingToolHeaders, replacing, removesRetiredLines, passwordLogin, oldCount }) {
+  agentName, meetingLink, missingToolHeaders, replacing, removesRetiredLines, passwordLogin, passwordWarning, oldCount }) {
   const dialog = byId('confirm');
   if (dialog.open) return Promise.resolve(false);
   const title = { new: 'Create a new agent?', existing: 'Add playbook to this agent?', restore: 'Restore last backup?',
@@ -801,6 +800,7 @@ function confirmChange(action, { config, before, after, template, name, restores
     const count = byId('confirm-count');
     count.textContent = `${count.textContent.replace(/\.$/, '')}. Then opens the MeetStream dashboard to store the password for ${passwordLogin}.`;
   }
+  if (passwordWarning) byId('confirm-count').textContent += ` ${passwordWarning}`;
   byId('confirm-description').hidden = action !== 'restore';
   byId('confirm-model-description').hidden = action !== 'restore' || !restoresModel;
   byId('confirm-action').textContent = replacing ? 'Replace playbook' : label[action];
@@ -868,12 +868,33 @@ async function openLoginsForSave(name, agentId, recordingId) {
   }
 }
 
-// Only a successful save of the recorded sign-in reaches here; the password is handed over for a new login alone.
-async function finishSignInSave({ agentId, createdLogin, signIn }) {
+const passwordWarnings = {
+  shared: 'Another agent uses this login name. Review the shared password on the Logins tab before changing it.',
+  unknown: 'Could not check whether another agent uses this login name. Review it on the Logins tab before changing the password.'
+};
+
+// Dashboard passwords can be shared by login name across agents in the account.
+async function loginNameUse(api, agentId, name) {
+  const normalized = name.toLowerCase();
+  try {
+    const configs = await api.list();
+    return configs.some(config => config?.AgentConfigID !== agentId &&
+      Array.isArray(config?.Agent?.logins) && config.Agent.logins.some(login =>
+        typeof login?.name === 'string' && login.name.trim().toLowerCase() === normalized))
+      ? 'shared' : 'available';
+  } catch {
+    return 'unknown';
+  }
+}
+
+async function finishSignInSave({ agentId, api, createdLogin, signIn }) {
   resetLoginFollowup();
   if (!signIn) return;
   const { recordingId, login } = signIn;
   const changed = () => recording?.id !== recordingId || recording.active;
+  // Recheck names after the write, since another agent can change while the dialog is open.
+  const nameUse = createdLogin && signIn.nameUse === 'available' && !changed()
+    ? await loginNameUse(api, agentId, login) : signIn.nameUse;
   // A recording that replaced the saved one has its own password, which this save never confirmed.
   const { held, expired } = changed() ? {} : await readHeldPassword(recordingId);
   if (changed()) {
@@ -881,14 +902,19 @@ async function finishSignInSave({ agentId, createdLogin, signIn }) {
     return;
   }
   if (createdLogin) {
-    if (held) {
+    if (passwordWarnings[nameUse]) {
+      showLoginFallback(login, passwordWarnings[nameUse], agentId);
+      return;
+    }
+    if (held && nameUse === 'available') {
       byId('password-status').hidden = false;
       loginFollowup.hidden = false;
       await openLoginsForSave(login, agentId, recordingId);
       return;
     }
-    showLoginFallback(login, expired ? 'The recorded password expired after 10 minutes. Type it on the Logins tab.'
-      : 'The recorded password was not captured. Type it on the Logins tab.', agentId);
+    showLoginFallback(login, held ? 'Type the password on the Logins tab.'
+      : expired ? 'The recorded password expired after 10 minutes. Type it on the Logins tab.'
+        : 'The recorded password was not captured. Type it on the Logins tab.', agentId);
     return;
   }
   // An existing login already has its own saved password, so the recording never overwrites it unasked.
@@ -928,12 +954,14 @@ async function runMutation(action, trigger) {
   let showedDialog = false;
   try {
     await navigator.locks.request(`mia-agent:${id}`, async () => {
-      const args = { id, api: await client(), storage, confirm: async info => {
+      const api = await client();
+      const args = { id, api, storage, confirm: async info => {
         showedDialog = true;
-        const passwordLogin = info.createsLogin && heldForNewLogin ? login : undefined;
-        const confirmed = await confirmChange(action, { ...info, passwordLogin });
+        const nameUse = info.createsLogin && heldForNewLogin ? await loginNameUse(api, id, login) : undefined;
+        const passwordLogin = nameUse === 'available' ? login : undefined;
+        const confirmed = await confirmChange(action, { ...info, passwordLogin, passwordWarning: passwordWarnings[nameUse] });
         if (confirmed) {
-          confirmedSignIn = signIn;
+          confirmedSignIn = signIn && { ...signIn, nameUse };
           setStatus('save-status', '', 'waiting');
           resetLoginFollowup();
         }
@@ -955,13 +983,13 @@ async function runMutation(action, trigger) {
         const toolWarning = toolCredentialsWarning(result.missingToolHeaders, { created: true });
         const savedMessage = `Playbook saved and verified on ${result.name} (${shortId(result.id)}).`;
         setStatus('save-status', toolWarning ? `${savedMessage} ${toolWarning}` : savedMessage, 'success');
-        await finishSignInSave({ agentId: result.id, createdLogin: result.createdLogin, signIn: confirmedSignIn });
+        await finishSignInSave({ agentId: result.id, api, createdLogin: result.createdLogin, signIn: confirmedSignIn });
         if (!referencedLogins(playbook).length) forgetCredential();
         return;
       }
       const { createdLogin } = await savePlaybook(playbook, { ...args, newLogin, replace: replacesPlaybook() });
       setStatus('save-status', 'Playbook saved and verified.', 'success');
-      await finishSignInSave({ agentId: id, createdLogin, signIn: confirmedSignIn });
+      await finishSignInSave({ agentId: id, api, createdLogin, signIn: confirmedSignIn });
       if (!referencedLogins(playbook).length) forgetCredential();
     });
     await refreshAgents(true);
@@ -1123,8 +1151,7 @@ byId('meet-here').addEventListener('click', () => {
   renderMeetSteps();
 });
 byId('preview').addEventListener('click', () => {
-  if (previewing && ['running', 'paused'].includes(runner?.status)) return void controlRunner('stop');
-  previewing = true;
+  if (previewIsActive()) return void controlRunner('stop');
   void controlRunner('start', { name: 'preview', description: '', steps });
 });
 byId('preview-continue').addEventListener('click', () => controlRunner('continue'));
@@ -1234,7 +1261,7 @@ function waitForOldPlaybookDownload(id) {
   });
 }
 
-// Only the stored playbooks go in the file: keys and passwords of removed features are never exported.
+// Export playbook records without the separate retired settings or credential storage.
 byId('old-download').addEventListener('click', async () => {
   if (oldPlaybookExport?.state === 'pending' || oldPlaybookExport?.state === 'complete') return;
   const attempt = oldPlaybookExport = { state: 'pending' };
@@ -1290,9 +1317,9 @@ const initial = await chrome.storage.session.get(['recording', 'runner']);
 byId('preview-pause').value = String(previewPause((await storage.get(previewPauseKey))[previewPauseKey]));
 renderSavedPlaybooks();
 void renderOldPlaybooks();
-if (initial.recording?.active) selectMode(byId('show-record'));
 renderRecording(initial.recording);
 renderRunner(initial.runner);
+if (initial.recording?.active || previewIsActive()) selectMode(byId('show-record'));
 renderDestination();
 void refreshBackups();
 void refreshAgents();

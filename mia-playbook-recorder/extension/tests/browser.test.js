@@ -435,6 +435,76 @@ test('keeps the recorded password back when the New login name is already on the
   assert.deepEqual(await panel.evaluate(() => globalThis.loginOpens), [], 'no automatic handoff to an existing login');
 });
 
+for (const [destination, collision] of [['existing', 'before confirmation'], ['new', 'after the dialog opens']]) {
+  test(`keeps the password back when another agent uses the login name ${collision}`, { timeout: 45_000 }, async t => {
+    const run = await openSignInPanel(t, heldCredential(Date.now() + 60_000));
+    if (!run) return;
+    const { panel, writes } = run;
+    if (destination === 'new') {
+      await panel.select('#destination', 'new');
+      await panel.type('#agent-name', 'Sign-in copy');
+    }
+    await panel.evaluate(() => {
+      globalThis.loginOpens = [];
+      const sendMessage = chrome.runtime.sendMessage.bind(chrome.runtime);
+      chrome.runtime.sendMessage = message => {
+        if (message.kind !== 'login.open') return sendMessage(message);
+        globalThis.loginOpens.push(message);
+        return Promise.resolve({ error: 'Unexpected login.open' });
+      };
+      globalThis.addSharedLogin = () => globalThis.fixtureAgents.push({
+        AgentConfigID: 'another-agent', AgentName: 'Another agent',
+        Agent: { logins: [{ name: 'Example-Test' }], playbooks: [] }
+      });
+    });
+    if (destination === 'existing') await panel.evaluate(() => globalThis.addSharedLogin());
+    await panel.waitForSelector('#save:enabled', { ...storedStep, visible: true });
+    await panel.click('#save');
+    await panel.waitForSelector('#confirm[open]', storedStep);
+    if (destination === 'new') await panel.evaluate(() => globalThis.addSharedLogin());
+    const confirmation = await panel.$eval('#confirm-count', node => node.textContent);
+    assert.equal(confirmation.includes('opens the MeetStream dashboard to store the password'), destination === 'new');
+    await panel.click('#confirm-action');
+    await panel.waitForSelector('#save-status[data-state="success"]', storedStep);
+    await panel.waitForSelector('#open-logins:not([hidden])', storedStep);
+    assert.match(await panel.$eval('#open-logins-why', why => why.textContent), /another agent uses this login name/i);
+    assert.deepEqual(await panel.evaluate(() => globalThis.loginOpens), []);
+    assert.equal(await panel.evaluate(async () =>
+      (await chrome.storage.session.get('pendingCredential')).pendingCredential?.recordingId), 'sign-in-recording');
+    assert.equal((await writes()).length, 1);
+    assert.ok((await writes())[0].agent.logins.some(login => login.name === 'example-test'));
+  });
+}
+
+test('keeps the password back when the account login-name check fails', { timeout: 45_000 }, async t => {
+  const run = await openSignInPanel(t, heldCredential(Date.now() + 60_000));
+  if (!run) return;
+  const { panel, writes } = run;
+  await panel.waitForSelector('#save:enabled', { ...storedStep, visible: true });
+  await panel.evaluate(() => {
+    globalThis.loginOpens = [];
+    const sendMessage = chrome.runtime.sendMessage.bind(chrome.runtime);
+    chrome.runtime.sendMessage = message => {
+      if (message.kind !== 'login.open') return sendMessage(message);
+      globalThis.loginOpens.push(message);
+      return Promise.resolve({ error: 'Unexpected login.open' });
+    };
+    const fetchAgents = globalThis.fetch;
+    let reads = 0;
+    globalThis.fetch = (url, request) => request.method === 'GET' && ++reads === 2
+      ? Promise.resolve(new Response(null, { status: 503 })) : fetchAgents(url, request);
+  });
+  await panel.click('#save');
+  await panel.waitForSelector('#confirm[open]', storedStep);
+  assert.match(await panel.$eval('#confirm-count', node => node.textContent), /Could not check whether another agent/);
+  await panel.click('#confirm-action');
+  await panel.waitForSelector('#save-status[data-state="success"]', storedStep);
+  await panel.waitForSelector('#open-logins:not([hidden])', storedStep);
+  assert.match(await panel.$eval('#open-logins-why', node => node.textContent), /Could not check whether another agent/);
+  assert.deepEqual(await panel.evaluate(() => globalThis.loginOpens), []);
+  assert.equal((await writes()).length, 1);
+});
+
 test('does not hand over a newer recording’s password for a save confirmed on an earlier one', { timeout: 45_000 }, async t => {
   const run = await openSignInPanel(t, heldCredential(Date.now() + 60_000));
   if (!run) return;
@@ -1898,7 +1968,7 @@ test('Preview waits the chosen pause between steps, none after the last, and loc
   assert.equal(await panel.$eval('#preview-pause', field => field.disabled), false);
 });
 
-test('Stop during a Preview pause stops at once', { timeout: 45_000 }, async t => {
+test('Stop during a Preview pause stops at once after the panel reopens', { timeout: 45_000 }, async t => {
   const run = await pausedPreview(t, 10);
   if (!run) return;
   const { browser, panel, base } = run;
@@ -1915,7 +1985,10 @@ test('Stop during a Preview pause stops at once', { timeout: 45_000 }, async t =
   }
   assert.ok(replayed, 'Preview opened the page.');
   const pausedAt = Date.now();
-  await new Promise(resolve => setTimeout(resolve, 500));
+  await panel.reload();
+  await panel.waitForSelector('#record-controls', { ...storedStep, visible: true });
+  assert.equal(await panel.$eval('#preview', button => button.textContent), 'Stop preview');
+  assert.equal(await panel.$eval('#preview', button => button.disabled), false);
   const stopped = Date.now();
   await run.press('preview');
   await panel.waitForFunction(async () => (await chrome.storage.session.get('runner')).runner?.status === 'stopped', { polling: 20, timeout: 5_000 });
@@ -3309,7 +3382,7 @@ test('pauses on a sign-in page and continues after the user signs in', { timeout
   assert.equal(await tab.$eval('#continue-here', node => node.textContent), 'Clicked');
 });
 
-test('continues a Record preview after its final sign-in step pauses', { timeout: 45_000 }, async t => {
+test('continues a Record preview or stops it after reopening during a sign-in pause', { timeout: 45_000 }, async t => {
   const run = await setupRunner(t, [{ type: 'open', url: '/' }], signInPage);
   if (!run) return;
   const { browser, panel, tab, base, press } = run;
@@ -3340,6 +3413,18 @@ test('continues a Record preview after its final sign-in step pauses', { timeout
   await Promise.all([preview.waitForNavigation(), preview.click('button')]);
   await press('preview-continue');
   await waitPanelText(panel, '#preview-status', 'Finished');
+  assert.equal(await panel.$eval('#preview-continue', button => button.hidden), true);
+
+  await tab.bringToFront();
+  await press('preview');
+  await waitPanelText(panel, '#preview-status', 'Sign in on the page, then choose Continue');
+  await panel.reload();
+  await panel.waitForSelector('#record-controls', { ...storedStep, visible: true });
+  assert.equal(await panel.$eval('#preview-status', status => status.textContent), 'Sign in on the page, then choose Continue');
+  assert.equal(await panel.$eval('#preview', button => button.textContent), 'Stop preview');
+  assert.equal(await panel.$eval('#preview', button => button.disabled), false);
+  await press('preview');
+  await waitPanelText(panel, '#preview-status', 'Stopped');
   assert.equal(await panel.$eval('#preview-continue', button => button.hidden), true);
 });
 
