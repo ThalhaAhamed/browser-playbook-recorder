@@ -259,6 +259,19 @@ test('a click saved only by its position on the page warns that MIA may not find
   assert.equal(report[2], '3. click — converted');
 });
 
+test('a position inside a quoted attribute value or escaped text is not a position-only click', () => {
+  const { playbook, report } = mapRecording({ title: 'rule', steps: [
+    { type: 'navigate', url: 'https://example.test/' },
+    { type: 'click', selectors: [['button[data-rule=":nth-of-type(odd)"]']], preferCss: true },
+    { type: 'click', selectors: [[String.raw`button.a\:nth-of-type\(2\)`]], preferCss: true },
+    { type: 'click', selectors: [['ul > li:nth-of-type(2) > button[data-rule="x"]']], preferCss: true }
+  ] }, flags);
+  assert.equal(playbook.steps.length, 4);
+  assert.equal(report[1], '2. click — converted');
+  assert.equal(report[2], '3. click — converted');
+  assert.equal(report[3], '4. click — converted — ' + positionWarning);
+});
+
 test('a click that opened a new tab to an unknown page keeps the click with a one-tab warning', () => {
   const { playbook, report } = mapRecording({ title: 'popup', steps: [
     { type: 'navigate', url: 'https://example.com/' },

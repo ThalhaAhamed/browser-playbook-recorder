@@ -52,6 +52,9 @@ const openingDropdown = 'Opening the dropdown is part of choosing the option.';
 export const dropdownFallbackWarning = `Saved as a type step to stay within ${maxSteps} steps. MIA's browser cannot choose this dropdown option, but Preview can still choose it in this browser.`;
 const maxDropdownArrows = 30;
 // A click found only by its place in the page (an icon-only button with no label or class) has nothing MIA's browser can match.
+// A :nth-of-type position in the selector itself, not inside a quoted attribute value or escaped text.
+export const positionalSelector = selector => typeof selector === 'string' &&
+  selector.replace(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\\./g, '').includes(':nth-of-type(');
 export const newTabWarning = "This link opened a new tab. MIA's browser has one tab; re-record it so it opens in the same tab.";
 export const playerControlWarning = "This is the video player's built-in control. MIA's browser can't click it; remove this step or re-record without it.";
 export const positionWarning = "Warning: this click is saved only by its position on the page, so MIA's browser may not find it. Test it with Preview, or re-record it.";
@@ -274,12 +277,12 @@ export function mapRecording(recording, { name, description, login } = {}) {
         const destination = navigations(step).map(event => webUrl(event.url)).find(Boolean);
         // Only a link, or an element inside one (some compound is an <a>), goes straight to its page;
         // a form submit must still click.
-        if (target.selector?.includes(':nth-of-type(') && /(?:^|[\s>])a(?:[:.[#][^\s>]*)?(?=$|[\s>])/.test(target.selector) &&
+        if (positionalSelector(target.selector) && /(?:^|[\s>])a(?:[:.[#][^\s>]*)?(?=$|[\s>])/.test(target.selector) &&
             !textEntry && destination) {
           return add(index, { type: 'open', url: destination.href }, warning);
         }
         if (step.waitForTarget === true) steps.push({ type: 'wait_for', ...target });
-        const position = target.selector?.includes(':nth-of-type(') ? positionWarning : '';
+        const position = positionalSelector(target.selector) ? positionWarning : '';
         const newTab = step.opensTab === true ? newTabWarning : '';
         const player = step.playerControl === true ? playerControlWarning : '';
         return add(index, { type: 'click', ...target }, [warning, position, newTab, player].filter(Boolean).join(' '));

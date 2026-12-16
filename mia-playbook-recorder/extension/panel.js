@@ -1,5 +1,5 @@
 import { maxSteps, validatePlaybook, webUrl } from './core/playbook.js';
-import { dropdownFallbackWarning, dropdownWarning, positionWarning } from './core/convert.js';
+import { dropdownFallbackWarning, dropdownWarning, positionalSelector, positionWarning } from './core/convert.js';
 import { draftDescription, nextDescription } from './lib/describe.js';
 import { hasSignIn, loginNamePattern, newLoginFor, referencedLogins, singleSignIn } from './lib/logins.js';
 import { launchIsTerminal, launchKey, launchStatus, meetingTabsQuery, resolveMeeting } from './lib/meet-launch.js';
@@ -439,7 +439,7 @@ function renderDestination() {
 const titles = { open: 'Open page', click: 'Click', type: 'Type', key: 'Press keys', scroll: 'Scroll',
   wait_for: 'Wait', login: 'Log in' };
 
-const positionOnly = step => step.type === 'click' && Boolean(step.selector?.includes(':nth-of-type('));
+const positionOnly = step => step.type === 'click' && positionalSelector(step.selector);
 
 // The converter warns on a click found only by its :nth-of-type position. The note and banner follow the
 // current steps, so editing that target updates them at once.
