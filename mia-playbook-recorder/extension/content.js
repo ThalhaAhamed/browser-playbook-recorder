@@ -167,6 +167,8 @@
     const text = field.accessibleName?.replace(/\s+/g, ' ').trim();
     if (field.control || !text || !document.body?.contains(element)) return false;
     if (field.iconLabel) {
+      // Preview cannot search alt or SVG title text, so the control's own stable selector wins; a position path does not.
+      if (field.css && !field.css.includes(':nth-of-type(')) return true;
       // Alt and SVG title are not page text; they are safe only when no other icon repeats them.
       if (iconLabelCount(text) !== 1) return true;
     } else if (!pageText(element).includes(text)) return true;

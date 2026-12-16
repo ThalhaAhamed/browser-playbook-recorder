@@ -946,6 +946,17 @@ test('saves clicks by a stable name, a named ancestor, then position, and keeps 
     assert.deepEqual(playbook.steps.at(-1), { type: 'open', url: new URL('/next', url).href });
   });
 
+test('a control named only by its image alt keeps its own selector so Preview can find it', { timeout: 45_000 }, async t => {
+  const loaded = await startLocalRecording(t, (_request, response) => response.end(
+    '<button id="start" style="width: 40px; height: 40px"><img alt="Start demo" width="20" height="20"></button>'));
+  if (!loaded) return;
+  const { fixture, panel } = loaded;
+  await fixture.click('#start');
+  await waitForSteps(panel, 2);
+  const { playbook } = await stopLocalRecording(panel);
+  assert.deepEqual(playbook.steps[1], { type: 'click', selector: '#start' });
+});
+
 test('recording ignores plain key events and continues recording real input', { timeout: 45_000 }, async t => {
   const run = await startLocalRecording(t, (_request, response) => response.end(
     '<label for="entry">Entry</label><input id="entry"><button>Finish</button>'));
