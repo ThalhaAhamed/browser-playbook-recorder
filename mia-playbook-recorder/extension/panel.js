@@ -868,12 +868,12 @@ async function openLoginsForSave(name, agentId) {
 }
 
 // Only a successful save of the recorded sign-in reaches here; the password is handed over for a new login alone.
-async function finishSignInSave({ agentId, login, chosen, playbook }) {
+async function finishSignInSave({ agentId, login, createdLogin, playbook }) {
   resetLoginFollowup();
   if (!recording || !login || !hasSignIn(recording) || !singleSignIn(recording) ||
       !playbook.steps.some(step => step.type === 'login' && step.name === login)) return;
   const { held, expired } = await readHeldPassword();
-  if (chosen === newLoginValue) {
+  if (createdLogin) {
     if (held) {
       byId('password-status').hidden = false;
       loginFollowup.hidden = false;
@@ -907,14 +907,17 @@ async function runMutation(action, trigger) {
   const id = selectAgent.value;
   const chosen = selectLogin.value;
   const login = loginValue();
-  // The recorded password is handed over only when this save creates the login.
-  const passwordLogin = action !== 'restore' && chosen === newLoginValue && login && hasSignIn(recording) &&
-    (await readHeldPassword()).held ? login : undefined;
+  // The recorded password is handed over only when this save creates the login, which the save reports.
+  const heldForNewLogin = action !== 'restore' && chosen === newLoginValue && login && hasSignIn(recording) &&
+    (await readHeldPassword()).held;
+  let createdLogin = false;
   let showedDialog = false;
   try {
     await navigator.locks.request(`mia-agent:${id}`, async () => {
       const args = { id, api: await client(), storage, confirm: async info => {
         showedDialog = true;
+        createdLogin = info.createsLogin === true;
+        const passwordLogin = createdLogin && heldForNewLogin ? login : undefined;
         const confirmed = await confirmChange(action, { ...info, passwordLogin });
         if (confirmed) {
           setStatus('save-status', '', 'waiting');
@@ -939,13 +942,13 @@ async function runMutation(action, trigger) {
         const toolWarning = toolCredentialsWarning(result.missingToolHeaders, { created: true });
         const savedMessage = `Playbook saved and verified on ${result.name} (${shortId(result.id)}).`;
         setStatus('save-status', toolWarning ? `${savedMessage} ${toolWarning}` : savedMessage, 'success');
-        await finishSignInSave({ agentId: result.id, login, chosen, playbook });
+        await finishSignInSave({ agentId: result.id, login, createdLogin, playbook });
         if (!referencedLogins(playbook).length) forgetCredential();
         return;
       }
       await savePlaybook(playbook, { ...args, newLogin, replace: replacesPlaybook() });
       setStatus('save-status', 'Playbook saved and verified.', 'success');
-      await finishSignInSave({ agentId: id, login, chosen, playbook });
+      await finishSignInSave({ agentId: id, login, createdLogin, playbook });
       if (!referencedLogins(playbook).length) forgetCredential();
     });
     await refreshAgents(true);

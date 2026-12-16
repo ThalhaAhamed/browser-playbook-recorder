@@ -229,6 +229,10 @@ export function toolCredentialsWarning(missingToolHeaders = [], { created = fals
 }
 
 // Add a new login's metadata unless the agent already has one with that name.
+// True only when the write adds this login; a name already on the agent keeps that login and its saved password.
+export const createsLogin = (agent, newLogin) => Boolean(newLogin) &&
+  !(Array.isArray(agent?.logins) ? agent.logins : []).some(login => login?.name === newLogin.name);
+
 function withLogin(agent, newLogin) {
   const logins = Array.isArray(agent.logins) ? agent.logins : [];
   if (!newLogin || logins.some(login => login?.name === newLogin.name)) return agent;
@@ -275,7 +279,9 @@ export async function createAgentWithPlaybook(playbook, { templateId, name = pla
   const tools = Array.isArray(template.Agent.tools) ? template.Agent.tools : [];
   agent.tools = [...new Set([...tools, 'screen'])];
   const credentialNotice = missingToolHeaders.length ? { missingToolHeaders } : {};
-  if (!await confirm({ template, name: agentName, ...credentialNotice })) throw new Error('Save cancelled.');
+  if (!await confirm({ template, name: agentName, createsLogin: createsLogin(template.Agent, newLogin), ...credentialNotice })) {
+    throw new Error('Save cancelled.');
+  }
 
   // Voice, transcriber and wake word are documented as pipeline-only sections.
   const pipeline = Mode === 'pipeline';
@@ -466,7 +472,7 @@ export async function savePlaybook(playbook, { id, api, storage, confirm, newLog
     ? { ...before.Model, system_prompt: withoutOldBlocks(before.Model.system_prompt) } : undefined;
   if (!await confirm({ config: before, before: agent.playbooks.length - (replacing ? 0 : 1), after: agent.playbooks.length,
     removesMyBrowserPrompt: hasMyBrowserBlock(before), removesRetiredLines: hasRetiredPromptLines(before),
-    replacing: replacing ? playbook.name : undefined })) {
+    replacing: replacing ? playbook.name : undefined, createsLogin: createsLogin(before.Agent, newLogin) })) {
     throw new Error('Save cancelled.');
   }
   const backupKey = await keepBackup(storage, before, now);

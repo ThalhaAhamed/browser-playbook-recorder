@@ -284,6 +284,7 @@ async function openSignInPanel(t, credential) {
     const agents = [{ AgentConfigID: 'sign-in-agent', AgentName: 'Sign-in agent', UpdatedAt: 'initial',
       Mode: 'pipeline', Model: { provider: 'openai', model: 'fixture' },
       Agent: { logins: [{ name: 'other-login', allowed_domains: ['elsewhere.test'] }], playbooks: [] } }];
+    globalThis.fixtureAgents = agents;
     globalThis.fetch = async (url, request) => {
       if (url !== 'https://api.meetstream.ai/api/v1/mia') throw new Error('Unexpected fixture request.');
       if (request.method === 'GET') return Response.json({ agent_configs: agents });
@@ -404,6 +405,34 @@ test('saves a recorded sign-in once and opens the Logins tab for the held passwo
   assert.equal(await panel.$eval('#password-status', status => status.dataset.state), 'error');
   assert.equal(await panel.$eval('#record', button => button.disabled), false);
   assert.deepEqual(await panel.evaluate(() => globalThis.loginOpens), opens, 'still one handoff after the timeout');
+});
+
+test('keeps the recorded password back when the New login name is already on the agent', { timeout: 45_000 }, async t => {
+  const run = await openSignInPanel(t, heldCredential(Date.now() + 60_000));
+  if (!run) return;
+  const { panel, writes } = run;
+  assert.equal(await panel.$eval('#login', select => select.value), '__new__');
+  // The login appears on the agent after the panel listed it; the save reads the agent again.
+  await panel.evaluate(() => globalThis.fixtureAgents[0].Agent.logins.push({ name: 'example-test', kind: 'password',
+    allowed_domains: ['example.test'] }));
+  await panel.evaluate(() => {
+    globalThis.loginOpens = [];
+    const sendMessage = chrome.runtime.sendMessage.bind(chrome.runtime);
+    chrome.runtime.sendMessage = message => message.kind === 'login.open'
+      ? (globalThis.loginOpens.push(message), Promise.resolve({ ok: true })) : sendMessage(message);
+  });
+  await panel.waitForSelector('#save:enabled', { ...storedStep, visible: true });
+  await panel.click('#save');
+  await panel.waitForSelector('#confirm[open]', storedStep);
+  assert.equal(await panel.$eval('#confirm-count', node => node.textContent), 'Playbooks 0 → 1');
+  await panel.click('#confirm-action');
+  await panel.waitForFunction(() => document.querySelector('#save-status').dataset.state === 'success', storedStep);
+  assert.equal((await writes()).length, 1);
+  assert.deepEqual((await writes())[0].agent.logins.map(login => login.name), ['other-login', 'example-test']);
+  await panel.waitForSelector('#open-logins:not([hidden])', storedStep);
+  assert.equal(await panel.$eval('#open-logins-why', why => why.textContent),
+    'This login is already on the agent. Type the password on the Logins tab to replace the stored one.');
+  assert.deepEqual(await panel.evaluate(() => globalThis.loginOpens), [], 'no automatic handoff to an existing login');
 });
 
 test('offers the Logins tab when no recorded password can be handed over', { timeout: 45_000 }, async t => {
