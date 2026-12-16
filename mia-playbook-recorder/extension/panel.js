@@ -812,8 +812,7 @@ function confirmChange(action, { config, before, after, template, name, restores
 }
 
 // Only the worker holds the captured password; the panel learns whether it can still be handed over.
-async function readHeldPassword() {
-  const recordingId = recording?.id;
+async function readHeldPassword(recordingId = recording?.id) {
   if (!recordingId) return { held: false, expired: false };
   const result = await chrome.runtime.sendMessage({ kind: 'login.held', recordingId }).catch(() => null);
   return { held: result?.held === true, expired: result?.expired === true };
@@ -847,14 +846,14 @@ function showLoginFallback(name, why, agentId) {
 }
 
 // Hands the recorded password to the dashboard once, the same way the Logins tab always asked for it.
-async function openLoginsForSave(name, agentId) {
+async function openLoginsForSave(name, agentId, recordingId) {
   const requestId = crypto.randomUUID();
   passwordRequestId = requestId;
   byId('password-status').hidden = false;
   setStatus('password-status', 'Opening the Logins tab…', 'waiting');
   updateControls();
   const result = await chrome.runtime.sendMessage({ kind: 'login.open', name, agentId,
-    recordingId: recording.id, ownerRecordingId: recording.id, requestId }).catch(() => null);
+    recordingId, ownerRecordingId: recordingId, requestId }).catch(() => null);
   if (passwordRequestId !== requestId) return;
   if (result?.ok) {
     // The tab can close or navigate before the script reports whether Save worked.
@@ -868,16 +867,21 @@ async function openLoginsForSave(name, agentId) {
 }
 
 // Only a successful save of the recorded sign-in reaches here; the password is handed over for a new login alone.
-async function finishSignInSave({ agentId, login, createdLogin, playbook }) {
+async function finishSignInSave({ agentId, login, createdLogin, playbook, source }) {
   resetLoginFollowup();
-  if (!recording || !login || !hasSignIn(recording) || !singleSignIn(recording) ||
+  if (!source || !login || !hasSignIn(source) || !singleSignIn(source) ||
       !playbook.steps.some(step => step.type === 'login' && step.name === login)) return;
-  const { held, expired } = await readHeldPassword();
+  // A recording that replaced the saved one has its own password, which this save never confirmed.
+  if (recording?.id !== source.id) {
+    showLoginFallback(login, 'A new recording started before the password was handed over. Type it on the Logins tab.', agentId);
+    return;
+  }
+  const { held, expired } = await readHeldPassword(source.id);
   if (createdLogin) {
     if (held) {
       byId('password-status').hidden = false;
       loginFollowup.hidden = false;
-      await openLoginsForSave(login, agentId);
+      await openLoginsForSave(login, agentId, source.id);
       return;
     }
     showLoginFallback(login, expired ? 'The recorded password expired after 10 minutes. Type it on the Logins tab.'
@@ -904,12 +908,17 @@ async function runMutation(action, trigger) {
   if (acting || passwordSavePending()) return;
   acting = true;
   updateControls();
+  // One snapshot of the form and recording, taken before any wait, is what the dialog, write and handoff use.
   const id = selectAgent.value;
   const chosen = selectLogin.value;
   const login = loginValue();
+  const newName = chosen === newLoginValue ? savedLoginName() : '';
+  const source = recording;
+  const draft = action === 'restore' ? undefined
+    : { name: savedName(), description: description.value, steps: structuredClone(steps) };
   // The recorded password is handed over only when this save creates the login, which the save reports.
-  const heldForNewLogin = action !== 'restore' && chosen === newLoginValue && login && hasSignIn(recording) &&
-    (await readHeldPassword()).held;
+  const heldForNewLogin = Boolean(draft) && chosen === newLoginValue && login && hasSignIn(source) &&
+    draft.steps.some(step => step.type === 'login' && step.name === login) && (await readHeldPassword(source?.id)).held;
   let createdLogin = false;
   let showedDialog = false;
   try {
@@ -930,25 +939,24 @@ async function runMutation(action, trigger) {
         setStatus('save-status', 'Agent restored from the last backup.', 'success');
         return;
       }
-      const playbook = validatePlaybook({ name: savedName(), description: description.value, steps: structuredClone(steps) });
+      const playbook = validatePlaybook(draft);
       let newLogin;
       if (chosen === newLoginValue) {
-        const name = savedLoginName();
-        if (!loginNamePattern.test(name)) throw new Error('Enter a valid new login name.');
-        newLogin = newLoginFor(recording, name);
+        if (!loginNamePattern.test(newName)) throw new Error('Enter a valid new login name.');
+        newLogin = newLoginFor(source, newName);
       }
       if (action === 'new') {
         const result = await createAgentWithPlaybook(playbook, { ...args, newLogin, templateId: id, name: newAgentName.value.trim() || playbook.name });
         const toolWarning = toolCredentialsWarning(result.missingToolHeaders, { created: true });
         const savedMessage = `Playbook saved and verified on ${result.name} (${shortId(result.id)}).`;
         setStatus('save-status', toolWarning ? `${savedMessage} ${toolWarning}` : savedMessage, 'success');
-        await finishSignInSave({ agentId: result.id, login, createdLogin, playbook });
+        await finishSignInSave({ agentId: result.id, login, createdLogin, playbook, source });
         if (!referencedLogins(playbook).length) forgetCredential();
         return;
       }
       await savePlaybook(playbook, { ...args, newLogin, replace: replacesPlaybook() });
       setStatus('save-status', 'Playbook saved and verified.', 'success');
-      await finishSignInSave({ agentId: id, login, createdLogin, playbook });
+      await finishSignInSave({ agentId: id, login, createdLogin, playbook, source });
       if (!referencedLogins(playbook).length) forgetCredential();
     });
     await refreshAgents(true);

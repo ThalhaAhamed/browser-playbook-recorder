@@ -435,6 +435,38 @@ test('keeps the recorded password back when the New login name is already on the
   assert.deepEqual(await panel.evaluate(() => globalThis.loginOpens), [], 'no automatic handoff to an existing login');
 });
 
+test('does not hand over a newer recording’s password for a save confirmed on an earlier one', { timeout: 45_000 }, async t => {
+  const run = await openSignInPanel(t, heldCredential(Date.now() + 60_000));
+  if (!run) return;
+  const { panel, writes } = run;
+  await panel.evaluate(() => {
+    globalThis.loginOpens = [];
+    const sendMessage = chrome.runtime.sendMessage.bind(chrome.runtime);
+    chrome.runtime.sendMessage = message => message.kind === 'login.open'
+      ? (globalThis.loginOpens.push(message), Promise.resolve({ ok: true })) : sendMessage(message);
+  });
+  await panel.waitForSelector('#save:enabled', { ...storedStep, visible: true });
+  await panel.click('#save');
+  await panel.waitForSelector('#confirm[open]', storedStep);
+  assert.match(await panel.$eval('#confirm-count', node => node.textContent), /store the password for example-test/);
+  // Another recording with its own captured password finishes while the dialog is open.
+  await panel.evaluate(() => chrome.storage.session.get('recording').then(({ recording }) => chrome.storage.session.set({
+    recording: { ...recording, id: 'second-recording' },
+    pendingCredential: { username: 'second@example.test', password: 'SECOND_DUMMY_ONLY', paired: true,
+      recordingId: 'second-recording', field: '#password', expiresAt: Date.now() + 60_000 } })));
+  // Let the panel apply the storage change before confirming.
+  await new Promise(resolve => setTimeout(resolve, 500));
+  await panel.click('#confirm-action');
+  await panel.waitForFunction(() => document.querySelector('#save-status').dataset.state === 'success', storedStep);
+  // The save keeps the confirmed login and steps, and the newer password is not handed over.
+  assert.deepEqual((await writes())[0].agent.logins.map(login => login.name), ['other-login', 'example-test']);
+  assert.ok((await writes())[0].agent.playbooks[0].steps.some(step => step.type === 'login' && step.name === 'example-test'));
+  await panel.waitForSelector('#open-logins:not([hidden])', storedStep);
+  assert.equal(await panel.$eval('#open-logins-why', why => why.textContent),
+    'A new recording started before the password was handed over. Type it on the Logins tab.');
+  assert.deepEqual(await panel.evaluate(() => globalThis.loginOpens), []);
+});
+
 test('offers the Logins tab when no recorded password can be handed over', { timeout: 45_000 }, async t => {
   const run = await openSignInPanel(t, heldCredential(Date.now() - 60_000));
   if (!run) return;
