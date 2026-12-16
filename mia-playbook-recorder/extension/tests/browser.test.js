@@ -467,6 +467,28 @@ test('does not hand over a newer recording’s password for a save confirmed on 
   assert.deepEqual(await panel.evaluate(() => globalThis.loginOpens), []);
 });
 
+test('offers the Open Logins tab button when the dashboard tab fails to open after a save', { timeout: 45_000 }, async t => {
+  const run = await openSignInPanel(t, heldCredential(Date.now() + 60_000));
+  if (!run) return;
+  const { panel } = run;
+  await panel.evaluate(() => {
+    globalThis.loginOpens = [];
+    const sendMessage = chrome.runtime.sendMessage.bind(chrome.runtime);
+    chrome.runtime.sendMessage = message => message.kind === 'login.open'
+      ? (globalThis.loginOpens.push(message), Promise.resolve({ error: 'No tab.' })) : sendMessage(message);
+  });
+  await panel.waitForSelector('#save:enabled', { ...storedStep, visible: true });
+  await panel.click('#save');
+  await panel.waitForSelector('#confirm[open]', storedStep);
+  await panel.click('#confirm-action');
+  await panel.waitForFunction(() => document.querySelector('#save-status').dataset.state === 'success', storedStep);
+  await waitPanelText(panel, '#password-status', 'The Logins tab did not open.');
+  await panel.waitForSelector('#open-logins:not([hidden])', storedStep);
+  assert.equal(await panel.$eval('#open-logins', button => button.textContent), 'Open Logins tab to save password for example-test');
+  assert.equal(await panel.$eval('#save-status', status => status.textContent), 'Playbook saved and verified.');
+  assert.equal((await panel.evaluate(() => globalThis.loginOpens)).length, 1);
+});
+
 test('offers the Logins tab when no recorded password can be handed over', { timeout: 45_000 }, async t => {
   const run = await openSignInPanel(t, heldCredential(Date.now() - 60_000));
   if (!run) return;

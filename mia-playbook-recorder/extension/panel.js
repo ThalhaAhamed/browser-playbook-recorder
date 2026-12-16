@@ -862,7 +862,9 @@ async function openLoginsForSave(name, agentId, recordingId) {
       finishPasswordSave('The save could not be confirmed. Check the Logins tab.', 'error');
     }, 30_000);
   } else {
-    finishPasswordSave('Type the password on the Logins tab.', 'error');
+    // No tab opened, so offer the same button as the manual fallback; the playbook save itself succeeded.
+    finishPasswordSave('The Logins tab did not open.', 'error');
+    showLoginFallback(name, 'Open it and type the password.', agentId);
   }
 }
 
