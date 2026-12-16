@@ -79,6 +79,9 @@ section, form, label, .recording-controls, #save-fields, #save-review, .field-gr
 #options-title { margin-bottom: -8px; }
 .field-group { gap: 4px; }
 .field-group:not(:has(> :not([hidden], p:empty))) { display: none; }
+.sign-in-card { display: grid; gap: 2px; margin: 0; padding: 10px 12px; border: 1px solid rgb(132 216 165 / .4); border-radius: 10px; background: rgb(132 216 165 / .08); }
+.sign-in-card p { margin: 0; }
+.sign-in-title { font-size: 12.5px; font-weight: 700; }
 label { min-width: 0; color: var(--color-muted); font-size: 12.5px; font-weight: 600; }
 label:has(> input[type="checkbox"]) { display: flex; align-items: center; }
 small, .helper, #meet-launch-agent { color: var(--color-muted); }
@@ -198,7 +201,9 @@ a { color: var(--color-link); }
   background: var(--color-primary);
 }
 
-#steps, #report-lines, #login-reminders { margin: 4px 0 8px; padding-inline-start: 24px; }
+#steps, #report-lines { margin: 4px 0 8px; padding-inline-start: 24px; }
+#login-followup { display: grid; gap: 6px; justify-items: start; }
+#login-followup p { margin: 0; }
 #steps:empty { display: none; }
 #steps li { background: var(--color-base-200); border-radius: 10px; padding: 12px; margin-block: 8px; }
 #steps label, #steps .actions { margin-top: 8px; }

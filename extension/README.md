@@ -33,6 +33,9 @@ A link that opens a new tab (`target="_blank"`, Ctrl-click, Command-click or mid
 - The public API accepts only login metadata (name, kind, start URL, allowed domains), never usernames or passwords.
 - While recording, the sign-in password and the username typed before it go to the background worker over a port and stay in `chrome.storage.session` for at most 10 minutes, for the Logins-tab fill. The password never enters the recording, local storage, logs or API requests. A normal username field is recorded as an ordinary typing step, like any other field.
 - They are cleared on Stop (unless a complete username and password pair was captured), after the Logins-tab fill, on **Discard recording**, when a new recording starts, when a playbook without a login step is saved, and on expiry.
+- A stopped recording with a sign-in shows a **Sign-in detected** card and defaults the Login dropdown to an existing agent login for that domain, or to **New login…** named from the site. The dropdown stays editable, including **No login**.
+- One save does the password too: when a held password will be handed over, the save confirmation says so, and after a successful save the panel starts `login.open` once for that login. Cancel or a failed save opens nothing. Only a new login receives the password automatically; an existing login's stored password is never overwritten unasked.
+- When no password can be handed over (expired, never captured, or an existing login was chosen), the panel shows a single **Open Logins tab to save password for <name>** button with the reason instead of opening anything.
 - `prefill.js` clicks **Save password** only when exactly one eligible button is bound to the filled fields. Otherwise it asks the user to click it.
 
 ## Tests

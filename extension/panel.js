@@ -31,18 +31,22 @@ const form = byId('playbook');
 const destination = byId('destination');
 const playbookName = byId('name');
 const newAgentName = byId('agent-name');
-const loginReminders = byId('login-reminders');
+const loginFollowup = byId('login-followup');
 const description = byId('description');
 const newLoginName = byId('new-login');
 const newLoginValue = '__new__';
 const savedLoginName = () => newLoginName.value.trim() ? formatPlaybookName(newLoginName.value) : '';
 const loginValue = () => selectLogin.value === newLoginValue ? savedLoginName() : selectLogin.value;
-const passwordSavePending = () => Boolean(loginReminders.querySelector('[data-login-request]'));
+const passwordSavePending = () => Boolean(passwordRequestId);
 let descriptionWritten = false;
 let recording;
 let reviewedId;
 let reviewedLogin = '';
 let agents = [];
+// A default login choice applies until the user picks one for the current recording.
+let loginTouched = false;
+// The login.open request whose password result the panel is waiting on.
+let passwordRequestId = '';
 let agentRefresh;
 let agentRevision = 0;
 let steps = [];
@@ -200,7 +204,7 @@ function updateControls() {
   const agent = selectedRunAgent();
   const savingPassword = passwordSavePending();
   for (const id of ['refresh', 'run-refresh']) byId(id).disabled = Boolean(agentRefresh || acting);
-  for (const button of loginReminders.querySelectorAll('button')) button.disabled = savingPassword;
+  for (const button of loginFollowup.querySelectorAll('button')) button.disabled = savingPassword;
   byId('record').disabled = savingPassword || acting || recordingAction || runnerAction || running || Boolean(recording?.active);
   byId('stop').disabled = recordingAction || !recording?.active;
   byId('discard').disabled = savingPassword || acting || recordingAction || !recording;
@@ -624,6 +628,7 @@ function renderReview() {
 }
 
 function renderRecording(value) {
+  if (value?.id !== recording?.id) resetSignInState();
   recording = value;
   byId('save-fields').hidden = !recording;
   byId('save-review').hidden = !recording;
@@ -641,11 +646,17 @@ function renderRecording(value) {
     destination.value = 'new';
     steps = [];
     reviewedId = undefined;
-    loginReminders.hidden = true;
     renderSteps();
   }
   renderLogins();
   renderDestination();
+}
+
+// A new or discarded recording starts the login choice fresh, with no password follow-up left over.
+function resetSignInState() {
+  loginTouched = false;
+  newLoginName.value = '';
+  resetLoginFollowup();
 }
 
 function renderNewLogin() {
@@ -669,9 +680,38 @@ function renderLogins() {
     .map(login => option(login.name, login.name)),
     ...(hasSignIn(recording) && !recording.active ? [option('New login…', newLoginValue)] : []));
   if ([...selectLogin.options].some(item => item.value === previous)) selectLogin.value = previous;
+  renderSignInCard();
+  if (!loginTouched) applyLoginDefault(logins);
   renderNewLogin();
   renderReview();
   updateControls();
+}
+
+const signInDomain = () => newLoginFor(recording)?.allowed_domains?.[0] ?? '';
+
+function renderSignInCard() {
+  const show = Boolean(recording) && !recording.active && hasSignIn(recording);
+  byId('sign-in-card').hidden = !show;
+  byId('login-help').hidden = !show;
+  if (!show) return;
+  const domain = signInDomain();
+  byId('sign-in-site').textContent = domain
+    ? `This recording signs in to ${domain}.`
+    : 'This recording includes a sign-in.';
+}
+
+// The recorded sign-in picks its login: an existing one for that domain, or a new one named after the site.
+function applyLoginDefault(logins) {
+  if (!recording || recording.active || !hasSignIn(recording)) return;
+  const domain = signInDomain().toLowerCase();
+  const match = domain && logins.find(login => login?.name && (Array.isArray(login.allowed_domains) ? login.allowed_domains : [])
+    .some(item => typeof item === 'string' && item.toLowerCase() === domain));
+  if (match) {
+    selectLogin.value = match.name;
+    return;
+  }
+  selectLogin.value = newLoginValue;
+  newLoginName.value = newLoginFor(recording)?.name ?? '';
 }
 
 const client = async () => miaClient((await storage.get(keySetting))[keySetting]);
@@ -732,22 +772,21 @@ async function loadAgents() {
 }
 
 function confirmChange(action, { config, before, after, template, name, restoresModel, removesMyBrowserPrompt,
-  loginName, agentName, meetingLink, missingToolHeaders, replacing, removesRetiredLines }) {
+  agentName, meetingLink, missingToolHeaders, replacing, removesRetiredLines, passwordLogin }) {
   const dialog = byId('confirm');
   if (dialog.open) return Promise.resolve(false);
   const title = { new: 'Create a new agent?', existing: 'Add playbook to this agent?', restore: 'Restore last backup?',
     setup: "Set up agent for MIA's browser?",
-    launch: 'Send Mia to Google Meet?', retry: 'Retry sending Mia to Google Meet?',
-    password: `Save the password for "${loginName}" to ${agentName}'s Logins on the MeetStream dashboard?` };
+    launch: 'Send Mia to Google Meet?', retry: 'Retry sending Mia to Google Meet?' };
   const label = { new: 'Create agent', existing: 'Add playbook', restore: 'Restore',
-    setup: 'Set up agent', launch: 'Send Mia', retry: 'Retry send', password: 'Save' };
+    setup: 'Set up agent', launch: 'Send Mia', retry: 'Retry send' };
   const changes = {
     setup: 'Remove the old My browser walkthrough instructions from the system prompt and keep chat input enabled.',
-    launch: shownLink(meetingLink ?? ''), retry: shownLink(meetingLink ?? ''), password: ''
+    launch: shownLink(meetingLink ?? ''), retry: shownLink(meetingLink ?? '')
   };
   byId('confirm-title').textContent = replacing ? 'Replace playbook on this agent?' : title[action];
   byId('confirm-agent').textContent = action === 'new' ? `Create ${name} using ${agentLabel(template)} as the template.` :
-    action === 'password' ? '' : meetingLink ? agentName : agentLabel(config);
+    meetingLink ? agentName : agentLabel(config);
   byId('confirm-count').textContent = changes[action] ?? (action === 'new' ? 'Playbooks 0 → 1'
     : `${replacing ? `Replaces the saved ${replacing}. ` : ''}Playbooks ${before} → ${after}`);
   const toolWarning = toolCredentialsWarning(missingToolHeaders);
@@ -756,6 +795,10 @@ function confirmChange(action, { config, before, after, template, name, restores
     byId('confirm-count').textContent += ' Also removes the old My browser walkthrough instructions from the system prompt.';
   }
   if (removesRetiredLines) byId('confirm-count').textContent += ' Also removes the old pacing/recovery lines from the system prompt.';
+  if (passwordLogin) {
+    const count = byId('confirm-count');
+    count.textContent = `${count.textContent.replace(/\.$/, '')}. Then opens the MeetStream dashboard to store the password for ${passwordLogin}.`;
+  }
   byId('confirm-description').hidden = action !== 'restore';
   byId('confirm-model-description').hidden = action !== 'restore' || !restoresModel;
   byId('confirm-action').textContent = replacing ? 'Replace playbook' : label[action];
@@ -766,47 +809,86 @@ function confirmChange(action, { config, before, after, template, name, restores
   });
 }
 
-// The extension cannot see whether the account already saved a password, so it always offers the tab.
-function renderPasswordReminders(agentId, agentName, names, recordingId, recordedLogin) {
-  loginReminders.replaceChildren(...names.map(name => {
-    const item = node('li', `Save the password for ${name} once. MIA reuses it on every agent with this login name. `);
-    const open = node('button', 'Save password to agent');
-    open.className = 'btn btn-link';
-    open.type = 'button';
-    open.addEventListener('click', async () => {
-      if (acting || passwordSavePending() || byId('confirm').open) return;
-      const confirmed = await confirmChange('password', { loginName: name, agentName });
-      open.focus();
-      if (!confirmed) return;
-      const status = item.querySelector('[role=status]') ?? item.appendChild(node('span'));
-      status.setAttribute('role', 'status');
-      status.textContent = '';
-      const requestId = crypto.randomUUID();
-      item.dataset.loginRequest = requestId;
-      updateControls();
-      const confirmedRecording = names.length === 1 && name === recordedLogin ? recordingId : undefined;
-      const result = await chrome.runtime.sendMessage({ kind: 'login.open', name, agentId,
-        recordingId: confirmedRecording, ownerRecordingId: recordingId, requestId }).catch(() => null);
-      if (item.dataset.loginRequest !== requestId) return;
-      if (result?.ok) {
-        // The tab can close or navigate before the script reports whether Save worked.
-        setTimeout(() => {
-          if (!item.isConnected || item.dataset.loginRequest !== requestId) return;
-          finishPasswordSave(item, status, ' The save could not be confirmed. Check the Logins tab.');
-        }, 30_000);
-      } else {
-        finishPasswordSave(item, status, ' Type the password on the Logins tab.');
-      }
-    });
-    item.append(open);
-    return item;
-  }));
-  loginReminders.hidden = !names.length;
+// A captured password stays in session storage only until it is handed over or expires.
+function readHeldPassword() {
+  return chrome.storage.session.get('pendingCredential').then(({ pendingCredential: held }) => {
+    if (!held || held.recordingId !== recording?.id) return { held: false, expired: false };
+    return { held: Boolean(held.password) && held.expiresAt > Date.now(), expired: !(held.expiresAt > Date.now()) };
+  });
 }
 
-function finishPasswordSave(item, status, message) {
-  delete item.dataset.loginRequest;
-  status.textContent = message;
+function resetLoginFollowup() {
+  passwordRequestId = '';
+  loginFollowup.hidden = true;
+  byId('password-status').hidden = true;
+  setStatus('password-status', '');
+  const open = byId('open-logins');
+  open.hidden = true;
+  open.disabled = false;
+  delete open.dataset.loginName;
+  byId('open-logins-why').hidden = true;
+  byId('open-logins-why').textContent = '';
+}
+
+function showLoginFallback(name, why) {
+  const open = byId('open-logins');
+  open.textContent = `Open Logins tab to save password for ${name}`;
+  open.dataset.loginName = name;
+  open.hidden = false;
+  open.disabled = false;
+  byId('open-logins-why').textContent = why;
+  byId('open-logins-why').hidden = !why;
+  loginFollowup.hidden = false;
+}
+
+// Hands the recorded password to the dashboard once, the same way the Logins tab always asked for it.
+async function openLoginsForSave(name, agentId) {
+  const requestId = crypto.randomUUID();
+  passwordRequestId = requestId;
+  byId('password-status').hidden = false;
+  setStatus('password-status', 'Opening the Logins tab…', 'waiting');
+  updateControls();
+  const result = await chrome.runtime.sendMessage({ kind: 'login.open', name, agentId,
+    recordingId: recording.id, ownerRecordingId: recording.id, requestId }).catch(() => null);
+  if (passwordRequestId !== requestId) return;
+  if (result?.ok) {
+    // The tab can close or navigate before the script reports whether Save worked.
+    setTimeout(() => {
+      if (passwordRequestId !== requestId) return;
+      finishPasswordSave('The save could not be confirmed. Check the Logins tab.', 'error');
+    }, 30_000);
+  } else {
+    finishPasswordSave('Type the password on the Logins tab.', 'error');
+  }
+}
+
+// Only a successful save of the recorded sign-in reaches here; the password is handed over for a new login alone.
+async function finishSignInSave({ agentId, login, chosen, playbook }) {
+  resetLoginFollowup();
+  if (!recording || !login || !hasSignIn(recording) || !singleSignIn(recording) ||
+      !playbook.steps.some(step => step.type === 'login' && step.name === login)) return;
+  const { held, expired } = await readHeldPassword();
+  if (chosen === newLoginValue) {
+    if (held) {
+      byId('password-status').hidden = false;
+      loginFollowup.hidden = false;
+      await openLoginsForSave(login, agentId);
+      return;
+    }
+    showLoginFallback(login, expired ? 'The recorded password expired after 10 minutes. Type it on the Logins tab.'
+      : 'The recorded password was not captured. Type it on the Logins tab.');
+    return;
+  }
+  // An existing login already has its own saved password, so the recording never overwrites it unasked.
+  showLoginFallback(login, held
+    ? 'This login is already on the agent. Type the password on the Logins tab to replace the stored one.'
+    : 'The recorded password was not captured. Type it on the Logins tab.');
+}
+
+function finishPasswordSave(message, state = 'neutral') {
+  passwordRequestId = '';
+  byId('password-status').hidden = false;
+  setStatus('password-status', message, state);
   updateControls();
 }
 
@@ -818,19 +900,20 @@ async function runMutation(action, trigger) {
   acting = true;
   updateControls();
   const id = selectAgent.value;
-  const recordingId = recording?.id;
-  // Without a single sign-in the worker refuses the handoff and the Logins tab asks for the password.
-  const recordedLogin = singleSignIn(recording) ? reviewedLogin : undefined;
+  const chosen = selectLogin.value;
+  const login = loginValue();
+  // The recorded password is handed over only when this save creates the login.
+  const passwordLogin = action !== 'restore' && chosen === newLoginValue && login && hasSignIn(recording) &&
+    (await readHeldPassword()).held ? login : undefined;
   let showedDialog = false;
   try {
     await navigator.locks.request(`mia-agent:${id}`, async () => {
       const args = { id, api: await client(), storage, confirm: async info => {
         showedDialog = true;
-        const confirmed = await confirmChange(action, info);
+        const confirmed = await confirmChange(action, { ...info, passwordLogin });
         if (confirmed) {
           setStatus('save-status', '', 'waiting');
-          loginReminders.replaceChildren();
-          loginReminders.hidden = true;
+          resetLoginFollowup();
         }
         return confirmed;
       } };
@@ -841,7 +924,7 @@ async function runMutation(action, trigger) {
       }
       const playbook = validatePlaybook({ name: savedName(), description: description.value, steps: structuredClone(steps) });
       let newLogin;
-      if (selectLogin.value === newLoginValue) {
+      if (chosen === newLoginValue) {
         const name = savedLoginName();
         if (!loginNamePattern.test(name)) throw new Error('Enter a valid new login name.');
         newLogin = newLoginFor(recording, name);
@@ -851,14 +934,13 @@ async function runMutation(action, trigger) {
         const toolWarning = toolCredentialsWarning(result.missingToolHeaders, { created: true });
         const savedMessage = `Playbook saved and verified on ${result.name} (${shortId(result.id)}).`;
         setStatus('save-status', toolWarning ? `${savedMessage} ${toolWarning}` : savedMessage, 'success');
-        renderPasswordReminders(result.id, result.name, result.logins, recordingId, recordedLogin);
-        if (!result.logins.length) forgetCredential();
+        await finishSignInSave({ agentId: result.id, login, chosen, playbook });
+        if (!referencedLogins(playbook).length) forgetCredential();
         return;
       }
       await savePlaybook(playbook, { ...args, newLogin, replace: replacesPlaybook() });
       setStatus('save-status', 'Playbook saved and verified.', 'success');
-      const agentName = agents.find(agent => agent.AgentConfigID === id)?.AgentName || 'Unnamed agent';
-      renderPasswordReminders(id, agentName, referencedLogins(playbook), recordingId, recordedLogin);
+      await finishSignInSave({ agentId: id, login, chosen, playbook });
       if (!referencedLogins(playbook).length) forgetCredential();
     });
     await refreshAgents(true);
@@ -873,7 +955,10 @@ async function runMutation(action, trigger) {
 
 async function toggleRecording(action) {
   // A save result belongs to the playbook it saved, not to a discarded or new recording.
-  if (action !== 'stop') setStatus('save-status', '');
+  if (action !== 'stop') {
+    setStatus('save-status', '');
+    resetLoginFollowup();
+  }
   recordingAction = true;
   updateControls();
   try {
@@ -1057,21 +1142,32 @@ byId('redraft').addEventListener('click', () => {
   descriptionWritten = false;
 });
 selectLogin.addEventListener('change', () => {
+  loginTouched = true;
   renderNewLogin();
   renderReview();
   updateControls();
 });
-newLoginName.addEventListener('input', () => { renderReview(); updateControls(); });
+newLoginName.addEventListener('input', () => { loginTouched = true; renderReview(); updateControls(); });
 // The Logins tab reports whether the password was saved, filled only, or not filled.
 chrome.runtime.onMessage.addListener(message => {
-  if (message?.kind !== 'login.prefilled' || !message.requestId) return;
-  const item = [...loginReminders.children].find(entry => entry.dataset.loginRequest === message.requestId);
-  if (!item) return;
-  const status = item.querySelector('[role=status]');
-  const text = message.saved ? ' Password saved to the agent.' : message.reason === 'ambiguous-save' ?
-    ' Filled in. Click Save password on the Logins tab.' : message.ok ?
-      ' Filled in, but the save could not be confirmed. Check the Logins tab.' : ' Type the password on the Logins tab.';
-  finishPasswordSave(item, status, text);
+  if (message?.kind !== 'login.prefilled' || !message.requestId || message.requestId !== passwordRequestId) return;
+  const text = message.saved ? 'Password saved to the agent.' : message.reason === 'ambiguous-save' ?
+    'Filled in. Click Save password on the Logins tab.' : message.ok ?
+      'Filled in, but the save could not be confirmed. Check the Logins tab.' : 'Type the password on the Logins tab.';
+  finishPasswordSave(text, message.saved ? 'success' : 'neutral');
+});
+// The fallback opens the Logins tab for typing; it never hands over the recorded password.
+byId('open-logins').addEventListener('click', async () => {
+  const open = byId('open-logins');
+  const name = open.dataset.loginName;
+  const agentId = selectAgent.value;
+  if (!name || !agentId || passwordSavePending()) return;
+  open.disabled = true;
+  const result = await chrome.runtime.sendMessage({ kind: 'login.open', name, agentId }).catch(() => null);
+  open.disabled = false;
+  byId('password-status').hidden = false;
+  setStatus('password-status', result?.ok ? 'Opened the Logins tab.'
+    : 'Could not open the Logins tab. Open the agent’s Logins tab yourself.', result?.ok ? 'success' : 'error');
 });
 form.addEventListener('submit', event => {
   event.preventDefault();

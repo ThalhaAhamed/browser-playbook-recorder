@@ -146,7 +146,14 @@
           <small id="agent-name-help">Defaults to the playbook name.</small>
         </div>
         <div id="save-review" hidden>
-          <label id="login-label">Login <select class="select" id="login"><option value="">No login</option></select></label>
+          <aside class="sign-in-card" id="sign-in-card" aria-labelledby="sign-in-title" hidden>
+            <p class="sign-in-title" id="sign-in-title">Sign-in detected</p>
+            <p class="helper" id="sign-in-site"></p>
+          </aside>
+          <div class="field-group">
+            <label id="login-label">Login <select class="select" id="login"><option value="">No login</option></select></label>
+            <small class="helper" id="login-help" hidden>Mia signs in with this login.</small>
+          </div>
           <div class="field-group">
             <label id="new-login-label" hidden>New login name
               <input class="input" id="new-login" maxlength="200" aria-describedby="new-login-help new-login-preview">
@@ -184,7 +191,11 @@
         </div>
         <div class="field-group">
           <p id="save-status" role="status" data-state="neutral"></p>
-          <ul id="login-reminders" aria-live="polite" hidden></ul>
+          <div id="login-followup" hidden>
+            <p id="password-status" role="status" data-state="neutral" hidden></p>
+            <button class="btn btn-primary" id="open-logins" type="button" hidden></button>
+            <p class="helper" id="open-logins-why" hidden></p>
+          </div>
         </div>
       </form>
     </section>

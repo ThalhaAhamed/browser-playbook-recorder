@@ -77,7 +77,9 @@ If the confirm dialog lists tools, those tools are copied without their saved cr
 
 ### Save a sign-in password
 
-If you signed in while recording, choose a **Login** before saving. After the save, click **Save password to agent**, then **Save** in the dialog. The extension opens the agent's Logins tab in the MeetStream dashboard and fills in the password. It shows one of these results:
+If you signed in while recording, the panel shows a **Sign-in detected** card naming the site and picks the Login for you: an existing login on the agent whose allowed domains include that site, otherwise **New login…** with a name taken from the site. The dropdown stays, so you can choose another login or **No login**.
+
+Save the playbook once. When the captured password is still held and the save creates a new login, the confirmation says the extension will open the MeetStream dashboard to store the password. After a successful save it opens the agent's Logins tab and fills the password in, with no second dialog. The panel shows **Playbook saved** and then one of these results:
 
 | Message | What it means |
 | --- | --- |
@@ -85,6 +87,8 @@ If you signed in while recording, choose a **Login** before saving. After the sa
 | Filled in. Click Save password on the Logins tab. | The fields are filled. Click **Save password** yourself. |
 | Filled in, but the save could not be confirmed. Check the Logins tab. | Check that the login card shows the password as saved. If not, click **Save password**. |
 | Type the password on the Logins tab. | The extension could not fill the fields. Type the password and click **Save password**. |
+
+If no password can be handed over, nothing opens on its own. That happens when the recorded password expired after 10 minutes or was never captured, and when you chose a login that already exists on the agent, whose stored password is never overwritten unasked. The panel then shows one button, **Open Logins tab to save password for <name>**, with a line saying why. Click it to open the agent's Logins tab and type the password.
 
 ### Run it with Mia in Google Meet
 

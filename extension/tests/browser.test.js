@@ -59,7 +59,8 @@ test('Chrome loads the unpacked extension and records a single tab across naviga
   const errors = [];
   const writes = [];
   const agents = [{ AgentConfigID: 'fixture-agent', AgentName: 'Fixture', Mode: 'pipeline',
-    Model: { provider: 'openai', model: 'fixture' }, Agent: { logins: [{ name: 'local-test-login' }] } },
+    Model: { provider: 'openai', model: 'fixture' },
+    Agent: { logins: [{ name: 'local-test-login', allowed_domains: ['127.0.0.1'] }] } },
   { AgentConfigID: 'vision-agent', AgentName: 'Vision', Model: { provider: 'openai', model: 'gpt-4o' } },
   { AgentConfigID: 'unspecified-agent', AgentName: 'Unspecified model' },
   { AgentConfigID: 'old-setup-agent', AgentName: 'Old setup', UpdatedAt: 'old-setup-0', Model: { provider: 'openai', model: 'fixture',
@@ -122,8 +123,14 @@ test('Chrome loads the unpacked extension and records a single tab across naviga
   assert.equal(await panel.$eval('#save-empty', hint => hint.hidden), true);
   assert.equal(await panel.$eval('#save-fields', fields => fields.hidden), false);
   await waitPanelText(panel, '#save-hint', 'Add a playbook name.');
-  assert.equal(await panel.$eval('#conversion-error', message => message.textContent),
-    'Choose a login below, or New login…, for the recorded sign-in.');
+  // The sign-in card names the site and the login choice defaults to a new login named after it.
+  assert.equal(await panel.$eval('#sign-in-card', card => card.hidden), false);
+  assert.equal(await panel.$eval('#sign-in-site', site => site.textContent), 'This recording signs in to 127.0.0.1.');
+  assert.equal(await panel.$eval('#login-help', help => help.textContent), 'Mia signs in with this login.');
+  assert.equal(await panel.$eval('#login-help', help => help.hidden), false);
+  assert.equal(await panel.$eval('#login', select => select.value), '__new__');
+  assert.equal(await panel.$eval('#new-login', input => input.value), '127-0-0-1');
+  assert.equal(await panel.$eval('#conversion-error', message => message.textContent), '');
   await panel.evaluate(() => chrome.storage.local.set({ apiKey: 'local-test-key' }));
   await panel.waitForSelector('#agent option[value="fixture-agent"]', { timeout: 5_000 });
   for (const id of ['vision-agent', 'unspecified-agent']) {
@@ -133,7 +140,9 @@ test('Chrome loads the unpacked extension and records a single tab across naviga
   await panel.select('#agent', 'fixture-agent');
   const visionWarning = "This agent's model may not be able to see images. MIA needs that to share its screen. You can still save.";
   assert.equal(await panel.$eval('#vision-warning:not([hidden])', warning => warning.textContent), visionWarning);
-  await panel.select('#login', 'local-test-login');
+  // The agent's login for this domain is chosen over the new login.
+  assert.equal(await panel.$eval('#login', select => select.value), 'local-test-login');
+  assert.equal(await panel.$eval('#login-help', help => help.hidden), false);
   const reviewState = await panel.evaluate(async () => ({
     error: document.querySelector('#conversion-error').textContent,
     eventTypes: (await chrome.storage.session.get('recording')).recording.steps.map(step => [step.type,
@@ -186,42 +195,34 @@ test('Chrome loads the unpacked extension and records a single tab across naviga
   await panel.waitForFunction(() => document.querySelector('#save-status').dataset.state === 'success', poll);
   assert.match(await panel.$eval('#save-status', status => status.textContent), /Playbook saved and verified/);
   assert.equal(await panel.$eval('#save-status', status => status.dataset.state), 'success');
-  await panel.waitForSelector('#login-reminders:not([hidden])', { timeout: 5_000 });
-  assert.equal(await panel.$eval('#login-reminders li', item => item.textContent),
-    'Save the password for local-test-login once. MIA reuses it on every agent with this login name. Save password to agent');
-  const passwordAction = '#login-reminders button';
-  const loginState = () => panel.evaluate(async () => {
-    const { pendingCredential } = await chrome.storage.session.get('pendingCredential');
-    return { tabs: (await chrome.tabs.query({})).map(tab => tab.id), credentialExpiresAt: pendingCredential?.expiresAt };
+  // The save chose an existing login, so its stored password is not overwritten and the tab is offered instead.
+  await panel.waitForSelector('#login-followup:not([hidden])', { timeout: 5_000 });
+  assert.equal(await panel.$eval('#password-status', status => status.hidden), true);
+  assert.equal(await panel.$eval('#open-logins', button => button.textContent),
+    'Open Logins tab to save password for local-test-login');
+  assert.equal(await panel.$eval('#open-logins', button => button.hidden), false);
+  assert.equal(await panel.$eval('#open-logins', button => button.classList.contains('btn-primary')), true);
+  assert.equal(await panel.$eval('#open-logins-why', why => why.textContent),
+    'This login is already on the agent. Type the password on the Logins tab to replace the stored one.');
+  const loginOpens = await panel.evaluate(() => globalThis.loginOpens ?? []);
+  assert.deepEqual(loginOpens, [], 'no handoff for a login that already exists');
+  // Clicking the one button opens the tab; there is no second dialog.
+  await panel.evaluate(() => {
+    globalThis.loginOpens = [];
+    const sendMessage = chrome.runtime.sendMessage.bind(chrome.runtime);
+    chrome.runtime.sendMessage = (...args) => args[0].kind === 'login.open'
+      ? (globalThis.loginOpens.push(args[0]), Promise.resolve({ ok: true })) : sendMessage(...args);
   });
-  const beforeCancel = await loginState();
-  assert.ok(beforeCancel.credentialExpiresAt, 'the fixture has a pending credential before confirming');
-  await panel.click(passwordAction);
-  await panel.waitForSelector('#confirm[open]', poll);
-  assert.equal(await panel.$eval('#confirm-title', title => title.textContent),
-    `Save the password for "local-test-login" to New Fixture Agent's Logins on the MeetStream dashboard?`);
-  assert.equal(await panel.$eval('#confirm-action', button => button.textContent), 'Save');
-  await panel.click('#confirm button[value="cancel"]');
-  await panel.waitForFunction(selector => !document.querySelector('#confirm').open &&
-    document.activeElement.matches(selector), poll, passwordAction);
-  assert.deepEqual(await loginState(), beforeCancel);
-  await panel.click(passwordAction);
-  await panel.waitForSelector('#confirm[open]', poll);
-  await panel.keyboard.press('Escape');
-  await panel.waitForFunction(selector => !document.querySelector('#confirm').open &&
-    document.activeElement.matches(selector), poll, passwordAction);
-  assert.deepEqual(await loginState(), beforeCancel);
+  await panel.click('#open-logins');
+  await waitPanelText(panel, '#password-status', 'Opened the Logins tab.');
+  assert.equal(await panel.$eval('#confirm', dialog => dialog.open), false, 'the fallback opens without a dialog');
+  assert.equal((await panel.evaluate(() => globalThis.loginOpens)).length, 1);
+  assert.deepEqual(Object.keys((await panel.evaluate(() => globalThis.loginOpens))[0]).sort(),
+    ['agentId', 'kind', 'name']);
   await panel.click('#show-run');
   await panel.select('#run-agent', 'old-setup-agent');
   await panel.waitForSelector('#setup-run-agent:enabled', { ...poll, visible: true });
-  assert.equal(await panel.evaluate(selector => {
-    document.querySelector('#setup-run-agent').click();
-    document.querySelector('#show-record').click();
-    document.querySelector(selector).click();
-    const open = document.querySelector('#confirm').open;
-    document.querySelector('#show-run').click();
-    return open;
-  }, passwordAction), false, 'password confirmation cannot open while an agent change starts');
+  await panel.evaluate(() => document.querySelector('#setup-run-agent').click());
   await panel.waitForSelector('#confirm[open]', poll);
   assert.equal(await panel.$eval('#confirm-action', button => button.textContent), 'Set up agent');
   assert.equal(await panel.$eval('#confirm-count', node => node.textContent),
@@ -230,35 +231,11 @@ test('Chrome loads the unpacked extension and records a single tab across naviga
   await panel.keyboard.press('Escape');
   await panel.waitForFunction(() => !document.querySelector('#confirm').open &&
     document.activeElement.id === 'setup-run-agent', poll);
-  assert.deepEqual(await loginState(), beforeCancel);
-  await panel.evaluate(() => {
-    const sendMessage = chrome.runtime.sendMessage.bind(chrome.runtime);
-    chrome.runtime.sendMessage = (...args) => args[0].kind === 'login.open' ? Promise.resolve({ ok: true }) : sendMessage(...args);
-    const schedule = window.setTimeout.bind(window);
-    window.setTimeout = (callback, delay, ...args) => {
-      if (delay !== 30_000) return schedule(callback, delay, ...args);
-      window.finishSaveTimeout = () => callback(...args);
-      return 0;
-    };
-  });
   await panel.click('#show-record');
-  await panel.click(passwordAction);
-  await panel.waitForSelector('#confirm[open]', poll);
-  await panel.click('#confirm-action');
-  await panel.waitForSelector('#login-reminders [role="status"]', poll);
-  await panel.waitForFunction(() => typeof window.finishSaveTimeout === 'function', poll);
-  assert.equal(await panel.$eval(passwordAction, button => button.disabled), true);
-  assert.equal(await panel.$eval('#record', button => button.disabled), true);
-  assert.equal(await panel.$eval('#discard', button => button.disabled), true);
-  await panel.$eval(passwordAction, button => button.click());
-  assert.equal(await panel.$eval('#confirm', dialog => dialog.open), false);
-  await panel.evaluate(() => window.finishSaveTimeout());
-  await waitPanelText(panel, '#login-reminders [role="status"]', ' The save could not be confirmed. Check the Logins tab.');
-  assert.equal(await panel.$eval(passwordAction, button => button.disabled), false);
   assert.deepEqual(writes.map(write => write.method), ['POST']);
   assert.equal(writes[0].payload.agent_name, 'New Fixture Agent');
   assert.deepEqual(writes[0].payload.agent.tools, ['screen']);
-  assert.deepEqual(writes[0].payload.agent.logins, [{ name: 'local-test-login' }]);
+  assert.deepEqual(writes[0].payload.agent.logins, [{ name: 'local-test-login', allowed_domains: ['127.0.0.1'] }]);
   assert(!JSON.stringify(writes).includes('DUMMY_PASSWORD'));
   const panelMessages = await panel.evaluate(() => JSON.stringify(globalThis.panelMessages));
   assert.match(panelMessages, /recorder\.step/);
@@ -292,6 +269,180 @@ test('Chrome loads the unpacked extension and records a single tab across naviga
   assert(!JSON.stringify({ ...stored.session, pendingCredential: undefined }).includes('DUMMY_PASSWORD'));
   assert(!JSON.stringify(stored.local).includes('DUMMY_PASSWORD'));
   assert.deepEqual(errors, []);
+});
+
+// A stopped recording with one sign-in on example.test, saved to an agent with no login for that domain.
+async function openSignInPanel(t, credential) {
+  const loaded = await launchExtension(t);
+  if (!loaded) return;
+  const { browser, extensionId } = loaded;
+  const panel = await browser.newPage();
+  await panel.evaluateOnNewDocument(() => {
+    globalThis.agentWrites = [];
+    globalThis.failWrite = false;
+    const agent = { AgentConfigID: 'sign-in-agent', AgentName: 'Sign-in agent', UpdatedAt: 'initial',
+      Model: { provider: 'openai', model: 'fixture' },
+      Agent: { logins: [{ name: 'other-login', allowed_domains: ['elsewhere.test'] }], playbooks: [] } };
+    globalThis.fetch = async (url, request) => {
+      if (url !== 'https://api.meetstream.ai/api/v1/mia') throw new Error('Unexpected fixture request.');
+      if (request.method === 'GET') return Response.json({ agent_configs: [agent] });
+      const body = JSON.parse(request.body);
+      if (request.method !== 'PUT' || body.agent_config_id !== agent.AgentConfigID) {
+        throw new Error('Unexpected fixture write.');
+      }
+      if (globalThis.failWrite) throw new Error('Fixture write failed.');
+      agent.Agent = body.agent;
+      agent.UpdatedAt = 'saved';
+      globalThis.agentWrites.push(body);
+      return new Response(null, { status: 200 });
+    };
+  });
+  await panel.goto(`chrome-extension://${extensionId}/panel.html`);
+  await panel.evaluate(credential => chrome.storage.session.set({
+    recording: { id: 'sign-in-recording', active: false, title: 'Sign-in fixture', passwordFields: ['#password'],
+      steps: [
+        { type: 'navigate', url: 'https://example.test/sign-in' },
+        { type: 'change', selectors: [['aria/Email']], value: 'demo@example.test' },
+        { type: 'change', selectors: [['aria/Password']], value: '' },
+        { type: 'click', selectors: [['aria/Sign in']] }
+      ] },
+    ...(credential ? { pendingCredential: credential } : {})
+  }), credential);
+  await panel.evaluate(() => chrome.storage.local.set({ apiKey: 'sign-in-fixture-key' }));
+  await panel.reload();
+  await panel.waitForSelector('#agent option[value="sign-in-agent"]', storedStep);
+  await panel.click('#show-record');
+  await panel.select('#destination', 'existing');
+  await panel.select('#agent', 'sign-in-agent');
+  await panel.type('#name', 'sign-in-demo');
+  return { panel, writes: () => panel.evaluate(() => globalThis.agentWrites) };
+}
+
+const heldCredential = expiresAt => ({ username: 'demo@example.test', password: 'DUMMY_HANDOFF_ONLY',
+  paired: true, recordingId: 'sign-in-recording', field: '#password', expiresAt });
+
+test('saves a recorded sign-in once and opens the Logins tab for the held password', { timeout: 45_000 }, async t => {
+  const run = await openSignInPanel(t, heldCredential(Date.now() + 60_000));
+  if (!run) return;
+  const { panel, writes } = run;
+  // The sign-in card names the site and the login defaults to a new one named after it.
+  assert.equal(await panel.$eval('#sign-in-card', card => card.hidden), false);
+  assert.equal(await panel.$eval('#sign-in-site', site => site.textContent), 'This recording signs in to example.test.');
+  assert.equal(await panel.$eval('#login-help', help => help.textContent), 'Mia signs in with this login.');
+  assert.equal(await panel.$eval('#login', select => select.value), '__new__');
+  assert.equal(await panel.$eval('#new-login', input => input.value), 'example-test');
+  await panel.waitForSelector('#save:enabled', { ...storedStep, visible: true });
+  await panel.evaluate(() => {
+    globalThis.loginOpens = [];
+    const sendMessage = chrome.runtime.sendMessage.bind(chrome.runtime);
+    chrome.runtime.sendMessage = message => message.kind === 'login.open'
+      ? (globalThis.loginOpens.push(message), Promise.resolve({ ok: true })) : sendMessage(message);
+    const schedule = window.setTimeout.bind(window);
+    window.setTimeout = (callback, delay, ...args) => {
+      if (delay !== 30_000) return schedule(callback, delay, ...args);
+      globalThis.finishSaveTimeout = () => callback(...args);
+      return 0;
+    };
+  });
+
+  // The save confirmation says the password will be stored, and cancelling it opens nothing.
+  await panel.click('#save');
+  await panel.waitForSelector('#confirm[open]', storedStep);
+  assert.equal(await panel.$eval('#confirm-count', node => node.textContent),
+    'Playbooks 0 → 1. Then opens the MeetStream dashboard to store the password for example-test.');
+  assert(!(await panel.$eval('#confirm-count', node => node.textContent)).includes('DUMMY_HANDOFF_ONLY'));
+  await panel.click('#confirm button[value="cancel"]');
+  await panel.waitForFunction(() => !document.querySelector('#confirm').open, storedStep);
+  assert.deepEqual(await panel.evaluate(() => globalThis.loginOpens), []);
+  assert.equal(await panel.$eval('#login-followup', followup => followup.hidden), true);
+  assert.equal(await panel.$eval('#save-status', status => status.textContent), '');
+  assert.equal(await panel.$eval('#password-status', status => status.hidden), true);
+
+  // A save whose write fails keeps the password back too.
+  await panel.evaluate(() => { globalThis.failWrite = true; });
+  await panel.click('#save');
+  await panel.waitForSelector('#confirm[open]', storedStep);
+  await panel.click('#confirm-action');
+  await panel.waitForSelector('#save-status[data-state="error"]', storedStep);
+  assert.match(await panel.$eval('#save-status', status => status.textContent), /MeetStream PUT request failed\./);
+  assert.deepEqual(await panel.evaluate(() => globalThis.loginOpens), []);
+  assert.equal(await panel.$eval('#login-followup', followup => followup.hidden), true);
+  assert.deepEqual(await writes(), []);
+
+  // A successful save opens the Logins tab once, with no second dialog.
+  await panel.evaluate(() => { globalThis.failWrite = false; });
+  await panel.click('#save');
+  await panel.waitForSelector('#confirm[open]', storedStep);
+  await panel.click('#confirm-action');
+  await panel.waitForFunction(() => document.querySelector('#save-status').dataset.state === 'success', storedStep);
+  assert.equal(await panel.$eval('#save-status', status => status.textContent), 'Playbook saved and verified.');
+  await panel.waitForSelector('#login-followup:not([hidden])', storedStep);
+  await waitPanelText(panel, '#password-status', 'Opening the Logins tab…');
+  assert.equal(await panel.$eval('#password-status', status => status.dataset.state), 'waiting');
+  assert.equal(await panel.$eval('#confirm', dialog => dialog.open), false, 'no second dialog');
+  assert.equal(await panel.$eval('#open-logins', button => button.hidden), true);
+  assert.equal(await panel.$eval('#record', button => button.disabled), true);
+  const opens = await panel.evaluate(() => globalThis.loginOpens);
+  assert.equal(opens.length, 1, 'login.open is sent exactly once');
+  assert.deepEqual({ ...opens[0], requestId: typeof opens[0].requestId }, { kind: 'login.open', name: 'example-test',
+    agentId: 'sign-in-agent', recordingId: 'sign-in-recording', ownerRecordingId: 'sign-in-recording',
+    requestId: 'string' });
+  assert.equal((await writes()).length, 1);
+  assert.deepEqual((await writes())[0].agent.logins[1], { name: 'example-test', kind: 'password',
+    start_url: 'https://example.test/sign-in', allowed_domains: ['example.test'] });
+  assert(!JSON.stringify(await writes()).includes('DUMMY_HANDOFF_ONLY'));
+  assert(!(await panel.evaluate(() => document.body.innerText)).includes('DUMMY_HANDOFF_ONLY'));
+  await panel.evaluate(() => globalThis.finishSaveTimeout());
+  await waitPanelText(panel, '#password-status', 'The save could not be confirmed. Check the Logins tab.');
+  assert.equal(await panel.$eval('#password-status', status => status.dataset.state), 'error');
+  assert.equal(await panel.$eval('#record', button => button.disabled), false);
+  assert.deepEqual(await panel.evaluate(() => globalThis.loginOpens), opens, 'still one handoff after the timeout');
+});
+
+test('offers the Logins tab when no recorded password can be handed over', { timeout: 45_000 }, async t => {
+  const run = await openSignInPanel(t, heldCredential(Date.now() - 60_000));
+  if (!run) return;
+  const { panel } = run;
+  await panel.evaluate(() => {
+    globalThis.loginOpens = [];
+    const sendMessage = chrome.runtime.sendMessage.bind(chrome.runtime);
+    chrome.runtime.sendMessage = message => message.kind === 'login.open'
+      ? (globalThis.loginOpens.push(message), Promise.resolve({ ok: true })) : sendMessage(message);
+  });
+  const save = async () => {
+    await panel.waitForSelector('#save:enabled', { ...storedStep, visible: true });
+    await panel.click('#save');
+    await panel.waitForSelector('#confirm[open]', storedStep);
+    const count = await panel.$eval('#confirm-count', node => node.textContent);
+    await panel.click('#confirm-action');
+    await panel.waitForFunction(() => document.querySelector('#save-status').dataset.state === 'success', storedStep);
+    return count;
+  };
+  // An expired capture is not handed over: one button explains why.
+  assert(!(await save()).includes('Then opens the MeetStream dashboard'));
+  await waitPanelText(panel, '#password-status', '');
+  await panel.waitForSelector('#open-logins:not([hidden])', storedStep);
+  assert.equal(await panel.$eval('#open-logins', button => button.textContent),
+    'Open Logins tab to save password for example-test');
+  assert.equal(await panel.$eval('#open-logins', button => button.classList.contains('btn-primary')), true);
+  assert.equal(await panel.$eval('#open-logins-why', why => why.textContent),
+    'The recorded password expired after 10 minutes. Type it on the Logins tab.');
+  assert.equal(await panel.$eval('#password-status', status => status.hidden), true);
+  assert.deepEqual(await panel.evaluate(() => globalThis.loginOpens), []);
+  await panel.click('#open-logins');
+  await waitPanelText(panel, '#password-status', 'Opened the Logins tab.');
+  assert.equal(await panel.$eval('#confirm', dialog => dialog.open), false, 'the fallback opens without a dialog');
+  assert.equal((await panel.evaluate(() => globalThis.loginOpens)).length, 1);
+  assert.deepEqual(Object.keys((await panel.evaluate(() => globalThis.loginOpens))[0]).sort(),
+    ['agentId', 'kind', 'name']);
+
+  // A capture that was never held falls back the same way.
+  await panel.evaluate(() => chrome.storage.session.remove('pendingCredential'));
+  assert(!(await save()).includes('Then opens the MeetStream dashboard'));
+  await waitPanelText(panel, '#open-logins-why', 'The recorded password was not captured. Type it on the Logins tab.');
+  assert.equal(await panel.$eval('#open-logins', button => button.textContent),
+    'Open Logins tab to save password for example-test');
+  assert.equal((await panel.evaluate(() => globalThis.loginOpens)).length, 1);
 });
 
 for (const [group, placement] of [['form', 'outside'], ['section', 'outside'], ['section', 'inside']]) {
@@ -2120,14 +2271,15 @@ test('can restore an agent backup without a recording', { timeout: 45_000 }, asy
   }));
   await panel.waitForFunction(() => !document.querySelector('#restore').disabled, { polling: 100, timeout: 5_000 });
 
-  // A cancelled restore keeps the last result and the Save password reminder.
+  // A cancelled restore keeps the last result and the password follow-up.
   await panel.evaluate(() => {
     const status = document.querySelector('#save-status');
     status.textContent = 'Playbook saved and verified.';
     status.dataset.state = 'success';
-    const reminders = document.querySelector('#login-reminders');
-    reminders.innerHTML = '<li>Save the password for fixture-login once.</li>';
-    reminders.hidden = false;
+    document.querySelector('#login-followup').hidden = false;
+    const password = document.querySelector('#password-status');
+    password.textContent = 'Password saved to the agent.';
+    password.hidden = false;
   });
   await run.press('restore');
   await panel.waitForSelector('#confirm[open]', storedStep);
@@ -2138,8 +2290,8 @@ test('can restore an agent backup without a recording', { timeout: 45_000 }, asy
   assert.deepEqual(await panel.evaluate(() => ({
     status: document.querySelector('#save-status').textContent,
     state: document.querySelector('#save-status').dataset.state,
-    reminders: document.querySelector('#login-reminders').hidden ? '' : document.querySelector('#login-reminders').textContent
-  })), { status: 'Playbook saved and verified.', state: 'success', reminders: 'Save the password for fixture-login once.' });
+    followup: document.querySelector('#login-followup').hidden ? '' : document.querySelector('#password-status').textContent
+  })), { status: 'Playbook saved and verified.', state: 'success', followup: 'Password saved to the agent.' });
 
   await run.press('restore');
   await panel.waitForSelector('#confirm[open]', storedStep);
@@ -2148,7 +2300,7 @@ test('can restore an agent backup without a recording', { timeout: 45_000 }, asy
   await panel.click('#confirm-action');
   await waitPanelText(panel, '#save-status', 'Agent restored from the last backup.');
   assert.equal(await panel.$eval('#save-status', status => status.getClientRects().length > 0), true);
-  assert.equal(await panel.$eval('#login-reminders', list => list.hidden), true);
+  assert.equal(await panel.$eval('#login-followup', list => list.hidden), true);
 });
 
 async function interceptMeetingFixture(tab, body = '<h1>Meeting fixture</h1>') {
