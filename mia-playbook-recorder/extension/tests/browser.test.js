@@ -547,7 +547,7 @@ test('does not hand over a newer recording’s password for a save confirmed on 
   await panel.waitForSelector('#save:enabled', { ...storedStep, visible: true });
   await panel.click('#save');
   await panel.waitForSelector('#confirm[open]', storedStep);
-  assert.match(await panel.$eval('#confirm-count', node => node.textContent), /store the password for example-test/);
+  assert.match(await panel.$eval('#confirm-count', node => node.textContent), /review and confirm saving the password for example-test/);
   // Another recording with its own captured password finishes while the dialog is open.
   await panel.evaluate(() => chrome.storage.session.get('recording').then(({ recording }) => chrome.storage.session.set({
     recording: { ...recording, id: 'second-recording' },
@@ -658,7 +658,7 @@ test('offers the Logins tab when no recorded password can be handed over', { tim
     return count;
   };
   // An expired capture is not handed over: one button explains why.
-  assert(!(await save()).includes('Then opens the MeetStream dashboard'));
+  assert(!(await save()).includes('review and confirm saving the password'));
   await waitPanelText(panel, '#password-status', '');
   await panel.waitForSelector('#open-logins:not([hidden])', storedStep);
   assert.equal(await panel.$eval('#open-logins', button => button.textContent),
@@ -677,7 +677,7 @@ test('offers the Logins tab when no recorded password can be handed over', { tim
 
   // A capture that was never held falls back the same way.
   await panel.evaluate(() => chrome.storage.session.remove('pendingCredential'));
-  assert(!(await save()).includes('Then opens the MeetStream dashboard'));
+  assert(!(await save()).includes('review and confirm saving the password'));
   await waitPanelText(panel, '#open-logins-why', 'The recorded password was not captured. Type it on the Logins tab.');
   assert.equal(await panel.$eval('#open-logins', button => button.textContent),
     'Open Logins tab to save password for example-test');
@@ -708,7 +708,7 @@ test('opens the saved agent’s Logins tab when a new agent was created without 
     await panel.click('#save');
     await panel.waitForSelector('#confirm[open]', storedStep);
     assert.equal(await panel.$eval('#confirm-title', title => title.textContent), 'Create a new agent?');
-    assert(!(await panel.$eval('#confirm-count', node => node.textContent)).includes('Then opens the MeetStream dashboard'));
+    assert(!(await panel.$eval('#confirm-count', node => node.textContent)).includes('review and confirm saving the password'));
     await panel.click('#confirm-action');
     await panel.waitForFunction(() => document.querySelector('#save-status').dataset.state === 'success', storedStep);
     assert.equal((await writes()).length, 1, 'the new agent was created');
