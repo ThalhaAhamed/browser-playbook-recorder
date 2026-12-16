@@ -869,21 +869,22 @@ async function openLoginsForSave(name, agentId, recordingId) {
 }
 
 // Only a successful save of the recorded sign-in reaches here; the password is handed over for a new login alone.
-async function finishSignInSave({ agentId, login, createdLogin, playbook, source }) {
+async function finishSignInSave({ agentId, createdLogin, signIn }) {
   resetLoginFollowup();
-  if (!source || !login || !hasSignIn(source) || !singleSignIn(source) ||
-      !playbook.steps.some(step => step.type === 'login' && step.name === login)) return;
+  if (!signIn) return;
+  const { recordingId, login } = signIn;
+  const changed = () => recording?.id !== recordingId || recording.active;
   // A recording that replaced the saved one has its own password, which this save never confirmed.
-  if (recording?.id !== source.id) {
+  const { held, expired } = changed() ? {} : await readHeldPassword(recordingId);
+  if (changed()) {
     showLoginFallback(login, 'A new recording started before the password was handed over. Type it on the Logins tab.', agentId);
     return;
   }
-  const { held, expired } = await readHeldPassword(source.id);
   if (createdLogin) {
     if (held) {
       byId('password-status').hidden = false;
       loginFollowup.hidden = false;
-      await openLoginsForSave(login, agentId, source.id);
+      await openLoginsForSave(login, agentId, recordingId);
       return;
     }
     showLoginFallback(login, expired ? 'The recorded password expired after 10 minutes. Type it on the Logins tab.'
@@ -918,9 +919,12 @@ async function runMutation(action, trigger) {
   const source = recording;
   const draft = action === 'restore' ? undefined
     : { name: savedName(), description: description.value, steps: structuredClone(steps) };
+  const signIn = source?.id && !source.active && login && hasSignIn(source) && singleSignIn(source) &&
+    draft?.steps.some(step => step.type === 'login' && step.name === login)
+    ? { recordingId: source.id, login } : undefined;
   // The recorded password is handed over only when this save creates the login, which the save reports.
-  const heldForNewLogin = Boolean(draft) && chosen === newLoginValue && login && hasSignIn(source) &&
-    draft.steps.some(step => step.type === 'login' && step.name === login) && (await readHeldPassword(source?.id)).held;
+  const heldForNewLogin = signIn && chosen === newLoginValue && (await readHeldPassword(signIn.recordingId)).held;
+  let confirmedSignIn;
   let showedDialog = false;
   try {
     await navigator.locks.request(`mia-agent:${id}`, async () => {
@@ -929,6 +933,7 @@ async function runMutation(action, trigger) {
         const passwordLogin = info.createsLogin && heldForNewLogin ? login : undefined;
         const confirmed = await confirmChange(action, { ...info, passwordLogin });
         if (confirmed) {
+          confirmedSignIn = signIn;
           setStatus('save-status', '', 'waiting');
           resetLoginFollowup();
         }
@@ -950,13 +955,13 @@ async function runMutation(action, trigger) {
         const toolWarning = toolCredentialsWarning(result.missingToolHeaders, { created: true });
         const savedMessage = `Playbook saved and verified on ${result.name} (${shortId(result.id)}).`;
         setStatus('save-status', toolWarning ? `${savedMessage} ${toolWarning}` : savedMessage, 'success');
-        await finishSignInSave({ agentId: result.id, login, createdLogin: result.createdLogin, playbook, source });
+        await finishSignInSave({ agentId: result.id, createdLogin: result.createdLogin, signIn: confirmedSignIn });
         if (!referencedLogins(playbook).length) forgetCredential();
         return;
       }
       const { createdLogin } = await savePlaybook(playbook, { ...args, newLogin, replace: replacesPlaybook() });
       setStatus('save-status', 'Playbook saved and verified.', 'success');
-      await finishSignInSave({ agentId: id, login, createdLogin, playbook, source });
+      await finishSignInSave({ agentId: id, createdLogin, signIn: confirmedSignIn });
       if (!referencedLogins(playbook).length) forgetCredential();
     });
     await refreshAgents(true);

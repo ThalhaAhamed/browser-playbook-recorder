@@ -240,8 +240,17 @@ async function discard() {
 // Open the agent's Logins tab and inject the prefill script, which asks for the credential once.
 async function openLogins({ name, agentId, recordingId, ownerRecordingId, requestId }) {
   if (!loginNamePattern.test(name ?? '') || !/^[a-z0-9_-]+$/i.test(agentId ?? '')) throw new Error('Invalid login.');
-  const tab = await chrome.tabs.create({ url: logInsUrl(agentId) });
-  await enqueue(() => storage.set({ [prefillTarget]: { tabId: tab.id, name, recordingId, ownerRecordingId, requestId } }));
+  const tab = await enqueue(async () => {
+    if (recordingId) {
+      const recording = await getRecording();
+      if (recording?.id !== recordingId || recording.active || ownerRecordingId !== recordingId) {
+        throw new Error('The recording changed before the password could be handed over.');
+      }
+    }
+    const opened = await chrome.tabs.create({ url: logInsUrl(agentId) });
+    await storage.set({ [prefillTarget]: { tabId: opened.id, name, recordingId, ownerRecordingId, requestId } });
+    return opened;
+  });
   await waitForTabLoad(tab.id, 'The Logins tab did not load.');
   await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ['prefill.js'] });
 }

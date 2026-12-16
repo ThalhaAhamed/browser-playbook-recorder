@@ -467,6 +467,44 @@ test('does not hand over a newer recording’s password for a save confirmed on 
   assert.deepEqual(await panel.evaluate(() => globalThis.loginOpens), []);
 });
 
+test('refuses password handoff when the recording changes during the held-password check', { timeout: 45_000 }, async t => {
+  const run = await openSignInPanel(t, heldCredential(Date.now() + 60_000));
+  if (!run) return;
+  const { panel, writes } = run;
+  await panel.evaluate(() => {
+    globalThis.loginOpens = [];
+    let checks = 0;
+    const sendMessage = chrome.runtime.sendMessage.bind(chrome.runtime);
+    chrome.runtime.sendMessage = message => {
+      if (message.kind === 'login.held' && ++checks === 2) {
+        return new Promise(resolve => { globalThis.finishHeldCheck = resolve; });
+      }
+      if (message.kind === 'login.open') {
+        globalThis.loginOpens.push(message);
+        return Promise.resolve({ error: 'Unexpected login.open' });
+      }
+      return sendMessage(message);
+    };
+  });
+  await panel.waitForSelector('#save:enabled', { ...storedStep, visible: true });
+  await panel.click('#save');
+  await panel.waitForSelector('#confirm[open]', storedStep);
+  await panel.click('#confirm-action');
+  await panel.waitForFunction(() => typeof globalThis.finishHeldCheck === 'function', storedStep);
+  await panel.evaluate(async () => {
+    const { recording } = await chrome.storage.session.get('recording');
+    await chrome.storage.session.set({
+      recording: { ...recording, id: 'replacement-recording', notice: 'Replacement recording' }
+    });
+  });
+  await waitPanelText(panel, '#recording-status', 'Replacement recording');
+  await panel.evaluate(() => globalThis.finishHeldCheck({ held: true }));
+  await panel.waitForSelector('#open-logins:not([hidden])', storedStep);
+  assert.deepEqual(await panel.evaluate(() => globalThis.loginOpens), []);
+  assert.equal(await panel.$eval('#open-logins', button => button.dataset.loginName), 'example-test');
+  assert.ok((await writes())[0].agent.playbooks[0].steps.some(step => step.type === 'login' && step.name === 'example-test'));
+});
+
 test('offers the Open Logins tab button when the dashboard tab fails to open after a save', { timeout: 45_000 }, async t => {
   const run = await openSignInPanel(t, heldCredential(Date.now() + 60_000));
   if (!run) return;
