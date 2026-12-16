@@ -329,7 +329,7 @@ async function openSignInPanel(t, credential) {
 const heldCredential = expiresAt => ({ username: 'demo@example.test', password: 'DUMMY_HANDOFF_ONLY',
   paired: true, recordingId: 'sign-in-recording', field: '#password', expiresAt });
 
-test('saves a recorded sign-in once and opens the Logins tab for the held password', { timeout: 45_000 }, async t => {
+test('saves a sign-in playbook and waits for separate password approval before opening Logins', { timeout: 45_000 }, async t => {
   const run = await openSignInPanel(t, heldCredential(Date.now() + 60_000));
   if (!run) return;
   const { panel, writes } = run;
@@ -353,11 +353,9 @@ test('saves a recorded sign-in once and opens the Logins tab for the held passwo
     };
   });
 
-  // The save confirmation says the password will be stored, and cancelling it opens nothing.
+  // Cancelling the playbook save opens nothing.
   await panel.click('#save');
   await panel.waitForSelector('#confirm[open]', storedStep);
-  assert.equal(await panel.$eval('#confirm-count', node => node.textContent),
-    'Playbooks 0 → 1. Then opens the MeetStream dashboard to store the password for example-test.');
   assert(!(await panel.$eval('#confirm-count', node => node.textContent)).includes('DUMMY_HANDOFF_ONLY'));
   await panel.click('#confirm button[value="cancel"]');
   await panel.waitForFunction(() => !document.querySelector('#confirm').open, storedStep);
@@ -377,17 +375,22 @@ test('saves a recorded sign-in once and opens the Logins tab for the held passwo
   assert.equal(await panel.$eval('#login-followup', followup => followup.hidden), true);
   assert.deepEqual(await writes(), []);
 
-  // A successful save opens the Logins tab once, with no second dialog.
+  // The verified playbook save alone never authorizes the dashboard password write.
   await panel.evaluate(() => { globalThis.failWrite = false; });
   await panel.click('#save');
   await panel.waitForSelector('#confirm[open]', storedStep);
   await panel.click('#confirm-action');
   await panel.waitForFunction(() => document.querySelector('#save-status').dataset.state === 'success', storedStep);
   assert.equal(await panel.$eval('#save-status', status => status.textContent), 'Playbook saved and verified.');
+  await panel.waitForFunction(() => document.querySelector('#confirm').open || globalThis.loginOpens.length, storedStep);
+  assert.deepEqual(await panel.evaluate(() => globalThis.loginOpens), []);
+  await waitPanelText(panel, '#confirm-title', 'Save recorded password?');
+  assert.match(await panel.$eval('#confirm-count', node => node.textContent), /replace the password other agents use/i);
+  await panel.click('#confirm-action');
   await panel.waitForSelector('#login-followup:not([hidden])', storedStep);
   await waitPanelText(panel, '#password-status', 'Opening the Logins tab…');
   assert.equal(await panel.$eval('#password-status', status => status.dataset.state), 'waiting');
-  assert.equal(await panel.$eval('#confirm', dialog => dialog.open), false, 'no second dialog');
+  assert.equal(await panel.$eval('#confirm', dialog => dialog.open), false);
   assert.equal(await panel.$eval('#open-logins', button => button.hidden), true);
   assert.equal(await panel.$eval('#record', button => button.disabled), true);
   const opens = await panel.evaluate(() => globalThis.loginOpens);
@@ -435,6 +438,32 @@ test('keeps the recorded password back when the New login name is already on the
   assert.deepEqual(await panel.evaluate(() => globalThis.loginOpens), [], 'no automatic handoff to an existing login');
 });
 
+test('cancelling password approval keeps the verified playbook and the held password', { timeout: 45_000 }, async t => {
+  const run = await openSignInPanel(t, heldCredential(Date.now() + 60_000));
+  if (!run) return;
+  const { panel, writes } = run;
+  await panel.evaluate(() => {
+    globalThis.loginOpens = [];
+    const sendMessage = chrome.runtime.sendMessage.bind(chrome.runtime);
+    chrome.runtime.sendMessage = message => {
+      if (message.kind !== 'login.open') return sendMessage(message);
+      globalThis.loginOpens.push(message);
+      return Promise.resolve({ error: 'Unexpected login.open' });
+    };
+  });
+  await panel.waitForSelector('#save:enabled', { ...storedStep, visible: true });
+  await panel.click('#save');
+  await panel.waitForSelector('#confirm[open]', storedStep);
+  await panel.click('#confirm-action');
+  await waitPanelText(panel, '#confirm-title', 'Save recorded password?');
+  await panel.click('#confirm button[value="cancel"]');
+  await panel.waitForSelector('#open-logins:not([hidden])', storedStep);
+  assert.deepEqual(await panel.evaluate(() => globalThis.loginOpens), []);
+  assert.equal((await writes()).length, 1);
+  assert.equal(await panel.evaluate(async () =>
+    (await chrome.storage.session.get('pendingCredential')).pendingCredential?.recordingId), 'sign-in-recording');
+});
+
 for (const [destination, collision] of [['existing', 'before confirmation'], ['new', 'after the dialog opens']]) {
   test(`keeps the password back when another agent uses the login name ${collision}`, { timeout: 45_000 }, async t => {
     const run = await openSignInPanel(t, heldCredential(Date.now() + 60_000));
@@ -463,7 +492,7 @@ for (const [destination, collision] of [['existing', 'before confirmation'], ['n
     await panel.waitForSelector('#confirm[open]', storedStep);
     if (destination === 'new') await panel.evaluate(() => globalThis.addSharedLogin());
     const confirmation = await panel.$eval('#confirm-count', node => node.textContent);
-    assert.equal(confirmation.includes('opens the MeetStream dashboard to store the password'), destination === 'new');
+    assert.equal(confirmation.includes('review and confirm saving the password'), destination === 'new');
     await panel.click('#confirm-action');
     await panel.waitForSelector('#save-status[data-state="success"]', storedStep);
     await panel.waitForSelector('#open-logins:not([hidden])', storedStep);
@@ -590,6 +619,8 @@ test('offers the Open Logins tab button when the dashboard tab fails to open aft
   await panel.waitForSelector('#confirm[open]', storedStep);
   await panel.click('#confirm-action');
   await panel.waitForFunction(() => document.querySelector('#save-status').dataset.state === 'success', storedStep);
+  await waitPanelText(panel, '#confirm-title', 'Save recorded password?');
+  await panel.click('#confirm-action');
   await waitPanelText(panel, '#password-status', 'The Logins tab did not open.');
   await panel.waitForSelector('#open-logins:not([hidden])', storedStep);
   assert.equal(await panel.$eval('#open-logins', button => button.textContent), 'Open Logins tab to save password for example-test');

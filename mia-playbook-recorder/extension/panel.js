@@ -777,17 +777,19 @@ function confirmChange(action, { config, before, after, template, name, restores
   if (dialog.open) return Promise.resolve(false);
   const title = { new: 'Create a new agent?', existing: 'Add playbook to this agent?', restore: 'Restore last backup?',
     setup: "Set up agent for MIA's browser?",
-    launch: 'Send Mia to Google Meet?', retry: 'Retry sending Mia to Google Meet?', old: 'Delete old playbooks?' };
+    launch: 'Send Mia to Google Meet?', retry: 'Retry sending Mia to Google Meet?', old: 'Delete old playbooks?',
+    password: 'Save recorded password?' };
   const label = { new: 'Create agent', existing: 'Add playbook', restore: 'Restore',
-    setup: 'Set up agent', launch: 'Send Mia', retry: 'Retry send', old: 'Delete' };
+    setup: 'Set up agent', launch: 'Send Mia', retry: 'Retry send', old: 'Delete', password: 'Save password' };
   const changes = {
     setup: 'Remove the old My browser walkthrough instructions from the system prompt and keep chat input enabled.',
     launch: shownLink(meetingLink ?? ''), retry: shownLink(meetingLink ?? ''),
-    old: `Deletes ${oldCount} ${oldCount === 1 ? 'playbook' : 'playbooks'} from an earlier version without a download.`
+    old: `Deletes ${oldCount} ${oldCount === 1 ? 'playbook' : 'playbooks'} from an earlier version without a download.`,
+    password: 'MeetStream stores this password under the login name. Saving can replace the password other agents use under the same name.'
   };
   byId('confirm-title').textContent = replacing ? 'Replace playbook on this agent?' : title[action];
   byId('confirm-agent').textContent = action === 'old' ? 'They are not saved anywhere else.' : action === 'new' ? `Create ${name} using ${agentLabel(template)} as the template.` :
-    meetingLink ? agentName : agentLabel(config);
+    action === 'password' ? `Login: ${passwordLogin}` : meetingLink ? agentName : agentLabel(config);
   byId('confirm-count').textContent = changes[action] ?? (action === 'new' ? 'Playbooks 0 → 1'
     : `${replacing ? `Replaces the saved ${replacing}. ` : ''}Playbooks ${before} → ${after}`);
   const toolWarning = toolCredentialsWarning(missingToolHeaders);
@@ -796,9 +798,9 @@ function confirmChange(action, { config, before, after, template, name, restores
     byId('confirm-count').textContent += ' Also removes the old My browser walkthrough instructions from the system prompt.';
   }
   if (removesRetiredLines) byId('confirm-count').textContent += ' Also removes the old pacing/recovery lines from the system prompt.';
-  if (passwordLogin) {
+  if (passwordLogin && action !== 'password') {
     const count = byId('confirm-count');
-    count.textContent = `${count.textContent.replace(/\.$/, '')}. Then opens the MeetStream dashboard to store the password for ${passwordLogin}.`;
+    count.textContent = `${count.textContent.replace(/\.$/, '')}. You can then review and confirm saving the password for ${passwordLogin}.`;
   }
   if (passwordWarning) byId('confirm-count').textContent += ` ${passwordWarning}`;
   byId('confirm-description').hidden = action !== 'restore';
@@ -907,6 +909,15 @@ async function finishSignInSave({ agentId, api, createdLogin, signIn }) {
       return;
     }
     if (held && nameUse === 'available') {
+      if (!await confirmChange('password', { passwordLogin: login })) {
+        showLoginFallback(login, 'Playbook saved. You can enter the password on the Logins tab.', agentId);
+        return;
+      }
+      const current = changed() ? {} : await readHeldPassword(recordingId);
+      if (changed() || !current.held) {
+        showLoginFallback(login, 'The recorded password is no longer available for this save. Type it on the Logins tab.', agentId);
+        return;
+      }
       byId('password-status').hidden = false;
       loginFollowup.hidden = false;
       await openLoginsForSave(login, agentId, recordingId);
