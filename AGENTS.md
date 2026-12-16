@@ -8,7 +8,7 @@ node extension/build.mjs     # copies src/core/ into extension/core/
 npm test                     # offline; prints "# fail 0" when green
 ```
 
-Node.js 20 or newer.
+Node.js 22.12 or newer.
 
 ## Where things live
 

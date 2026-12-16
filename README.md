@@ -2,11 +2,11 @@
 
 A browser extension that records a walkthrough in your browser once and saves it as a playbook that MIA, the MeetStream AI meeting agent, can show in a Google Meet call.
 
-[![CI](https://github.com/ThalhaAhamed/browser-playbook-recorder/actions/workflows/ci.yml/badge.svg)](https://github.com/ThalhaAhamed/browser-playbook-recorder/actions/workflows/ci.yml) ![Node.js 20+](https://img.shields.io/badge/Node.js-20%2B-339933) [![MIT license](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE) [![MeetStream](https://img.shields.io/badge/MeetStream-API-5755d9)](https://meetstream.ai)
+[![CI](https://github.com/ThalhaAhamed/browser-playbook-recorder/actions/workflows/ci.yml/badge.svg)](https://github.com/ThalhaAhamed/browser-playbook-recorder/actions/workflows/ci.yml) ![Node.js 22.12+](https://img.shields.io/badge/Node.js-22.12%2B-339933) [![MIT license](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE) [![MeetStream](https://img.shields.io/badge/MeetStream-API-5755d9)](https://meetstream.ai)
 
 ## Quick start: install the extension
 
-You need Git, Node.js 20 or newer, Chrome 116 or newer, and a MeetStream API key.
+You need Git, Node.js 22.12 or newer, Chrome 116 or newer, and a MeetStream API key.
 
 1. **Clone the repository.**
 
@@ -140,7 +140,7 @@ flowchart LR
 | Extension | Chrome Manifest V3: side panel, service worker, content scripts, `scripting`, `webNavigation` |
 | UI | Plain HTML, CSS and JavaScript modules. No framework or bundler. Geist font |
 | Shared logic | `src/core/`: recording-to-playbook conversion and validation, copied into the extension by `extension/build.mjs` |
-| CLI | Node.js 20+, with Puppeteer for headed or headless replay checks |
+| CLI | Node.js 22.12+, with Puppeteer for headed or headless replay checks |
 | Tests | `node:test`, with Puppeteer driving a real Chrome against local pages and mocked API responses |
 | Platform | MeetStream MIA API (agents, playbooks, bots) and Google Meet |
 | CI | GitHub Actions |

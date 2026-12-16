@@ -2,7 +2,7 @@
 
 ## Setup
 
-Use Node.js 20 or newer. From the repository root:
+Use Node.js 22.12 or newer. From the repository root:
 
 ```sh
 npm ci
