@@ -116,7 +116,7 @@ Export a recording from Chrome DevTools (**More tools → Recorder → Export �
 | `node src/cli.js save onboarding.json --agent YOUR_AGENT_CONFIG_ID` | Back up the agent, add the playbook, and verify it. |
 | `node src/cli.js restore backups/YOUR_AGENT_CONFIG_ID-TIMESTAMP.json` | Restore a backup. |
 
-Try it on the sample: `node src/cli.js convert examples/recorder.json --name demo --description "demo flow"`. `convert` never overwrites a file; pick a new `--out` name to convert again. The Recorder export can contain raw passwords, so treat it as sensitive. For a sign-in, create a login on the agent's Logins tab and pass its name to `convert` with `--login example-login`; `check` then reads that login's credentials from the environment. `npm start -- --help` lists the CLI commands.
+Try it on the sample: `node src/cli.js convert examples/recorder.json --name demo --description "demo flow"`. `convert` never overwrites a file; pick a new `--out` name to convert again. The Recorder export can contain raw passwords, so treat it as sensitive. For a sign-in, create a login on the agent's Logins tab and pass its name to `convert` with `--login example-login`. The export must contain consecutive username and password changes immediately followed by a sign-in click or Enter. `check` then reads that login's credentials from the environment. `npm start -- --help` lists the CLI commands.
 
 ## How it works
 
@@ -175,7 +175,7 @@ Tests are offline: `node:test` with Puppeteer driving a real Chrome against loca
 | The playbook name is rejected | Use 1 to 40 lowercase letters, digits, `-` or `_`, starting with a letter or digit, for example `billing-demo`. |
 | "Filled in, but the save could not be confirmed" | Open the agent's Logins tab. If the login does not show a saved password, click **Save password**. |
 | Preview is refused in a meeting tab | Switch to a website tab. Preview never runs inside a Google Meet, Zoom or Teams meeting tab. |
-| The Record tab says playbooks from an earlier version can't run in MIA's browser | Click **Download playbooks (JSON)** to save them as a file. The extension uses Chrome's `downloads` permission to offer **Remove** once the download completes. A cancelled or interrupted download keeps the playbooks so you can try again. Old API keys and passwords are deleted on update and never exported. |
+| The Record tab says playbooks from an earlier version can't run in MIA's browser | Click **Download playbooks (JSON)** to save them as a file. The extension uses Chrome's `downloads` permission to offer **Remove** once the download completes. A cancelled or interrupted download keeps the playbooks so you can try again. Review the JSON before sharing it and store it securely. Older playbook steps may contain credentials entered in fields the recorder did not recognize as sensitive. |
 | Something broke after you updated the code | Run `npm run build`, click the reload icon on the extension in `chrome://extensions`, and reload your open tabs. |
 
 ## Related

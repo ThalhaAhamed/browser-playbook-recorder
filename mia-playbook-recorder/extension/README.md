@@ -17,7 +17,7 @@ A link that opens a new tab (`target="_blank"`, Ctrl-click, Command-click or mid
 ## Files
 
 - `background.js`: service worker. Owns recording state, the Preview runner and the credential hand-off, and deletes stored data of removed features on update (`lib/retired-data.js`). Stored playbooks from earlier versions stay until the user downloads them as JSON from the Record tab notice and removes them, or deletes them without downloading. Every message checks its sender (side panel, tab main frame, or the MeetStream dashboard origin).
-- The extension uses the Chrome `downloads` permission to save the old-playbook JSON and check whether that export completed before offering **Remove**. A cancelled or interrupted download keeps the playbooks available to export again.
+- The extension uses the Chrome `downloads` permission to save the old-playbook JSON and check whether that export completed before offering **Remove**. A cancelled or interrupted download keeps the playbooks available to export again. Old playbook steps may contain credentials entered in fields the recorder did not recognize as sensitive. Review and protect the exported file.
 - `content.js`: injected into the recorded tab. Turns user events into steps with `lib/recorder.js`.
 - `panel.html`, `panel.js`: the side panel. `options.html`, `options.js`: the API key page.
 - `prefill.js`: injected into the agent's Logins tab to fill the password after the user confirms.
@@ -35,7 +35,7 @@ A link that opens a new tab (`target="_blank"`, Ctrl-click, Command-click or mid
 - While recording, the sign-in password and the username typed before it go to the background worker over a port and stay in `chrome.storage.session` for at most 10 minutes, for the Logins-tab fill. The password never enters the recording, local storage, logs or API requests. A normal username field is recorded as an ordinary typing step, like any other field.
 - They are cleared on Stop (unless a complete username and password pair was captured), after the Logins-tab fill, on **Discard recording**, when a new recording starts, when a playbook without a login step is saved, and on expiry.
 - A stopped recording with a sign-in shows a **Sign-in detected** card and defaults the Login dropdown to an existing agent login for that domain, or to **New login…** named from the site. The dropdown stays editable, including **No login**.
-- One save can also store the password. The confirmation previews whether the save will add a login, and the panel uses the verified save result to decide whether to start `login.open`. If the fresh agent configuration already has that login name, it keeps its stored password and the panel offers **Open Logins tab** for manual entry. Cancel or a failed save opens nothing.
+- One save can also store the password. The panel requires the confirmed save to add the login and checks fresh agent data before confirmation and after the write for other agents that use the same name. If the target already has that login, another agent uses the name, or the account check fails, the panel keeps the password back and offers **Open Logins tab**. Cancel or a failed save opens nothing.
 - When no password can be handed over (expired, never captured, or an existing login was chosen), the panel shows a single **Open Logins tab to save password for <name>** button with the reason instead of opening anything.
 - `prefill.js` clicks **Save password** only when exactly one eligible button is bound to the filled fields. Otherwise it asks the user to click it.
 
