@@ -5,18 +5,28 @@ import { validatePlaybook, webUrl } from './core/playbook.js';
 import { assertOutsideMeeting, cancelledOrFailed, isMeetingPage, navigationStop, pageActionInFlight, recentPageAction,
   previewPause, replay } from './lib/runner.js';
 import { keySetting } from './lib/save-browser.js';
-import { removeRetiredData } from './lib/retired-data.js';
+import { removeRetiredData, retiredCleanupRetry, retiredCleanupStatus } from './lib/retired-data.js';
 
 const panel = chrome.runtime.getURL('panel.html');
 const storage = chrome.storage.session;
 chrome.storage.local.setAccessLevel({ accessLevel: 'TRUSTED_CONTEXTS' }).catch(() => {});
 chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true }).catch(() => {});
-const cleanUp = () => void removeRetiredData({ local: chrome.storage.local, session: chrome.storage.session,
-  alarms: chrome.alarms, indexedDB }).catch(() => {});
+let cleanupJob;
+function cleanUp() {
+  if (cleanupJob) return;
+  cleanupJob = removeRetiredData({ local: chrome.storage.local, session: storage,
+    alarms: chrome.alarms, indexedDB: globalThis.indexedDB }).then(complete => Promise.allSettled([
+    storage.set({ [retiredCleanupStatus]: complete ? 'complete' : 'incomplete' }),
+    complete ? chrome.alarms.clear(retiredCleanupRetry) : chrome.alarms.create(retiredCleanupRetry, { delayInMinutes: 1 })
+  ])).finally(() => { cleanupJob = undefined; });
+}
 chrome.runtime.onInstalled.addListener(({ reason }) => {
-  if (reason === 'update') cleanUp();
+  if (reason === 'update' || reason === 'install') cleanUp();
 });
 chrome.runtime.onStartup.addListener(cleanUp);
+storage.get(retiredCleanupStatus).then(stored => {
+  if (stored[retiredCleanupStatus] !== 'complete') cleanUp();
+}, cleanUp);
 
 let queue = Promise.resolve();
 function enqueue(action) {
@@ -431,6 +441,7 @@ chrome.runtime.onConnect.addListener(port => {
 
 chrome.alarms.onAlarm.addListener(alarm => {
   if (alarm.name === expiryAlarm) enqueue(forgetCredential).catch(() => {});
+  if (alarm.name === retiredCleanupRetry) cleanUp();
 });
 // A restarted worker may have missed the alarm; expired values are removed on read too.
 storage.get(credentialKey).then(value => {

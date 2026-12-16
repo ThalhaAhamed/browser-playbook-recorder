@@ -1,5 +1,6 @@
 import { followFocusOutline, highlightSetting } from './lib/focus-outline.js';
 import { keySetting, miaClient } from './lib/save-browser.js';
+import { retiredCleanupStatus } from './lib/retired-data.js';
 
 const highlightSwitch = document.querySelector('#orange-highlight');
 followFocusOutline(on => highlightSwitch.setAttribute('aria-checked', String(on)));
@@ -10,6 +11,19 @@ const input = document.querySelector('#key');
 const stored = document.querySelector('#stored');
 const status = document.querySelector('#status');
 const test = document.querySelector('#test');
+const cleanupStatus = document.querySelector('#retired-cleanup-status');
+function renderCleanupStatus(state) {
+  cleanupStatus.textContent = state === 'complete' ? 'Retired settings and credentials have been cleared.'
+    : state === 'incomplete' ? 'Retired-data cleanup is incomplete. Chrome will retry.'
+      : 'Checking for retired settings and credentials…';
+}
+
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area === 'session' && changes[retiredCleanupStatus]) renderCleanupStatus(changes[retiredCleanupStatus].newValue);
+});
+renderCleanupStatus();
+chrome.storage.session.get(retiredCleanupStatus).then(stored => renderCleanupStatus(stored[retiredCleanupStatus]),
+  () => { cleanupStatus.textContent = 'Could not verify retired-data cleanup.'; });
 
 function setStatus(message, state) {
   status.textContent = message;

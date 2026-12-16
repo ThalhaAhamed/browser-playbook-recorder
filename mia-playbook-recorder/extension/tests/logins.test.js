@@ -7,6 +7,7 @@ import { credentialKey, keepCredential, newLoginFor, takeCredential } from '../l
 import { makeStep } from '../lib/recorder.js';
 import { convertForReview } from '../lib/review.js';
 import { createAgentWithPlaybook, miaClient, savePlaybook } from '../lib/save-browser.js';
+import { retiredCleanupRetry, retiredCleanupStatus } from '../lib/retired-data.js';
 
 const username = 'demo.user@example.com';
 const password = 'Fixture-Pa55word!';
@@ -125,6 +126,10 @@ const on = name => ({ addListener: fn => { (listeners[name] ??= []).push(fn); },
   listeners[name] = listeners[name].filter(item => item !== fn);
 } });
 const alarms = new Set();
+globalThis.indexedDB = {
+  databases: async () => [],
+  deleteDatabase() { const request = {}; queueMicrotask(() => request.onsuccess()); return request; }
+};
 globalThis.chrome = {
   runtime: { getURL: path => `chrome-extension://test/${path}`, onMessage: on('message'), onConnect: on('connect'), onInstalled: on('installed'),
     onStartup: on('startup') },
@@ -144,6 +149,27 @@ globalThis.chrome = {
   alarms: { create: async name => { alarms.add(name); }, clear: async name => alarms.delete(name), onAlarm: on('alarm') }
 };
 await import('../background.js');
+
+test('a worker retries unverified retired-data cleanup on its alarm', async t => {
+  await new Promise(resolve => setImmediate(resolve));
+  await local.set({ passwordVault: 'old' });
+  const remove = local.remove;
+  const blocked = t.mock.method(local, 'remove', async keys => {
+    if (keys.includes('passwordVault')) throw new Error('remove failed');
+    return remove(keys);
+  });
+  listeners.startup[0]();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(session.values[retiredCleanupStatus], 'incomplete');
+  assert.equal(alarms.has(retiredCleanupRetry), true);
+  assert.equal(local.values.passwordVault, 'old');
+  blocked.mock.restore();
+  listeners.alarm[0]({ name: retiredCleanupRetry });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(local.values.passwordVault, undefined);
+  assert.equal(session.values[retiredCleanupStatus], 'complete');
+  assert.equal(alarms.has(retiredCleanupRetry), false);
+});
 
 const send = (message, sender) => new Promise(resolve => {
   const result = listeners.message[0](message, sender, resolve);
@@ -357,7 +383,7 @@ test('a kept pair is cleared by Discard recording, a new recording, save without
   await recordSignIn();
   await send({ kind: 'recorder.stop' }, fromPanel);
   await discard();
-  assert.deepEqual(Object.keys(session.values), [], 'Discard recording');
+  assert.deepEqual(Object.keys(session.values).filter(key => key !== retiredCleanupStatus), [], 'Discard recording');
 
   await recordSignIn();
   await send({ kind: 'recorder.stop' }, fromPanel);

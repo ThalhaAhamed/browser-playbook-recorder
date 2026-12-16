@@ -16,7 +16,7 @@ Then open `chrome://extensions`, turn on **Developer mode**, click **Load unpack
 - **Record:** captures clicks, typing, page navigation, scrolling and a few keys (Enter, Tab, Escape and shortcuts) in one browser tab, and turns them into playbook steps you can edit, delete or reorder.
 - **Preview:** replays the unsaved steps in a new tab of your own browser. Nothing is sent to MeetStream.
 - **Save:** adds the playbook to an existing agent (backed up first, with **Restore last backup**) or creates a new agent from a template agent.
-- **Save password to agent:** if you signed in while recording, opens the agent's Logins tab after the save and fills the password in.
+- **Save password to agent:** after the playbook is saved, review and separately approve storing an eligible captured password on the agent's Logins tab.
 - **Run with Mia:** sends the agent to a Google Meet call as a bot and tells you what to ask her.
 
 A Node.js CLI in `src/` converts a Chrome DevTools Recorder export into a playbook, replays it in Chrome, and saves or restores it.
@@ -39,7 +39,7 @@ A Node.js CLI in `src/` converts a Chrome DevTools Recorder export into a playbo
 
 The extension keeps the key only in Chrome's local extension storage and does not read `.env`. **Options** > **Appearance** > **Orange highlight** (on by default) turns the orange focus ring on the extension's own buttons and fields on or off.
 
-Updating from an older version deletes the stored data of removed features, and checks again at each browser start in case a step failed: presenting settings, remembered passwords and their encrypted store, AI fallback settings and keys, meeting listening state, and Send Mia records for Zoom and Teams meetings. Stored My Browser playbooks stay until you download them from the Record tab notice and remove them, or delete them without downloading.
+Updating from an older version removes retired presenting and AI fallback settings, saved credentials and their encrypted store, meeting listening state, and Send Mia records for Zoom and Teams. Check **Options** for the cleanup status. If cleanup cannot be verified, the extension retries in the background. Stored My Browser playbooks stay until you download them from the Record tab notice and remove them, or delete them without downloading.
 
 ## Environment variables
 
@@ -84,7 +84,7 @@ Saving a playbook or setting up the agent for MIA's browser also removes the ins
 
 ### Save password to agent
 
-If you signed in while recording, a **Sign-in detected** card names the site and picks the Login: an existing login on the agent whose allowed domains include that site, otherwise **New login…** with a name taken from the site. The dropdown stays, so you can choose another login or **No login**. Save the playbook once. When the captured password is still held and the save creates a new login, the extension opens the agent's Logins tab after the save and fills the password in:
+If you signed in while recording, a **Sign-in detected** card names the site and picks the Login: an existing login on the agent whose allowed domains include that site, otherwise **New login…** with a name taken from the site. The dropdown stays, so you can choose another login or **No login**. After the playbook is saved, **Save recorded password?** lets you approve password storage for an eligible new login. MeetStream stores passwords by login name. Confirm only if saving under that name is safe for every agent that uses it. After approval, the extension opens the agent's Logins tab and fills the password in.
 
 | Message | What it means |
 | --- | --- |
@@ -93,7 +93,7 @@ If you signed in while recording, a **Sign-in detected** card names the site and
 | Filled in, but the save could not be confirmed. Check the Logins tab. | If the login card does not show the password as saved, click **Save password**. |
 | Type the password on the Logins tab. | The fields could not be filled. Type the password and click **Save password**. |
 
-If no password can be handed over (it expired after 10 minutes, was never captured, or you chose a login that already exists on the agent, whose stored password is never overwritten unasked), nothing opens on its own. The panel shows **Open Logins tab to save password for <name>** with a line saying why.
+The panel offers **Open Logins tab to save password for <name>** for manual entry if you cancel password approval, the capture is missing or expired, the login name is in use, or the extension cannot check whether another agent uses it.
 
 ### Run with Mia in Google Meet
 
@@ -140,7 +140,8 @@ What it saves blank: passwords, one-time codes, PINs and card codes, when the re
 | `scripting` | Injects the recorder into the recorded tab, runs Preview steps, and fills the password on the agent's Logins tab. |
 | `webNavigation` | Follows page loads and frames while recording and during Preview. |
 | `sidePanel` | Shows the side panel. |
-| `alarms` | Clears a captured sign-in password after 10 minutes, even if the service worker was stopped. |
+| `alarms` | Clears a captured sign-in password after 10 minutes and retries incomplete retired-data cleanup. |
+| `downloads` | Saves the legacy playbook JSON and checks when the download completes before offering **Remove**. |
 | Host access to all sites | Record and preview on any website, read tab addresses to find the Google Meet tab and keep Preview out of meeting tabs, and reach the MeetStream API. |
 
 Project layout: `extension/` the extension (developer notes in [extension/README.md](extension/README.md)), `src/core/` shared conversion, validation and playbook merge code, `src/` the CLI, Chrome replay and API client, `tests/` and `extension/tests/` offline tests, `fixtures/` and `examples/` sample recordings.

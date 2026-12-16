@@ -3830,6 +3830,20 @@ async function oldPlaybooksPanel(t, stored) {
   await panel.waitForSelector('#record', { visible: true });
   return panel;
 }
+
+test('Options reports verified retired-data cleanup and updates when a retry succeeds', { timeout: 45_000 }, async t => {
+  const loaded = await launchExtension(t);
+  if (!loaded) return;
+  const page = await loaded.browser.newPage();
+  await page.goto(`chrome-extension://${loaded.extensionId}/options.html`);
+  const status = '#retired-cleanup-status';
+  const verified = 'Retired settings and credentials have been cleared.';
+  await waitPanelText(page, status, verified);
+  await page.evaluate(() => chrome.storage.session.set({ retiredCleanupStatus: 'incomplete' }));
+  await waitPanelText(page, status, 'Retired-data cleanup is incomplete. Chrome will retry.');
+  await page.evaluate(() => chrome.storage.session.set({ retiredCleanupStatus: 'complete' }));
+  await waitPanelText(page, status, verified);
+});
 const oldPlaybooksStored = panel => panel.evaluate(async () => (await chrome.storage.local.get('localPlaybookRoutes')).localPlaybookRoutes);
 const oldPlaybooks = [{ name: 'old-route', description: 'Two tabs', steps: [{ action: 'click', selector: '#go' }] },
   { name: 'second-route', description: '', steps: [] }];
