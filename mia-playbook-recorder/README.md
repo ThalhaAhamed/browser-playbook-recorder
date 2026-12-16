@@ -78,6 +78,8 @@ A click on a video timeline (recorded as a time such as "0:39") jumps the video 
 
 Saving under the same name to the same agent shows **Replace playbook on agent**, and **Restore last backup** undoes it. If the dialog lists tools, those tools are copied without their saved credentials; re-enter them in the MeetStream dashboard. If a page script opened a new tab whose page is unknown, the click is kept with the warning "This link opened a new tab. MIA's browser has one tab; re-record it so it opens in the same tab."
 
+**Writing good playbooks:** keep each playbook to one topic and a few steps, and name it after the topic, for example `pricing`. Write the **Description** as when to run it, for example "Run when someone asks about pricing: opens Pricing and clicks Compare plans." Mia runs a playbook's steps back to back, and the conversation between requests sets the pace. The panel no longer adds Say steps; saved playbooks that have them keep working.
+
 Saving a playbook or setting up the agent for MIA's browser also removes the instructions earlier versions added to the agent's system prompt (for your own browser, and for pacing and recovery). The rest of the prompt stays the same, and the confirmation says so.
 
 ### Save password to agent
@@ -148,7 +150,6 @@ Tests are offline: `node:test` with Puppeteer driving a real Chrome against loca
 ## Limitations
 
 - **One tab.** MIA's browser has one tab, so only the tab where you clicked **Record** is recorded. A link that opens a new tab (`target="_blank"`, Ctrl-click, Command-click or middle-click) is saved as opening its page in the same tab.
-- **No step pacing.** MIA ignores `step_delay_ms` and rejects per-step delay fields, and neither a prompt-based pause nor a wait step slowed her down in live tests, so the panel has no pacing setting. The Preview pause applies to Preview only. The panel no longer adds Say steps; saved playbooks that have them keep working.
 - **Google Meet only.** MeetStream's screen tool supports only Google Meet, so a Zoom or Teams link shows "MIA's browser joins Google Meet only."
 - Asking Mia by voice is untested.
 - Replay does not pause for one-time codes. Those steps are skipped, so enter the code yourself.
