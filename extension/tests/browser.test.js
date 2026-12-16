@@ -217,8 +217,9 @@ test('Chrome loads the unpacked extension and records a single tab across naviga
   await waitPanelText(panel, '#password-status', 'Opened the Logins tab.');
   assert.equal(await panel.$eval('#confirm', dialog => dialog.open), false, 'the fallback opens without a dialog');
   assert.equal((await panel.evaluate(() => globalThis.loginOpens)).length, 1);
-  assert.deepEqual(Object.keys((await panel.evaluate(() => globalThis.loginOpens))[0]).sort(),
-    ['agentId', 'kind', 'name']);
+  // The playbook was saved as a new agent, so its Logins tab is the created agent's, not the template's.
+  assert.deepEqual(await panel.evaluate(() => globalThis.loginOpens.map(({ kind, name, agentId }) => ({ kind, name, agentId }))),
+    [{ kind: 'login.open', name: 'local-test-login', agentId: 'created-agent' }]);
   await panel.click('#show-run');
   await panel.select('#run-agent', 'old-setup-agent');
   await panel.waitForSelector('#setup-run-agent:enabled', { ...poll, visible: true });
@@ -280,19 +281,25 @@ async function openSignInPanel(t, credential) {
   await panel.evaluateOnNewDocument(() => {
     globalThis.agentWrites = [];
     globalThis.failWrite = false;
-    const agent = { AgentConfigID: 'sign-in-agent', AgentName: 'Sign-in agent', UpdatedAt: 'initial',
-      Model: { provider: 'openai', model: 'fixture' },
-      Agent: { logins: [{ name: 'other-login', allowed_domains: ['elsewhere.test'] }], playbooks: [] } };
+    const agents = [{ AgentConfigID: 'sign-in-agent', AgentName: 'Sign-in agent', UpdatedAt: 'initial',
+      Mode: 'pipeline', Model: { provider: 'openai', model: 'fixture' },
+      Agent: { logins: [{ name: 'other-login', allowed_domains: ['elsewhere.test'] }], playbooks: [] } }];
     globalThis.fetch = async (url, request) => {
       if (url !== 'https://api.meetstream.ai/api/v1/mia') throw new Error('Unexpected fixture request.');
-      if (request.method === 'GET') return Response.json({ agent_configs: [agent] });
+      if (request.method === 'GET') return Response.json({ agent_configs: agents });
       const body = JSON.parse(request.body);
-      if (request.method !== 'PUT' || body.agent_config_id !== agent.AgentConfigID) {
+      if (request.method === 'POST') {
+        globalThis.agentWrites.push(body);
+        agents.push({ AgentConfigID: 'created-agent', AgentName: body.agent_name, UpdatedAt: 'created',
+          Mode: body.mode, Model: body.model, Agent: body.agent });
+        return Response.json({ agent_config_id: 'created-agent' });
+      }
+      if (request.method !== 'PUT' || body.agent_config_id !== agents[0].AgentConfigID) {
         throw new Error('Unexpected fixture write.');
       }
       if (globalThis.failWrite) throw new Error('Fixture write failed.');
-      agent.Agent = body.agent;
-      agent.UpdatedAt = 'saved';
+      agents[0].Agent = body.agent;
+      agents[0].UpdatedAt = 'saved';
       globalThis.agentWrites.push(body);
       return new Response(null, { status: 200 });
     };
@@ -405,9 +412,19 @@ test('offers the Logins tab when no recorded password can be handed over', { tim
   const { panel } = run;
   await panel.evaluate(() => {
     globalThis.loginOpens = [];
+    globalThis.sessionReads = [];
+    globalThis.messageKinds = [];
+    const get = chrome.storage.session.get.bind(chrome.storage.session);
+    chrome.storage.session.get = (...args) => {
+      globalThis.sessionReads.push(JSON.stringify(args[0] ?? null));
+      return get(...args);
+    };
     const sendMessage = chrome.runtime.sendMessage.bind(chrome.runtime);
-    chrome.runtime.sendMessage = message => message.kind === 'login.open'
-      ? (globalThis.loginOpens.push(message), Promise.resolve({ ok: true })) : sendMessage(message);
+    chrome.runtime.sendMessage = message => {
+      globalThis.messageKinds.push(message.kind);
+      return message.kind === 'login.open'
+        ? (globalThis.loginOpens.push(message), Promise.resolve({ ok: true })) : sendMessage(message);
+    };
   });
   const save = async () => {
     await panel.waitForSelector('#save:enabled', { ...storedStep, visible: true });
@@ -433,8 +450,8 @@ test('offers the Logins tab when no recorded password can be handed over', { tim
   await waitPanelText(panel, '#password-status', 'Opened the Logins tab.');
   assert.equal(await panel.$eval('#confirm', dialog => dialog.open), false, 'the fallback opens without a dialog');
   assert.equal((await panel.evaluate(() => globalThis.loginOpens)).length, 1);
-  assert.deepEqual(Object.keys((await panel.evaluate(() => globalThis.loginOpens))[0]).sort(),
-    ['agentId', 'kind', 'name']);
+  assert.deepEqual(await panel.evaluate(() => globalThis.loginOpens.map(({ kind, name, agentId }) => ({ kind, name, agentId }))),
+    [{ kind: 'login.open', name: 'example-test', agentId: 'sign-in-agent' }]);
 
   // A capture that was never held falls back the same way.
   await panel.evaluate(() => chrome.storage.session.remove('pendingCredential'));
@@ -443,7 +460,49 @@ test('offers the Logins tab when no recorded password can be handed over', { tim
   assert.equal(await panel.$eval('#open-logins', button => button.textContent),
     'Open Logins tab to save password for example-test');
   assert.equal((await panel.evaluate(() => globalThis.loginOpens)).length, 1);
+
+  // The captured password never enters the panel: it asks the worker only whether one is still held.
+  assert.deepEqual((await panel.evaluate(() => globalThis.sessionReads)).filter(read => read.includes('pendingCredential')), []);
+  assert.ok((await panel.evaluate(() => globalThis.messageKinds)).includes('login.held'));
+  const panelSource = await readFile(new URL('../panel.js', import.meta.url), 'utf8');
+  assert(!panelSource.includes('pendingCredential'), 'only the background worker names the captured password');
 });
+
+test('opens the saved agent’s Logins tab when a new agent was created without a usable password',
+  { timeout: 45_000 }, async t => {
+    const run = await openSignInPanel(t, heldCredential(Date.now() - 60_000));
+    if (!run) return;
+    const { panel, writes } = run;
+    // Saving as a new agent copies the login from the template the save started from.
+    await panel.select('#destination', 'new');
+    await panel.type('#agent-name', 'Sign-in copy');
+    await panel.evaluate(() => {
+      globalThis.loginOpens = [];
+      const sendMessage = chrome.runtime.sendMessage.bind(chrome.runtime);
+      chrome.runtime.sendMessage = message => message.kind === 'login.open'
+        ? (globalThis.loginOpens.push(message), Promise.resolve({ ok: true })) : sendMessage(message);
+    });
+    await panel.waitForSelector('#save:enabled', { ...storedStep, visible: true });
+    await panel.click('#save');
+    await panel.waitForSelector('#confirm[open]', storedStep);
+    assert.equal(await panel.$eval('#confirm-title', title => title.textContent), 'Create a new agent?');
+    assert(!(await panel.$eval('#confirm-count', node => node.textContent)).includes('Then opens the MeetStream dashboard'));
+    await panel.click('#confirm-action');
+    await panel.waitForFunction(() => document.querySelector('#save-status').dataset.state === 'success', storedStep);
+    assert.equal((await writes()).length, 1, 'the new agent was created');
+    await panel.waitForSelector('#open-logins:not([hidden])', storedStep);
+    assert.equal(await panel.$eval('#open-logins', button => button.textContent),
+      'Open Logins tab to save password for example-test');
+    await waitPanelText(panel, '#open-logins-why',
+      'The recorded password expired after 10 minutes. Type it on the Logins tab.');
+    assert.deepEqual(await panel.evaluate(() => globalThis.loginOpens), []);
+    await panel.click('#open-logins');
+    await waitPanelText(panel, '#password-status', 'Opened the Logins tab.');
+    // The saved agent, not the template agent the save started from.
+    assert.equal(await panel.$eval('#agent', select => select.value), 'sign-in-agent');
+    assert.deepEqual(await panel.evaluate(() => globalThis.loginOpens.map(({ kind, name, agentId }) => ({ kind, name, agentId }))),
+      [{ kind: 'login.open', name: 'example-test', agentId: 'created-agent' }]);
+  });
 
 for (const [group, placement] of [['form', 'outside'], ['section', 'outside'], ['section', 'inside']]) {
   test(`a newsletter email ${placement} the sign-in ${group} leaves the capture unpaired`, { timeout: 45_000 }, async t => {

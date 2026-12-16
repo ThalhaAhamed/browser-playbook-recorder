@@ -221,6 +221,14 @@ async function forgetCredential() {
   await chrome.alarms.clear(expiryAlarm).catch(() => {});
 }
 
+// The panel asks only whether a captured password is still reachable; the value never leaves this worker.
+async function heldCredential(recordingId) {
+  const held = (await storage.get(credentialKey))[credentialKey];
+  if (!held || !recordingId || held.recordingId !== recordingId) return { held: false, expired: false };
+  const expired = !(held.expiresAt > Date.now());
+  return { held: Boolean(held.password) && !expired, expired };
+}
+
 async function discard() {
   const recording = await getRecording();
   if (recording?.active) await stop(recording);
@@ -362,7 +370,8 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
     }).then(reply, () => reply({}));
     return true;
   }
-  if ((!fromPanel || !['recorder.start', 'recorder.stop', 'recorder.discard', 'login.open', 'login.forget'].includes(message.kind)) &&
+  if ((!fromPanel || !['recorder.start', 'recorder.stop', 'recorder.discard', 'login.open', 'login.forget',
+    'login.held'].includes(message.kind)) &&
       (!fromTab || !['recorder.step', 'recorder.secret'].includes(message.kind))) return;
 
   if (fromPanel && ['recorder.stop', 'recorder.discard'].includes(message.kind)) {
@@ -373,6 +382,7 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
     if (message.kind === 'recorder.start') return start();
     if (message.kind === 'recorder.discard') return discard();
     if (message.kind === 'login.forget') return forgetCredential();
+    if (message.kind === 'login.held') return heldCredential(message.recordingId);
     if (message.kind === 'login.open') return;
     const recording = await getRecording();
     if (!recording?.active) return;
@@ -386,8 +396,8 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
       if (message.step?.type === 'click') lastClickAt = Date.now();
     }
     await store(recording);
-  }).then(() => message.kind === 'login.open' ? openLogins(message) : undefined)
-    .then(() => reply({ ok: true }), error => reply({ error: error.message }));
+  }).then(result => message.kind === 'login.open' ? openLogins(message) : result)
+    .then(result => reply(message.kind === 'login.held' ? result : { ok: true }), error => reply({ error: error.message }));
   return true;
 });
 

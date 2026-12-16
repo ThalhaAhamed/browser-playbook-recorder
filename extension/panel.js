@@ -809,12 +809,12 @@ function confirmChange(action, { config, before, after, template, name, restores
   });
 }
 
-// A captured password stays in session storage only until it is handed over or expires.
-function readHeldPassword() {
-  return chrome.storage.session.get('pendingCredential').then(({ pendingCredential: held }) => {
-    if (!held || held.recordingId !== recording?.id) return { held: false, expired: false };
-    return { held: Boolean(held.password) && held.expiresAt > Date.now(), expired: !(held.expiresAt > Date.now()) };
-  });
+// Only the worker holds the captured password; the panel learns whether it can still be handed over.
+async function readHeldPassword() {
+  const recordingId = recording?.id;
+  if (!recordingId) return { held: false, expired: false };
+  const result = await chrome.runtime.sendMessage({ kind: 'login.held', recordingId }).catch(() => null);
+  return { held: result?.held === true, expired: result?.expired === true };
 }
 
 function resetLoginFollowup() {
@@ -826,14 +826,17 @@ function resetLoginFollowup() {
   open.hidden = true;
   open.disabled = false;
   delete open.dataset.loginName;
+  delete open.dataset.agentId;
   byId('open-logins-why').hidden = true;
   byId('open-logins-why').textContent = '';
 }
 
-function showLoginFallback(name, why) {
+// The fallback belongs to the agent the playbook was saved to, which is not always the chosen one.
+function showLoginFallback(name, why, agentId) {
   const open = byId('open-logins');
   open.textContent = `Open Logins tab to save password for ${name}`;
   open.dataset.loginName = name;
+  open.dataset.agentId = agentId;
   open.hidden = false;
   open.disabled = false;
   byId('open-logins-why').textContent = why;
@@ -876,13 +879,13 @@ async function finishSignInSave({ agentId, login, chosen, playbook }) {
       return;
     }
     showLoginFallback(login, expired ? 'The recorded password expired after 10 minutes. Type it on the Logins tab.'
-      : 'The recorded password was not captured. Type it on the Logins tab.');
+      : 'The recorded password was not captured. Type it on the Logins tab.', agentId);
     return;
   }
   // An existing login already has its own saved password, so the recording never overwrites it unasked.
   showLoginFallback(login, held
     ? 'This login is already on the agent. Type the password on the Logins tab to replace the stored one.'
-    : 'The recorded password was not captured. Type it on the Logins tab.');
+    : 'The recorded password was not captured. Type it on the Logins tab.', agentId);
 }
 
 function finishPasswordSave(message, state = 'neutral') {
@@ -1156,11 +1159,12 @@ chrome.runtime.onMessage.addListener(message => {
       'Filled in, but the save could not be confirmed. Check the Logins tab.' : 'Type the password on the Logins tab.';
   finishPasswordSave(text, message.saved ? 'success' : 'neutral');
 });
-// The fallback opens the Logins tab for typing; it never hands over the recorded password.
+// The fallback opens the saved agent's Logins tab for typing; it never hands over the recorded password.
 byId('open-logins').addEventListener('click', async () => {
   const open = byId('open-logins');
   const name = open.dataset.loginName;
-  const agentId = selectAgent.value;
+  // The saved agent, which differs from the chosen one when the save created a new agent.
+  const agentId = open.dataset.agentId;
   if (!name || !agentId || passwordSavePending()) return;
   open.disabled = true;
   const result = await chrome.runtime.sendMessage({ kind: 'login.open', name, agentId }).catch(() => null);
