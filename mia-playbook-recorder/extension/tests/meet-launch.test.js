@@ -11,7 +11,9 @@ test('Zoom and Teams links get the Google Meet only error', () => {
     assert.throws(() => resolveMeeting({ kind: 'link', value }, []), { message: meetOnly }, value);
   }
   assert.throws(() => resolveMeeting({ kind: 'link', value: 'https://example.test/j/1' }, []), /google meet link with a meeting code/i);
-  assert.throws(() => resolveMeeting({ kind: 'open' }, [{ url: 'https://zoom.us/j/87150426398' }]), /open a google meet tab/i);
+  assert.throws(() => resolveMeeting({ kind: 'open' }, [{ url: 'https://zoom.us/j/87150426398' }]), /Open a Google Meet tab or paste its link\. .*Site access.*paste the link/);
+  // A Meet tab whose address Chrome hides (no site access) looks the same and gets the same advice.
+  assert.throws(() => resolveMeeting({ kind: 'open' }, [{ title: 'Meet' }]), /allow this extension on meet\.google\.com/);
 });
 
 test('Preview treats Meet, Zoom and Teams meeting pages as meetings', () => {

@@ -34,7 +34,11 @@ export function resolveMeeting(source, tabs) {
     const code = meetingTabCode(tab);
     if (code && !links.has(code)) links.set(code, parseMeeting(tab.url).link);
   }
-  if (!links.size) throw new Error('Open a Google Meet tab or paste its link.');
+  // Without site access to meet.google.com Chrome hides Meet tab addresses, so an open meeting can look missing.
+  if (!links.size) {
+    throw new Error('Open a Google Meet tab or paste its link. If a Meet tab is already open, allow this ' +
+      'extension on meet.google.com (Site access in chrome://extensions), or paste the link.');
+  }
   if (links.size > 1) throw new Error('Multiple meetings are open. Paste the link for the meeting you want.');
   return [...links.values()][0];
 }
