@@ -63,6 +63,8 @@ export async function replay(run, signal, publish) {
   let progress = run.progress;
   const state = (status, message) => ({ status, message });
   try {
+    // Continue after a sign-in step keeps the pause that step would have had before the next one.
+    if (run.pauseFirst && pause) await wait(pause * 1_000, signal);
     for (let index = run.index; index < total; index++) {
       signal.throwIfAborted();
       const step = playbook.steps[index];
@@ -72,7 +74,8 @@ export async function replay(run, signal, publish) {
       const next = ['login', 'key'].includes(step.type) ? playbook.steps[index + 1] ?? null : null;
       if (await replayStep(tabId, step, next, signal) === 'pause') {
         signal.throwIfAborted();
-        return { ...state('paused', loginPrompt), resume: { tabId, playbook, index: index + 1, progress, pause } };
+        return { ...state('paused', loginPrompt),
+          resume: { tabId, playbook, index: index + 1, progress, pause, pauseFirst: index < total - 1 } };
       }
       // The pause sits between steps, outside each step's timeout; Stop ends it at once.
       if (pause && index < total - 1) await wait(pause * 1_000, signal);
