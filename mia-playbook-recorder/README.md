@@ -39,7 +39,7 @@ A Node.js CLI in `src/` converts a Chrome DevTools Recorder export into a playbo
 
 The extension keeps the key only in Chrome's local extension storage and does not read `.env`. **Options** > **Appearance** > **Orange highlight** (on by default) turns the orange focus ring on the extension's own buttons and fields on or off.
 
-Updating from an older version deletes the stored data of removed features once: presenting settings, remembered passwords and their encrypted store, AI fallback settings and keys, meeting listening state, and Send Mia records for Zoom and Teams meetings. Stored My Browser playbooks stay until you download them from the Record tab notice and remove them, or delete them without downloading.
+Updating from an older version deletes the stored data of removed features, and checks again at each browser start in case a step failed: presenting settings, remembered passwords and their encrypted store, AI fallback settings and keys, meeting listening state, and Send Mia records for Zoom and Teams meetings. Stored My Browser playbooks stay until you download them from the Record tab notice and remove them, or delete them without downloading.
 
 ## Environment variables
 

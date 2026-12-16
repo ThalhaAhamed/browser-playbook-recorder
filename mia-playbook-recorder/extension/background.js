@@ -11,11 +11,12 @@ const panel = chrome.runtime.getURL('panel.html');
 const storage = chrome.storage.session;
 chrome.storage.local.setAccessLevel({ accessLevel: 'TRUSTED_CONTEXTS' }).catch(() => {});
 chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true }).catch(() => {});
+const cleanUp = () => void removeRetiredData({ local: chrome.storage.local, session: chrome.storage.session,
+  alarms: chrome.alarms, indexedDB }).catch(() => {});
 chrome.runtime.onInstalled.addListener(({ reason }) => {
-  if (reason !== 'update') return;
-  void removeRetiredData({ local: chrome.storage.local, session: chrome.storage.session, alarms: chrome.alarms, indexedDB })
-    .catch(() => {});
+  if (reason === 'update') cleanUp();
 });
+chrome.runtime.onStartup.addListener(cleanUp);
 
 let queue = Promise.resolve();
 function enqueue(action) {
