@@ -37,26 +37,6 @@
             <p class="helper" id="setup-run-help"></p>
             <button class="btn btn-primary" id="setup-run-agent" type="button" hidden disabled>Set up agent for MIA's browser</button>
           </div>
-          <p class="helper step-line" id="mia-pacing-line" hidden><span id="mia-pacing-summary"></span> · <button class="btn-link step-change" id="mia-pacing-change" type="button" aria-controls="mia-pacing" aria-expanded="false">Change</button></p>
-          <div class="field-group" id="mia-pacing" hidden>
-            <label>Pace Mia between steps (seconds)
-              <input class="input" id="mia-pacing-seconds" type="number" value="0" min="0" max="10" step="1" aria-describedby="mia-pacing-help mia-pacing-status">
-            </label>
-            <p class="helper" id="mia-pacing-help">Asks Mia in her prompt to pause after each step. This is the recommended way to slow Mia down. 0 turns it off.</p>
-            <div class="actions">
-              <button class="btn" id="mia-pacing-apply" type="button" disabled>Apply to agent</button>
-            </div>
-            <p id="mia-pacing-status" role="status" data-state="neutral"></p>
-          </div>
-          <p class="helper step-line" id="mia-recovery-line" hidden><span id="mia-recovery-summary"></span> · <button class="btn-link step-change" id="mia-recovery-change" type="button" aria-controls="mia-recovery" aria-expanded="false">Change</button></p>
-          <div class="field-group" id="mia-recovery" hidden>
-            <label><input id="mia-recovery-on" type="checkbox" aria-describedby="mia-recovery-help mia-recovery-status"> If a step's target isn't found, let Mia look for the closest match</label>
-            <p class="helper" id="mia-recovery-help">Adds a line to Mia's prompt. She clicks the closest visible match and says what she clicked, or tells the meeting and stops.</p>
-            <div class="actions">
-              <button class="btn" id="mia-recovery-apply" type="button" disabled>Apply to agent</button>
-            </div>
-            <p id="mia-recovery-status" role="status" data-state="neutral"></p>
-          </div>
         </li>
         <li class="meet-step" aria-labelledby="meet-step-playbook">
           <span class="step-dot" aria-hidden="true">2</span>
@@ -192,7 +172,7 @@
             <label>Preview pause between steps (seconds)
               <input class="input" id="preview-pause" type="number" value="0" min="0" max="10" step="1" aria-describedby="preview-pause-help">
             </label>
-            <small id="preview-pause-help">Slows down Preview only. To slow Mia down, use Pacing in the Run tab.</small>
+            <small id="preview-pause-help">Slows down Preview only.</small>
             <button class="btn" id="preview" type="button" aria-describedby="preview-status" disabled>Preview</button>
             <button class="btn" id="preview-continue" type="button" hidden>Continue</button>
             <p id="preview-status" role="status" data-state="neutral"></p>

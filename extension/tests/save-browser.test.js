@@ -1,8 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { availablePlaybookName, createAgentWithPlaybook, descriptionLimit, descriptionTooLong, fitDescription, formatPlaybookName, hasMyBrowserBlock, miaClient, removeMyBrowserSetup, restoreLastBackup,
-  savePlaybook, miaPacing, miaRecovery, setAgentPacing, setAgentRecovery, toolCredentialsWarning, updatePacingPrompt,
-  updateRecoveryPrompt } from '../lib/save-browser.js';
+import { availablePlaybookName, createAgentWithPlaybook, descriptionLimit, descriptionTooLong, fitDescription, formatPlaybookName, hasMyBrowserBlock, hasRetiredPromptLines, miaClient, removeMyBrowserSetup, restoreLastBackup,
+  savePlaybook, toolCredentialsWarning } from '../lib/save-browser.js';
 
 test('the validator still accepts Say steps that agents already have', async () => {
   const { validatePlaybook } = await import('../core/playbook.js');
@@ -151,6 +150,7 @@ test('removes the old my-browser block when a playbook is saved to that agent', 
   config.Model.system_prompt = managedPrompt;
   await savePlaybook(added, { ...args, confirm(info) {
     assert.equal(info.removesMyBrowserPrompt, true);
+    assert.equal(info.removesRetiredLines, false);
     return true;
   } });
   assert.equal(hasMyBrowserBlock(config), false);
@@ -548,139 +548,125 @@ test('removes an old my-browser block from the prompt and keeps chat input on', 
   assert.deepEqual(config.Voice, original.Voice);
 });
 
-test('the Mia pacing block is inserted, replaced and removed leaving the rest of the prompt byte-identical', () => {
-  const line = seconds => `When you run a playbook in your browser, pause about ${seconds} seconds after each step before the next one so people in the meeting can follow what changed. Do not skip steps or change their order.`;
-  const block = seconds => `[browser-playbook-recorder:pacing]\n${line(seconds)}\n[/browser-playbook-recorder:pacing]`;
-  const myBrowser = '[browser-playbook-recorder:my-browser]\nrun things\n[/browser-playbook-recorder:my-browser]';
-  for (const prompt of ['', 'You are Mia.\r\n  Keep  this  spacing.\r\n', `You are Mia.\n\n${myBrowser}\n\nTrailing note.`]) {
-    const added = updatePacingPrompt(prompt, 3);
-    assert.equal(added, prompt ? `${prompt}\n\n${block(3)}` : block(3));
-    assert.equal(miaPacing({ Model: { system_prompt: added } }), 3);
-    const replaced = updatePacingPrompt(added, 7);
-    assert.equal(replaced, added.replace(block(3), block(7)));
-    assert.equal(miaPacing({ Model: { system_prompt: replaced } }), 7);
-    assert.equal(updatePacingPrompt(replaced, 0), prompt);
-    assert.equal(updatePacingPrompt(prompt, 0), prompt);
-  }
-  // A block in the middle comes out with only its own text.
-  const middle = `Before.\n\n${block(2)}\n\nAfter.`;
-  assert.equal(updatePacingPrompt(middle, 0), 'Before.\n\nAfter.');
-  assert.equal(updatePacingPrompt(middle, 5), `Before.\n\n${block(5)}\n\nAfter.`);
-  assert.equal(miaPacing({ Model: { system_prompt: 'No block here.' } }), 0);
-  assert.equal(miaPacing({}), 0);
-});
-
-test('Mia pacing saves only the system prompt, after confirmation, and verifies it', async () => {
-  const { config, original, payloads, storage, args } = setup();
-  await setAgentPacing({ ...args, seconds: 3, confirm: ({ config: shown, seconds }) => {
-    assert.deepEqual(shown, original);
-    assert.equal(seconds, 3);
-    assert.equal(payloads.length, 0);
-    return true;
-  } });
-  assert.deepEqual(Object.values(storage.values), [original]);
-  assert.deepEqual(payloads[0], { agent_config_id: id, agent: original.Agent,
-    model: { ...original.Model, system_prompt: updatePacingPrompt(original.Model.system_prompt, 3) } });
-  assert.equal(miaPacing(config), 3);
-  assert.deepEqual(config.Agent, original.Agent);
-  await setAgentPacing({ ...args, seconds: 0 });
-  assert.deepEqual(config.Model, original.Model);
-  await assert.rejects(setAgentPacing({ ...args, seconds: 2, confirm: () => false }), { message: 'Pacing cancelled.' });
-  for (const seconds of [-1, 11, 1.5, NaN]) {
-    await assert.rejects(setAgentPacing({ ...args, seconds }), { message: 'Enter whole seconds from 0 to 10.' });
-  }
-  assert.equal(payloads.length, 2);
-  // Pacing also removes an old my-browser block, and says so at confirmation.
-  config.Model.system_prompt = managedPrompt;
-  await setAgentPacing({ ...args, seconds: 4, confirm: ({ removesMyBrowserPrompt }) => removesMyBrowserPrompt === true });
-  assert.equal(config.Model.system_prompt, updatePacingPrompt('Keep this prompt.', 4));
-});
-
-const recoveryLine = "When you run a playbook in your browser and cannot find a step's target, do not give up at once. Look at the screen for the visible control that best matches the step (its text, label, icon or place on the page), use it, and say in one short sentence what you clicked. If nothing on the screen matches, tell the meeting which step you could not do and stop the playbook. Do not skip steps or change their order.";
+const oldBrowserBlock = '[browser-playbook-recorder:my-browser]\nRun existing.\n[/browser-playbook-recorder:my-browser]';
+const pacingLine = 'When you run a playbook in your browser, pause about 3 seconds after each step before the next one so people ' +
+  'in the meeting can follow what changed. Do not skip steps or change their order.';
+const pacingBlock = `[browser-playbook-recorder:pacing]\n${pacingLine}\n[/browser-playbook-recorder:pacing]`;
+const recoveryLine = "When you run a playbook in your browser and cannot find a step's target, do not give up at once. Look at the screen " +
+  'for the visible control that best matches the step (its text, label, icon or place on the page), use it, and say in one ' +
+  'short sentence what you clicked. If nothing on the screen matches, tell the meeting which step you could not do and stop ' +
+  'the playbook. Do not skip steps or change their order.';
 const recoveryBlock = `[browser-playbook-recorder:recovery]\n${recoveryLine}\n[/browser-playbook-recorder:recovery]`;
+const promptWith = (rest, ...blocks) => [rest, ...blocks].join('\n\n');
 
-test('the Mia recovery block is added and removed leaving the rest of the prompt byte-identical', () => {
-  const myBrowser = '[browser-playbook-recorder:my-browser]\nOld.\n[/browser-playbook-recorder:my-browser]';
-  for (const prompt of ['', 'You are Mia.\r\n  Keep  this  spacing.\r\n', `You are Mia.\n\n${myBrowser}\n\nTrailing note.`,
-    updatePacingPrompt('You are Mia.', 3)]) {
-    const added = updateRecoveryPrompt(prompt, true);
-    assert.equal(added, prompt ? `${prompt}\n\n${recoveryBlock}` : recoveryBlock);
-    assert.equal(miaRecovery({ Model: { system_prompt: added } }), true);
-    assert.equal(updateRecoveryPrompt(added, true), added);
-    assert.equal(updateRecoveryPrompt(added, false), prompt);
-    assert.equal(updateRecoveryPrompt(prompt, false), prompt);
-    assert.equal(miaPacing({ Model: { system_prompt: added } }), miaPacing({ Model: { system_prompt: prompt } }));
+test('saving a playbook removes old pacing and recovery blocks and keeps the rest of the prompt byte for byte', async () => {
+  const rest = 'You are Mia.\r\n  Keep  this  spacing.\r\nTrailing note.';
+  for (const blocks of [[pacingBlock], [recoveryBlock], [pacingBlock, recoveryBlock]]) {
+    const { config, original, payloads, args } = setup();
+    config.Model.system_prompt = promptWith(rest, ...blocks);
+    assert.equal(hasRetiredPromptLines(config), true);
+    let info;
+    await savePlaybook(added, { ...args, confirm: data => { info = data; return true; } });
+    assert.equal(info.removesRetiredLines, true);
+    assert.equal(info.removesMyBrowserPrompt, false);
+    assert.equal(config.Model.system_prompt, rest);
+    assert.equal(hasRetiredPromptLines(config), false);
+    assert.deepEqual(payloads, [{ agent_config_id: id, agent: { ...original.Agent, playbooks: [existing, added] },
+      model: { ...original.Model, system_prompt: rest } }]);
   }
-  // Pacing and recovery change only their own blocks.
-  const both = updateRecoveryPrompt(updatePacingPrompt('Before.', 2), true);
-  assert.equal(updatePacingPrompt(both, 0), `Before.\n\n${recoveryBlock}`);
-  assert.equal(updatePacingPrompt(both, 5), updateRecoveryPrompt(updatePacingPrompt('Before.', 5), true));
-  assert.equal(updateRecoveryPrompt(both, false), updatePacingPrompt('Before.', 2));
-  assert.equal(updateRecoveryPrompt(`Before.\n\n${recoveryBlock}\n\nAfter.`, false), 'Before.\n\nAfter.');
-  assert.equal(miaRecovery({ Model: { system_prompt: 'No block here.' } }), false);
-  assert.equal(miaRecovery({}), false);
 });
 
-test('Mia recovery saves only the system prompt, after confirmation, and verifies it', async () => {
-  const { config, original, payloads, storage, args } = setup();
-  await setAgentRecovery({ ...args, on: true, confirm: ({ config: shown, on }) => {
-    assert.deepEqual(shown, original);
-    assert.equal(on, true);
-    assert.equal(payloads.length, 0);
-    return true;
-  } });
-  assert.deepEqual(Object.values(storage.values), [original]);
-  assert.deepEqual(payloads[0], { agent_config_id: id, agent: original.Agent,
-    model: { ...original.Model, system_prompt: `Keep this system prompt.\n\n${recoveryBlock}` } });
-  assert.equal(miaRecovery(config), true);
-  assert.deepEqual(config.Agent, original.Agent);
-  await setAgentRecovery({ ...args, on: false });
-  assert.deepEqual(config.Model, original.Model);
-  await assert.rejects(setAgentRecovery({ ...args, on: true, confirm: () => false }), { message: 'Recovery cancelled.' });
-  for (const on of [undefined, 'on', 1]) {
-    await assert.rejects(setAgentRecovery({ ...args, on }), { message: 'Choose whether recovery is on or off.' });
+test('a retired block in the middle of the prompt is removed with only its own text', async () => {
+  for (const block of [pacingBlock, recoveryBlock]) {
+    const { config, payloads, args } = setup();
+    config.Model.system_prompt = `Before.\n\n${block}\n\nAfter.`;
+    await savePlaybook(added, args);
+    assert.equal(config.Model.system_prompt, 'Before.\n\nAfter.');
+    assert.equal(payloads[0].model.system_prompt, 'Before.\n\nAfter.');
   }
-  assert.equal(payloads.length, 2);
-  config.Model.system_prompt = managedPrompt;
-  await setAgentRecovery({ ...args, on: true, confirm: ({ removesMyBrowserPrompt }) => removesMyBrowserPrompt === true });
-  assert.equal(config.Model.system_prompt, `Keep this prompt.\n\n${recoveryBlock}`);
 });
 
-test('every other agent write keeps the recovery block byte for byte', async () => {
-  const prompt = updateRecoveryPrompt(updatePacingPrompt('Keep this prompt.\r\n', 3), true);
-  const withOldBlock = `${prompt}\n\n[browser-playbook-recorder:my-browser]\nOld.\n[/browser-playbook-recorder:my-browser]`;
+test('a prompt without old blocks is left byte for byte and no Model section is sent', async () => {
+  for (const prompt of ['Keep this prompt.', 'You are Mia.\r\n  Keep  this  spacing.\r\n',
+    'The text mentions [browser-playbook-recorder:pacing] but is not a block.\n']) {
+    const { config, original, payloads, args } = setup();
+    config.Model.system_prompt = prompt;
+    assert.equal(hasRetiredPromptLines(config), false);
+    let info;
+    await savePlaybook(added, { ...args, confirm: data => { info = data; return true; } });
+    assert.equal(info.removesRetiredLines, false);
+    assert.equal(info.removesMyBrowserPrompt, false);
+    assert.equal(config.Model.system_prompt, prompt);
+    assert.deepEqual(payloads, [{ agent_config_id: id, agent: { ...original.Agent, playbooks: [existing, added] } }]);
+    assert.equal('model' in payloads[0], false);
+  }
+});
+
+test('setting up MIA’s browser removes old pacing and recovery blocks and says so at confirmation', async () => {
+  const rest = 'Keep this prompt.\r\n  Keep  this  spacing.';
+  for (const [prompt, removesRetiredLines] of [[promptWith(rest, oldBrowserBlock), false],
+    [promptWith(rest, oldBrowserBlock, pacingBlock, recoveryBlock), true]]) {
+    const { config, original, payloads, args } = setup();
+    config.Model.system_prompt = prompt;
+    let info;
+    await removeMyBrowserSetup({ ...args, confirm: data => { info = data; return true; } });
+    assert.equal(info.removesRetiredLines, removesRetiredLines);
+    assert.equal(config.Model.system_prompt, rest);
+    assert.deepEqual(payloads, [{ agent_config_id: id, model: { ...original.Model, system_prompt: rest },
+      agent: { ...original.Agent, chat_input: true } }]);
+  }
+});
+
+test('creating a new agent strips old pacing and recovery blocks from the template prompt', async () => {
+  const rest = 'Keep this prompt.\r\n  Keep  this  spacing.\r\n';
+  const { template, calls, args } = setupCreate();
+  template.Model.system_prompt = promptWith(rest, pacingBlock, recoveryBlock);
+  await createAgentWithPlaybook(added, args);
+  assert.deepEqual(calls[2].model, { ...template.Model, system_prompt: rest });
+  assert.equal(template.Model.system_prompt, promptWith(rest, pacingBlock, recoveryBlock));
+});
+
+test('rejects a new agent when its verified prompt still has a retired block', async () => {
+  for (const block of [pacingBlock, recoveryBlock]) {
+    const prompt = promptWith('Keep this prompt.', block);
+    const { template, args } = setupCreate({ alterCreated(config) { config.Model.system_prompt = prompt; } });
+    template.Model.system_prompt = prompt;
+    await assert.rejects(createAgentWithPlaybook(added, args), /could not be verified/);
+  }
+});
+
+test('every agent write removes old pacing and recovery blocks and keeps the rest of the prompt byte for byte', async () => {
+  const rest = 'Keep this prompt.\r\n  Keep  this  spacing.\r\n';
+  const withRetired = promptWith(rest, pacingBlock, recoveryBlock);
+  const withOldBlocks = promptWith(withRetired, oldBrowserBlock);
   const kept = () => {
     const { config, args } = setup();
-    config.Model.system_prompt = withOldBlock;
+    config.Model.system_prompt = withOldBlocks;
     return { config, args };
   };
-  // Add a playbook, then replace it (Save website), both removing only the old My Browser block.
+  // Add a playbook, then replace it (Save website), both removing every old block.
   let { config, args } = kept();
   await savePlaybook(added, args);
-  assert.equal(config.Model.system_prompt, prompt);
-  config.Model.system_prompt = withOldBlock;
+  assert.equal(config.Model.system_prompt, rest);
+  config.Model.system_prompt = withOldBlocks;
   await savePlaybook({ ...added, steps: [{ type: 'say', text: 'Changed website' }] }, { ...args, replace: true });
-  assert.equal(config.Model.system_prompt, prompt);
-  // Set up agent for MIA's browser removes the old block and nothing else.
+  assert.equal(config.Model.system_prompt, rest);
+  // Set up agent for MIA's browser removes them too.
   ({ config, args } = kept());
   await removeMyBrowserSetup(args);
-  assert.equal(config.Model.system_prompt, prompt);
-  // Pacing changes keep the recovery block.
-  await setAgentPacing({ ...args, seconds: 0 });
-  assert.equal(config.Model.system_prompt, updatePacingPrompt(prompt, 0));
-  assert.equal(miaRecovery(config), true);
-  // Restore writes back the backed-up prompt, recovery block included.
+  assert.equal(config.Model.system_prompt, rest);
+  // Restore writes back the backed-up prompt unchanged, old blocks included.
   ({ config, args } = kept());
   await savePlaybook(added, args);
   config.Model.system_prompt = 'Changed elsewhere.';
   await restoreLastBackup(args);
-  assert.equal(config.Model.system_prompt, withOldBlock);
-  // Save as NEW agent copies the template prompt, without only the old block.
-  for (const [templatePrompt, expected] of [[prompt, prompt], [withOldBlock, prompt]]) {
+  assert.equal(config.Model.system_prompt, withOldBlocks);
+  // Save as NEW agent copies the template prompt without the old blocks.
+  for (const templatePrompt of [rest, withRetired, withOldBlocks]) {
     const { template, calls, args: createArgs } = setupCreate();
     template.Model.system_prompt = templatePrompt;
     await createAgentWithPlaybook(added, createArgs);
-    assert.equal(calls.find(call => typeof call === 'object').model.system_prompt, expected);
+    assert.equal(calls.find(call => typeof call === 'object').model.system_prompt, rest);
   }
 });
 

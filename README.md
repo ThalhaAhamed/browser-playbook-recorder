@@ -52,7 +52,7 @@ Use the **Run a playbook** and **Record a playbook** tabs to switch workflows. Y
 4. Click **Stop**. To throw the recording away instead, click **Discard recording**.
 5. Review **Playbook steps**. You can edit, delete or reorder steps.
 6. Click **Preview** to replay the unsaved steps in this browser, in a new tab. Progress shows under the button, and **Stop preview** ends it. If it pauses at a sign-in page, sign in yourself and click **Continue**. Nothing is saved or sent to MeetStream, so you can fix a step and preview again.
-   To watch each step, set **Preview pause between steps (seconds)** (0 to 10, default 0) before you click Preview. It slows down Preview only; to slow Mia down, use Pacing in the Run tab.
+   To watch each step, set **Preview pause between steps (seconds)** (0 to 10, default 0) before you click Preview. It slows down Preview only.
 
 Video player steps replay too: a click on the timeline (recorded as a time such as "0:39") jumps the video to that time. Chrome does not let a replayed click start playback with sound or enter fullscreen, so **Pause** with nothing playing and **Exit fullscreen** outside fullscreen count as done.
 
@@ -69,7 +69,7 @@ Video player steps replay too: a click on the timeline (recorded as a time such 
 
 If a page script opened a new tab and its page is unknown, the click is kept with the warning "This link opened a new tab. MIA's browser has one tab; re-record it so it opens in the same tab."
 
-**Pacing:** to slow Mia down between steps, use **Pace Mia between steps** on the Run tab (see below). That is the recommended way. The panel no longer adds Say steps; saved playbooks that already have them keep working.
+**Slowing down Mia:** the panel has no setting for this; live testing showed that neither a prompt-based pause nor a wait step works in her browser. The panel no longer adds Say steps, and saved playbooks that already have them keep working.
 
 **Updating a saved playbook:** save under the same name to the same agent and the button reads **Replace playbook on agent**. The confirmation says which playbook it replaces, and **Restore last backup** undoes it.
 
@@ -93,14 +93,12 @@ Mia runs saved playbooks in her own cloud browser and shares it in the call. Mee
 Click **Run a playbook**. The tab guides you through five steps. Only the current step is open; finished steps collapse to one line with **Change**, and later steps unlock in order.
 
 1. **Agent:** choose the agent. **Refresh agents** reloads the list and keeps your choices when they still exist. If an older version of this extension set the agent up to run walkthroughs in your own browser, click **Set up agent for MIA's browser** and confirm. That removes the old instructions from the agent's system prompt.
-   - **Pacing:** the line under the agent shows the current pause, such as "Pacing: 0 s". Click **Change** to open **Pace Mia between steps**, enter whole seconds from 0 to 10, and click **Apply to agent**. After a confirmation, the extension adds one marked pacing line to the agent's system prompt that asks Mia to pause that long after each step. 0 removes the line. This is the recommended way to slow Mia down.
-   - **Recovery:** the next line shows "Recovery: on" or "off". Click **Change**, tick **If a step's target isn't found, let Mia look for the closest match**, and click **Apply to agent**. After a confirmation, one marked recovery block in the system prompt asks Mia to click the closest visible match and say what she clicked, or tell the meeting which step failed and stop. Untick and apply to remove it.
 2. **Playbook:** choose a saved playbook. The line under it shows "Starts at" and the page it opens first. To change that page, click **Edit**, change **Start website**, and click **Save website**. Only the first page changes, and it is saved to the agent after a confirmation.
 3. **Meeting:** the open Google Meet tab is picked up on its own, or paste the meeting link. If several meetings are open, paste the link for yours.
 4. **Bring Mia in:** click **Send Mia to the meeting** and confirm the agent and meeting link, then admit her from the lobby. The panel checks every few seconds until she is in; **Refresh status** checks right away. The request disables saved meeting audio and video. If Mia is already in the call, click **Mia is already here**.
 5. **Ask Mia:** the panel shows what to say for the playbook you chose. Ask her in the call to show it.
 
-Saving a playbook or pacing to an agent that still has the old instructions for your own browser removes them too. The confirmation says so.
+Saving a playbook or setting up the agent for MIA's browser also removes the old instructions for your own browser from the agent's system prompt. It removes the old pacing and recovery lines that earlier versions added, too; everything else in the prompt stays the same, and the confirmation says so.
 
 ## What it records and what it saves blank
 
@@ -147,7 +145,7 @@ The extension records one tab, converts the steps with the same code as the CLI 
 
 - **Test key**, the agent lists and save checks read agents. [`GET /api/v1/mia`](https://docs.meetstream.ai/guides/mia/mia-api-guide#get-apiv1mia)
 - **Save as NEW agent** creates an agent. [`POST /api/v1/mia`](https://docs.meetstream.ai/guides/mia/mia-api-guide#post-apiv1mia)
-- **Add to existing agent**, **Restore last backup**, **Save website**, pacing and agent setup update an agent. [`PUT /api/v1/mia`](https://docs.meetstream.ai/guides/mia/mia-api-guide#put-apiv1mia)
+- **Add to existing agent**, **Restore last backup**, **Save website** and agent setup update an agent. [`PUT /api/v1/mia`](https://docs.meetstream.ai/guides/mia/mia-api-guide#put-apiv1mia)
 
 Developer notes for the extension are in [extension/README.md](extension/README.md).
 

@@ -247,9 +247,9 @@ export async function createAgentWithPlaybook(playbook, { templateId, name = pla
   if (!['pipeline', 'realtime'].includes(Mode) || !Model || typeof Model !== 'object' || Array.isArray(Model)) {
     throw new Error('The template is missing a valid mode or model.');
   }
-  const inheritedSetup = hasMyBrowserBlock(template);
+  const inheritedSetup = hasOldPromptBlock(template);
   const model = { ...Model };
-  if (inheritedSetup) model.system_prompt = updatePrompt(Model.system_prompt, '');
+  if (inheritedSetup) model.system_prompt = withoutOldBlocks(Model.system_prompt);
   // MeetStream selects the model for xAI realtime agents.
   if (Mode === 'realtime' && model.provider === 'xai') delete model.model;
   const agent = { ...template.Agent, playbooks: [playbook] };
@@ -294,7 +294,7 @@ export async function createAgentWithPlaybook(playbook, { templateId, name = pla
   }
   const saved = created?.Agent;
   if (saved?.playbooks?.length !== 1 || !verifySave({}, saved, playbook) || !hasLogins(saved, names) ||
-      !Array.isArray(saved.tools) || !saved.tools.includes('screen') || hasMyBrowserBlock(created) ||
+      !Array.isArray(saved.tools) || !saved.tools.includes('screen') || hasOldPromptBlock(created) ||
       (inheritedSetup && !isRecord(created.Model))) {
     throw new Error(`The new agent could not be verified. Check the dashboard for agent ID ${id} before retrying.`);
   }
@@ -327,62 +327,36 @@ async function assertUnchanged(api, config) {
 }
 
 const myBrowserBlock = /^\[browser-playbook-recorder:my-browser\]\r?\n[\s\S]*?^\[\/browser-playbook-recorder:my-browser\](?=\r?$)/m;
-const pacingBlock = /^\[browser-playbook-recorder:pacing\]\r?\n[\s\S]*?^\[\/browser-playbook-recorder:pacing\](?=\r?$)/m;
-export const maxMiaPacing = 10;
-export const validMiaPacing = seconds => Number.isInteger(seconds) && seconds >= 0 && seconds <= maxMiaPacing;
+// Old versions also wrote pacing and recovery blocks. Neither worked in MIA's browser, so writes now remove them.
+const retiredBlocks = [
+  /^\[browser-playbook-recorder:pacing\]\r?\n[\s\S]*?^\[\/browser-playbook-recorder:pacing\](?=\r?$)/m,
+  /^\[browser-playbook-recorder:recovery\]\r?\n[\s\S]*?^\[\/browser-playbook-recorder:recovery\](?=\r?$)/m
+];
 const isRecord = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+const promptOf = config => typeof config?.Model?.system_prompt === 'string' ? config.Model.system_prompt : '';
 
 // Old versions wrote this block for running playbooks in the presenter's browser. Saves now remove it.
 
 export function hasMyBrowserBlock(config) {
-  const prompt = config?.Model?.system_prompt;
-  return typeof prompt === 'string' && myBrowserBlock.test(prompt);
+  return myBrowserBlock.test(promptOf(config));
 }
 
-function updatePrompt(prompt, instructions, block = myBrowserBlock) {
+export const hasRetiredPromptLines = config => retiredBlocks.some(block => block.test(promptOf(config)));
+const hasOldPromptBlock = config => hasMyBrowserBlock(config) || hasRetiredPromptLines(config);
+
+// Removes the block with one of the blank-line separators around it.
+function removeBlock(prompt, block) {
   const existing = block.exec(prompt);
-  if (!existing) return instructions ? [prompt, instructions].filter(Boolean).join('\n\n') : prompt;
+  if (!existing) return prompt;
   const before = prompt.slice(0, existing.index);
   const after = prompt.slice(existing.index + existing[0].length);
-  if (instructions) return before + instructions + after;
-  // Remove the block with one of the blank-line separators around it.
   const separator = /^(?:\r?\n){2}/;
   if (after && !separator.test(after)) return before + after;
   return before.replace(/(?:\r?\n){2}$/, '') + (before ? after : after.replace(separator, ''));
 }
 
-// Mia's own browser has no pacing setting; this asks her in the prompt to pause after each step.
-const pacingInstructions = seconds => seconds ? [
-  '[browser-playbook-recorder:pacing]',
-  `When you run a playbook in your browser, pause about ${seconds} seconds after each step before the next one so people in the meeting can follow what changed. Do not skip steps or change their order.`,
-  '[/browser-playbook-recorder:pacing]'
-].join('\n') : '';
-
-// Seconds 0 removes the pacing block; any other part of the prompt is left byte for byte.
-const withoutMyBrowser = prompt => updatePrompt(prompt, '');
-export const updatePacingPrompt = (prompt, seconds) => updatePrompt(prompt ?? '', pacingInstructions(seconds), pacingBlock);
-
-export function miaPacing(config) {
-  const prompt = config?.Model?.system_prompt;
-  const block = typeof prompt === 'string' ? pacingBlock.exec(prompt)?.[0] : undefined;
-  const seconds = Number(block && /pause about (\d+) seconds/.exec(block)?.[1]);
-  return validMiaPacing(seconds) ? seconds : 0;
-}
-
-const recoveryBlock = /^\[browser-playbook-recorder:recovery\]\r?\n[\s\S]*?^\[\/browser-playbook-recorder:recovery\](?=\r?$)/m;
-const recoveryInstructions = [
-  '[browser-playbook-recorder:recovery]',
-  "When you run a playbook in your browser and cannot find a step's target, do not give up at once. Look at the screen for the visible control that best matches the step (its text, label, icon or place on the page), use it, and say in one short sentence what you clicked. If nothing on the screen matches, tell the meeting which step you could not do and stop the playbook. Do not skip steps or change their order.",
-  '[/browser-playbook-recorder:recovery]'
-].join('\n');
-
-// Off removes the recovery block; any other part of the prompt is left byte for byte.
-export const updateRecoveryPrompt = (prompt, on) => updatePrompt(prompt ?? '', on ? recoveryInstructions : '', recoveryBlock);
-
-export function miaRecovery(config) {
-  const prompt = config?.Model?.system_prompt;
-  return typeof prompt === 'string' && recoveryBlock.test(prompt);
-}
+// Removes the old My Browser, pacing and recovery blocks; any other part of the prompt is left byte for byte.
+export const withoutOldBlocks = prompt => [myBrowserBlock, ...retiredBlocks].reduce(removeBlock, prompt ?? '');
 
 function comparableValue(data) {
   return JSON.stringify(data, (_key, value) => isRecord(value)
@@ -439,27 +413,9 @@ function assertToolCredentialsUnchanged(agent, current) {
 // Removes the old My Browser block and keeps chat input on, as MIA's browser setup always did.
 export async function removeMyBrowserSetup({ id, api, storage, confirm, now }) {
   return updateAgentPrompt({ id, api, storage, confirm, now, label: 'setup', change: before => ({
-    model: { ...before.Model, system_prompt: withoutMyBrowser(before.Model.system_prompt ?? '') },
+    model: { ...before.Model, system_prompt: withoutOldBlocks(before.Model.system_prompt) },
     agent: { ...before.Agent, chat_input: true },
-    info: {}
-  }) });
-}
-
-export async function setAgentPacing({ id, seconds, api, storage, confirm, now }) {
-  if (!validMiaPacing(seconds)) throw new Error(`Enter whole seconds from 0 to ${maxMiaPacing}.`);
-  return updateAgentPrompt({ id, api, storage, confirm, now, label: 'pacing', change: before => ({
-    model: { ...before.Model, system_prompt: withoutMyBrowser(updatePacingPrompt(before.Model.system_prompt, seconds)) },
-    agent: before.Agent,
-    info: { seconds, removesMyBrowserPrompt: hasMyBrowserBlock(before) }
-  }) });
-}
-
-export async function setAgentRecovery({ id, on, api, storage, confirm, now }) {
-  if (typeof on !== 'boolean') throw new Error('Choose whether recovery is on or off.');
-  return updateAgentPrompt({ id, api, storage, confirm, now, label: 'recovery', change: before => ({
-    model: { ...before.Model, system_prompt: withoutMyBrowser(updateRecoveryPrompt(before.Model.system_prompt, on)) },
-    agent: before.Agent,
-    info: { on, removesMyBrowserPrompt: hasMyBrowserBlock(before) }
+    info: { removesRetiredLines: hasRetiredPromptLines(before) }
   }) });
 }
 
@@ -506,10 +462,11 @@ export async function savePlaybook(playbook, { id, api, storage, confirm, newLog
   const replacing = replace && Array.isArray(before.Agent?.playbooks) && before.Agent.playbooks.some(item => item?.name === playbook.name);
   const agent = mergePlaybook(withLogin(before.Agent, newLogin), playbook, { replace });
   const keptLogins = (agent.logins ?? []).map(login => login?.name);
-  const model = hasMyBrowserBlock(before)
-    ? { ...before.Model, system_prompt: withoutMyBrowser(before.Model.system_prompt) } : undefined;
+  const model = hasOldPromptBlock(before)
+    ? { ...before.Model, system_prompt: withoutOldBlocks(before.Model.system_prompt) } : undefined;
   if (!await confirm({ config: before, before: agent.playbooks.length - (replacing ? 0 : 1), after: agent.playbooks.length,
-    removesMyBrowserPrompt: Boolean(model), replacing: replacing ? playbook.name : undefined })) {
+    removesMyBrowserPrompt: hasMyBrowserBlock(before), removesRetiredLines: hasRetiredPromptLines(before),
+    replacing: replacing ? playbook.name : undefined })) {
     throw new Error('Save cancelled.');
   }
   const backupKey = await keepBackup(storage, before, now);
@@ -524,7 +481,7 @@ export async function savePlaybook(playbook, { id, api, storage, confirm, newLog
 
   const saved = await api.get(id).catch(() => null);
   if (saved && verifySave(before.Agent, saved.Agent, playbook) && hasLogins(saved.Agent, keptLogins) &&
-      (!model || !hasMyBrowserBlock(saved))) return backupKey;
+      (!model || !hasOldPromptBlock(saved))) return backupKey;
   if (saved && comparableConfig(saved) === comparableConfig(before)) {
     throw putError ?? new Error('Save verification failed. The previous configuration is still in place. The local backup is still available.');
   }

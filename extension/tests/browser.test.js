@@ -61,7 +61,11 @@ test('Chrome loads the unpacked extension and records a single tab across naviga
   const agents = [{ AgentConfigID: 'fixture-agent', AgentName: 'Fixture', Mode: 'pipeline',
     Model: { provider: 'openai', model: 'fixture' }, Agent: { logins: [{ name: 'local-test-login' }] } },
   { AgentConfigID: 'vision-agent', AgentName: 'Vision', Model: { provider: 'openai', model: 'gpt-4o' } },
-  { AgentConfigID: 'unspecified-agent', AgentName: 'Unspecified model' }];
+  { AgentConfigID: 'unspecified-agent', AgentName: 'Unspecified model' },
+  { AgentConfigID: 'old-setup-agent', AgentName: 'Old setup', UpdatedAt: 'old-setup-0', Model: { provider: 'openai', model: 'fixture',
+    system_prompt: 'Keep this prompt.\n\n[browser-playbook-recorder:my-browser]\nrun\n[/browser-playbook-recorder:my-browser]\n\n' +
+      '[browser-playbook-recorder:pacing]\nPause.\n[/browser-playbook-recorder:pacing]\n\n' +
+      '[browser-playbook-recorder:recovery]\nRecover.\n[/browser-playbook-recorder:recovery]' }, Agent: { playbooks: [] } }];
   panel.on('pageerror', error => errors.push(error.message));
   await panel.setRequestInterception(true);
   panel.on('request', async request => {
@@ -138,12 +142,13 @@ test('Chrome loads the unpacked extension and records a single tab across naviga
   assert.equal(reviewState.error, '', JSON.stringify(reviewState.eventTypes));
   await panel.bringToFront();
   await panel.waitForSelector('#private-warning:not([hidden])', { timeout: 5_000 });
-  // Say steps are gone: Pacing on the Run tab slows Mia down instead.
-  assert.deepEqual(await panel.evaluate(() => ['add-say', 'add-page-says', 'say-help'].map(id => document.getElementById(id))),
-    [null, null, null]);
+  // Say steps are gone, and so are the Pacing and Recovery settings; Preview pause stays.
+  assert.deepEqual(await panel.evaluate(() => ['add-say', 'add-page-says', 'say-help', 'mia-pacing-line', 'mia-pacing',
+    'mia-recovery-line', 'mia-recovery'].map(id => document.getElementById(id))),
+  [null, null, null, null, null, null, null]);
   assert.deepEqual(await panel.$$eval('#steps > li', rows => rows.filter(row =>
     row.querySelector(':scope > strong').textContent === 'Say' || [...row.querySelectorAll('option')].some(option => /say/i.test(option.textContent)))), []);
-  assert.doesNotMatch(await panel.$eval('#mia-pacing-help', help => help.textContent), /Say/);
+  assert.equal(await panel.$eval('#preview-pause-help', help => help.textContent), 'Slows down Preview only.');
   assert.equal(await panel.$eval('#destination', select => select.value), 'new');
   assert.equal(await panel.$eval('#restore', button => button.hidden), true);
   await panel.type('#name', 'Fixture Playbook');
@@ -207,15 +212,10 @@ test('Chrome loads the unpacked extension and records a single tab across naviga
     document.activeElement.matches(selector), poll, passwordAction);
   assert.deepEqual(await loginState(), beforeCancel);
   await panel.click('#show-run');
-  await panel.select('#run-agent', 'fixture-agent');
-  await panel.click('#mia-pacing-change');
-  await panel.$eval('#mia-pacing-seconds', input => {
-    input.value = '3';
-    input.dispatchEvent(new Event('input', { bubbles: true }));
-  });
-  await panel.waitForSelector('#mia-pacing-apply:enabled', { ...poll, visible: true });
+  await panel.select('#run-agent', 'old-setup-agent');
+  await panel.waitForSelector('#setup-run-agent:enabled', { ...poll, visible: true });
   assert.equal(await panel.evaluate(selector => {
-    document.querySelector('#mia-pacing-apply').click();
+    document.querySelector('#setup-run-agent').click();
     document.querySelector('#show-record').click();
     document.querySelector(selector).click();
     const open = document.querySelector('#confirm').open;
@@ -223,10 +223,13 @@ test('Chrome loads the unpacked extension and records a single tab across naviga
     return open;
   }, passwordAction), false, 'password confirmation cannot open while an agent change starts');
   await panel.waitForSelector('#confirm[open]', poll);
-  assert.equal(await panel.$eval('#confirm-action', button => button.textContent), 'Apply to agent');
+  assert.equal(await panel.$eval('#confirm-action', button => button.textContent), 'Set up agent');
+  assert.equal(await panel.$eval('#confirm-count', node => node.textContent),
+    'Remove the old My browser walkthrough instructions from the system prompt and keep chat input enabled. ' +
+    'Also removes the old pacing/recovery lines from the system prompt.');
   await panel.keyboard.press('Escape');
   await panel.waitForFunction(() => !document.querySelector('#confirm').open &&
-    document.activeElement.id === 'mia-pacing-apply', poll);
+    document.activeElement.id === 'setup-run-agent', poll);
   assert.deepEqual(await loginState(), beforeCancel);
   await panel.evaluate(() => {
     const sendMessage = chrome.runtime.sendMessage.bind(chrome.runtime);
@@ -1543,7 +1546,10 @@ test('long targets, URLs and names stay inside the panel at 320 and 400 px', { t
   const run = await setupRunner(t, [{ type: 'open', url: longUrl }, { type: 'click', selector: videoSelector }], videoPage, {
     otherAgents: [{ AgentConfigID: 'long-agent-with-a-long-identifier', AgentName: longName, UpdatedAt: 'long-0',
       Model: { system_prompt: 'Long.' }, Agent: { playbooks: [{ name: 'dreamteam-launch-video-walkthrough-for-the-big-meeting',
-        description: '', steps: [{ type: 'open', url: 'https://example.test' + longUrl }] }] } }] });
+        description: '', steps: [{ type: 'open', url: 'https://example.test' + longUrl }] }] } },
+    { AgentConfigID: 'old-long-agent-with-a-long-identifier', AgentName: longName + ' setup', UpdatedAt: 'old-long-0',
+      Model: { system_prompt: 'Long.\n\n[browser-playbook-recorder:my-browser]\nrun\n[/browser-playbook-recorder:my-browser]' },
+      Agent: { playbooks: [] } }] });
   if (!run) return;
   const { panel, base, press } = run;
   await panel.bringToFront();
@@ -1581,16 +1587,13 @@ test('long targets, URLs and names stay inside the panel at 320 and 400 px', { t
     await quote(['start-url-status', 'meet-target']);
     await check('run', width);
     await press('start-edit');
-    await press('mia-recovery-change');
-    await panel.$eval('#mia-recovery-on', input => {
-      input.checked = true;
-      input.dispatchEvent(new Event('change'));
-    });
-    await press('mia-recovery-apply');
+    await panel.select('#run-agent', 'old-long-agent-with-a-long-identifier');
+    await panel.waitForSelector('#setup-run-agent:enabled', storedStep);
+    await press('setup-run-agent');
     await panel.waitForSelector('#confirm[open]', storedStep);
     await check('confirm', width);
     await panel.$eval('#confirm button[value="cancel"]', button => button.click());
-    await press('mia-recovery-change');
+    await panel.waitForFunction(() => !document.querySelector('#confirm').open, storedStep);
     // Run step 4: every launch status, after a long agent label, wraps inside its step with its dot.
     const stateOf = key => ({ admitted: 'success', failed: 'error', rejected: 'error', unknown: 'error', ended: 'neutral' })[key] ?? 'waiting';
     const launchTexts = [...Object.entries(launchStatus).map(([key, text]) => [text, stateOf(key)]),
@@ -2374,108 +2377,32 @@ test('pasted Meet source is explicit, prevents concurrent create, and retries an
 const savedAgent = panel => panel.evaluate(async () =>
   (await (await fetch('https://api.meetstream.ai/api/v1/mia', { method: 'GET' })).json()).agent_configs[0]);
 
-test('Pace Mia between steps writes, reads back and removes the pacing line in the agent prompt', { timeout: 45_000 }, async t => {
-  const run = await setupRunner(t, [{ type: 'click', selector: '#go' }], () => '<button id="go">Go</button>', { allowSetup: true,
-    otherAgents: [{ AgentConfigID: 'other-agent', AgentName: 'Other', UpdatedAt: 'other-0', Model: { system_prompt: 'Other.' },
-      Agent: { playbooks: [] } }] });
+test('saving a playbook to an agent removes old pacing and recovery lines and says so', { timeout: 45_000 }, async t => {
+  const rest = 'Keep this prompt.\r\n  Keep  this  spacing.\r\nTrailing note.';
+  const pacing = '[browser-playbook-recorder:pacing]\nPause about 3 seconds after each step.\n[/browser-playbook-recorder:pacing]';
+  const recovery = '[browser-playbook-recorder:recovery]\nLook for the closest visible match.\n[/browser-playbook-recorder:recovery]';
+  const run = await setupRunner(t, [{ type: 'open', url: '/' }], () => '<p>Fixture</p>', {
+    allowSetup: true, systemPrompt: [rest, pacing, recovery].join('\n\n')
+  });
   if (!run) return;
-  const { panel } = run;
+  const { panel, base, press } = run;
   await panel.bringToFront();
-  await waitPanelText(panel, '#mia-pacing-summary', 'Pacing: 0 s');
-  assert.equal(await panel.$eval('#mia-pacing', node => node.hidden), true);
-  await run.press('mia-pacing-change');
-  await panel.waitForSelector('#mia-pacing', { visible: true });
-  assert.equal(await panel.$eval('#mia-pacing-seconds', input => input.value), '0');
-  assert.equal(await panel.$eval('#mia-pacing-apply', button => button.disabled), true);
-  const set = value => panel.$eval('#mia-pacing-seconds', (input, value) => {
+  assert.deepEqual(await panel.evaluate(() => ['mia-pacing-line', 'mia-pacing', 'mia-recovery-line', 'mia-recovery']
+    .map(id => document.getElementById(id))), [null, null, null, null]);
+  await press('start-edit');
+  await panel.$eval('#start-url', (input, value) => {
     input.value = value;
-    input.dispatchEvent(new Event('input'));
-  }, value);
-  const apply = async title => {
-    await run.press('mia-pacing-apply');
-    await waitPanelText(panel, '#confirm-title', title);
-    await panel.$eval('#confirm-action', button => button.click());
-  };
-  for (const invalid of ['11', '-1', '1.5']) {
-    await set(invalid);
-    assert.equal(await panel.$eval('#mia-pacing-apply', button => button.disabled), true, invalid);
-  }
-  await set('3');
-  await apply('Pace Mia 3 seconds between steps?');
-  await waitPanelText(panel, '#mia-pacing-status', 'Mia is asked to pause about 3 seconds after each step.');
-  // The applied button is disabled, so focus goes to the Done link instead of the page.
-  await panel.waitForFunction(() => document.activeElement.id === 'mia-pacing-change', storedStep);
-  const line = 'When you run a playbook in your browser, pause about 3 seconds after each step before the next one so people ' +
-    'in the meeting can follow what changed. Do not skip steps or change their order.';
-  const paced = await savedAgent(panel);
-  assert.equal(paced.Model.system_prompt,
-    `Keep this prompt.\n\n[browser-playbook-recorder:pacing]\n${line}\n[/browser-playbook-recorder:pacing]`);
-  assert.equal(paced.Model.provider, 'fixture');
-  // Read back: after switching agents, the field shows each agent's value from its prompt.
-  await set('5');
-  await panel.select('#run-agent', 'other-agent');
-  assert.equal(await panel.$eval('#mia-pacing-seconds', input => input.value), '0');
-  await panel.select('#run-agent', 'fixture-agent');
-  assert.equal(await panel.$eval('#mia-pacing-seconds', input => input.value), '3');
-  assert.equal(await panel.$eval('#mia-pacing-apply', button => button.disabled), true);
-  await set('0');
-  await apply('Stop pacing Mia between steps?');
-  await waitPanelText(panel, '#mia-pacing-status', 'Pacing removed from the agent prompt.');
-  assert.equal((await savedAgent(panel)).Model.system_prompt, 'Keep this prompt.');
-  assert.equal(await panel.$eval('#mia-pacing-seconds', input => input.value), '0');
-});
-
-test('Recovery turns the recovery block in the agent prompt on and off, and Cancel is neutral', { timeout: 45_000 }, async t => {
-  const run = await setupRunner(t, [{ type: 'click', selector: '#go' }], () => '<button id="go">Go</button>', { allowSetup: true,
-    otherAgents: [{ AgentConfigID: 'other-agent', AgentName: 'Other', UpdatedAt: 'other-0', Model: { system_prompt: 'Other.' },
-      Agent: { playbooks: [] } }] });
-  if (!run) return;
-  const { panel } = run;
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  }, base + '/changed');
+  await panel.waitForSelector('#start-save:enabled', storedStep);
+  await press('start-save');
+  await panel.waitForSelector('#confirm[open]', storedStep);
   await panel.bringToFront();
-  await waitPanelText(panel, '#mia-recovery-summary', 'Recovery: off');
-  assert.equal(await panel.$eval('#mia-recovery', node => node.hidden), true);
-  await run.press('mia-recovery-change');
-  await panel.waitForSelector('#mia-recovery', { visible: true });
-  assert.equal(await panel.$eval('#mia-recovery-on', input => input.checked), false);
-  assert.equal(await panel.$eval('#mia-recovery-apply', button => button.disabled), true);
-  assert.equal(await panel.$eval('label:has(> #mia-recovery-on)', node => node.textContent.trim()),
-    "If a step's target isn't found, let Mia look for the closest match");
-  const toggle = () => panel.$eval('#mia-recovery-on', input => input.click());
-  const apply = async (title, choice) => {
-    await run.press('mia-recovery-apply');
-    await waitPanelText(panel, '#confirm-title', title);
-    assert.equal(await panel.$eval('#confirm-count', node => node.textContent), title.includes('on')
-      ? "Add one recovery line to the system prompt: if a step's target isn't found, Mia uses the closest visible match."
-      : 'Remove the recovery line from the system prompt.');
-    await panel.$eval(`#confirm button[value="${choice}"]`, button => button.click());
-  };
-  await toggle();
-  await apply('Turn on recovery for Mia?', 'cancel');
-  await panel.waitForFunction(() => !document.getElementById('confirm').open, storedStep);
-  await panel.waitForSelector('#mia-recovery-apply:enabled', storedStep);
-  assert.deepEqual(await panel.$eval('#mia-recovery-status', node => [node.textContent, node.dataset.state]), ['', 'neutral']);
-  assert.equal((await savedAgent(panel)).Model.system_prompt, 'Keep this prompt.');
-  await apply('Turn on recovery for Mia?', 'confirm');
-  await waitPanelText(panel, '#mia-recovery-status', 'Recovery added to the agent prompt.');
-  await panel.waitForFunction(() => document.activeElement.id === 'mia-recovery-change', storedStep);
-  const line = "When you run a playbook in your browser and cannot find a step's target, do not give up at once. Look at the screen " +
-    'for the visible control that best matches the step (its text, label, icon or place on the page), use it, and say in one ' +
-    'short sentence what you clicked. If nothing on the screen matches, tell the meeting which step you could not do and stop ' +
-    'the playbook. Do not skip steps or change their order.';
-  assert.equal((await savedAgent(panel)).Model.system_prompt,
-    `Keep this prompt.\n\n[browser-playbook-recorder:recovery]\n${line}\n[/browser-playbook-recorder:recovery]`);
-  assert.equal(await panel.$eval('#mia-recovery-summary', node => node.textContent), 'Recovery: on');
-  // Read back per agent.
-  await panel.select('#run-agent', 'other-agent');
-  assert.equal(await panel.$eval('#mia-recovery-on', input => input.checked), false);
-  await panel.select('#run-agent', 'fixture-agent');
-  assert.equal(await panel.$eval('#mia-recovery-on', input => input.checked), true);
-  assert.equal(await panel.$eval('#mia-recovery-apply', button => button.disabled), true);
-  await toggle();
-  await apply('Turn off recovery for Mia?', 'confirm');
-  await waitPanelText(panel, '#mia-recovery-status', 'Recovery removed from the agent prompt.');
-  assert.equal((await savedAgent(panel)).Model.system_prompt, 'Keep this prompt.');
-  assert.equal(await panel.$eval('#mia-recovery-summary', node => node.textContent), 'Recovery: off');
+  assert.match(await panel.$eval('#confirm-count', node => node.textContent),
+    /Also removes the old pacing\/recovery lines from the system prompt\./);
+  await panel.click('#confirm-action');
+  await waitPanelText(panel, '#start-url-status', 'Start website saved.');
+  assert.equal((await savedAgent(panel)).Model.system_prompt, rest);
 });
 
 test('Start website edits only the first step of an agent playbook, after confirmation', { timeout: 45_000 }, async t => {
@@ -2553,16 +2480,12 @@ test('the Run tab is one five-step flow that starts at Agent', { timeout: 45_000
   assert.deepEqual(await summaries(), ['', 'After an agent is ready', 'After a playbook is chosen',
     'After the meeting is picked', 'After Mia is in the meeting']);
   assert.equal(await panel.$eval('#run-agent', node => node.checkVisibility()), true);
-  assert.equal(await panel.$eval('#mia-pacing-line', node => node.checkVisibility()), false);
-  assert.equal(await panel.$eval('#mia-recovery-line', node => node.checkVisibility()), false);
+  assert.deepEqual(await panel.evaluate(() => ['mia-pacing-line', 'mia-pacing', 'mia-recovery-line', 'mia-recovery']
+    .map(id => document.getElementById(id))), [null, null, null, null]);
 
   await panel.select('#run-agent', 'fixture-agent');
   assert.deepEqual(await states(), ['done', 'current', 'locked', 'locked', 'locked']);
   assert.match((await summaries())[0], /^Fixture \(/);
-  assert.equal(await panel.$eval('#mia-pacing-summary', node => node.textContent), 'Pacing: 0 s');
-  assert.equal(await panel.$eval('#mia-pacing', node => node.checkVisibility()), false);
-  assert.equal(await panel.$eval('#mia-recovery-summary', node => node.textContent), 'Recovery: off');
-  assert.equal(await panel.$eval('#mia-recovery', node => node.checkVisibility()), false);
   assert.equal(await panel.$eval('#run-playbook', node => node.checkVisibility()), true);
 
   await panel.select('#run-playbook', '0');
@@ -2574,7 +2497,9 @@ test('the Run tab is one five-step flow that starts at Agent', { timeout: 45_000
 test('Meet flow opens one step at a time and checks admission automatically', { timeout: 45_000 }, async t => {
   const run = await setupRunner(t, [{ type: 'click', selector: '#ready' }],
     () => '<title>Demo fixture</title><button id="ready">Ready</button>', { allowSetup: true, systemPrompt:
-      'Keep this prompt.\n\n[browser-playbook-recorder:my-browser]\nrun <name>\n[/browser-playbook-recorder:my-browser]' });
+      'Keep this prompt.\n\n[browser-playbook-recorder:my-browser]\nrun <name>\n[/browser-playbook-recorder:my-browser]\n\n' +
+      '[browser-playbook-recorder:pacing]\nPause.\n[/browser-playbook-recorder:pacing]\n\n' +
+      '[browser-playbook-recorder:recovery]\nRecover.\n[/browser-playbook-recorder:recovery]' });
   if (!run) return;
   const { panel } = run;
   const meet = await run.browser.newPage();
@@ -2588,15 +2513,16 @@ test('Meet flow opens one step at a time and checks admission automatically', { 
   assert.deepEqual(await states(), ['current', 'locked', 'locked', 'locked', 'locked']);
   assert.deepEqual(await open(), [true, false, false, false, false]);
   assert.equal(await summary(4), 'After Mia is in the meeting');
-  // The old-block agent is set up inside step 1; pacing waits until it is.
+  // The old-block agent is set up inside step 1.
   assert.equal(await panel.$eval('#setup-run-agent', node => node.checkVisibility()), true);
-  assert.equal(await panel.$eval('#mia-pacing-line', node => node.checkVisibility()), false);
-  assert.equal(await panel.$eval('#mia-recovery-line', node => node.checkVisibility()), false);
 
-  // A cancelled setup is not an error.
+  // A cancelled setup is not an error; the dialog says the old prompt lines go too.
   await run.press('setup-run-agent');
   await panel.waitForSelector('#confirm[open]', storedStep);
   await panel.bringToFront();
+  assert.equal(await panel.$eval('#confirm-count', node => node.textContent),
+    'Remove the old My browser walkthrough instructions from the system prompt and keep chat input enabled. ' +
+    'Also removes the old pacing/recovery lines from the system prompt.');
   await panel.click('#confirm button[value="cancel"]');
   await panel.waitForFunction(() => !document.querySelector('#confirm').open &&
     !document.querySelector('#setup-run-agent').disabled, { polling: 100, timeout: 5_000 });
@@ -2614,8 +2540,6 @@ test('Meet flow opens one step at a time and checks admission automatically', { 
   assert.equal(await summary(1), 'local-runner');
   assert.equal(await summary(2), meetingUrl.replace('https://', '') + ' (open tab)');
   assert.equal(await panel.$eval('#setup-run-status', node => node.checkVisibility()), true);
-  assert.equal(await panel.$eval('#mia-pacing-line', node => node.checkVisibility()), true);
-  assert.equal(await panel.$eval('#mia-recovery-line', node => node.checkVisibility()), true);
   assert.deepEqual(await open(), [false, false, false, true, false]);
 
   // A real click focuses the button; step 4 still collapses and focus moves on to Ask Mia.
