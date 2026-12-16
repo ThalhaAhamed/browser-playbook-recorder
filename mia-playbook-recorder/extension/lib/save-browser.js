@@ -271,6 +271,7 @@ export async function createAgentWithPlaybook(playbook, { templateId, name = pla
   }
   // Copy only the referenced logins' metadata. Saved passwords are matched by login name.
   const names = referencedLogins(playbook);
+  const addedLogin = createsLogin(template.Agent, newLogin) && names.includes(newLogin.name);
   const available = withLogin(template.Agent, newLogin).logins ?? [];
   const logins = names.map(login => available.find(entry => entry?.name === login)).filter(Boolean).map(loginMetadata);
   if (logins.length !== names.length) throw new Error('A referenced login is missing. Choose New login or a login on the template agent.');
@@ -279,7 +280,7 @@ export async function createAgentWithPlaybook(playbook, { templateId, name = pla
   const tools = Array.isArray(template.Agent.tools) ? template.Agent.tools : [];
   agent.tools = [...new Set([...tools, 'screen'])];
   const credentialNotice = missingToolHeaders.length ? { missingToolHeaders } : {};
-  if (!await confirm({ template, name: agentName, createsLogin: createsLogin(template.Agent, newLogin), ...credentialNotice })) {
+  if (!await confirm({ template, name: agentName, createsLogin: addedLogin, ...credentialNotice })) {
     throw new Error('Save cancelled.');
   }
 
@@ -304,7 +305,7 @@ export async function createAgentWithPlaybook(playbook, { templateId, name = pla
       (inheritedSetup && !isRecord(created.Model))) {
     throw new Error(`The new agent could not be verified. Check the dashboard for agent ID ${id} before retrying.`);
   }
-  return { id, name: agentName, logins: names, ...credentialNotice };
+  return { id, name: agentName, logins: names, createdLogin: addedLogin, ...credentialNotice };
 }
 
 const prefix = id => `agent-backup:${id}:`;
@@ -467,13 +468,14 @@ export async function savePlaybook(playbook, { id, api, storage, confirm, newLog
   validateId(id);
   const before = await api.get(id);
   const replacing = replace && Array.isArray(before.Agent?.playbooks) && before.Agent.playbooks.some(item => item?.name === playbook.name);
+  const addedLogin = createsLogin(before.Agent, newLogin);
   const agent = mergePlaybook(withLogin(before.Agent, newLogin), playbook, { replace });
   const keptLogins = (agent.logins ?? []).map(login => login?.name);
   const model = hasOldPromptBlock(before)
     ? { ...before.Model, system_prompt: withoutOldBlocks(before.Model.system_prompt) } : undefined;
   if (!await confirm({ config: before, before: agent.playbooks.length - (replacing ? 0 : 1), after: agent.playbooks.length,
     removesMyBrowserPrompt: hasMyBrowserBlock(before), removesRetiredLines: hasRetiredPromptLines(before),
-    replacing: replacing ? playbook.name : undefined, createsLogin: createsLogin(before.Agent, newLogin) })) {
+    replacing: replacing ? playbook.name : undefined, createsLogin: addedLogin })) {
     throw new Error('Save cancelled.');
   }
   const backupKey = await keepBackup(storage, before, now);
@@ -488,7 +490,7 @@ export async function savePlaybook(playbook, { id, api, storage, confirm, newLog
 
   const saved = await api.get(id).catch(() => null);
   if (saved && verifySave(before.Agent, saved.Agent, playbook) && hasLogins(saved.Agent, keptLogins) &&
-      (!model || !hasOldPromptBlock(saved))) return backupKey;
+      (!model || !hasOldPromptBlock(saved))) return { backupKey, createdLogin: addedLogin };
   if (saved && comparableConfig(saved) === comparableConfig(before)) {
     throw putError ?? new Error('Save verification failed. The previous configuration is still in place. The local backup is still available.');
   }

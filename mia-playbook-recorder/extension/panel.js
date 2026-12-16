@@ -921,14 +921,12 @@ async function runMutation(action, trigger) {
   // The recorded password is handed over only when this save creates the login, which the save reports.
   const heldForNewLogin = Boolean(draft) && chosen === newLoginValue && login && hasSignIn(source) &&
     draft.steps.some(step => step.type === 'login' && step.name === login) && (await readHeldPassword(source?.id)).held;
-  let createdLogin = false;
   let showedDialog = false;
   try {
     await navigator.locks.request(`mia-agent:${id}`, async () => {
       const args = { id, api: await client(), storage, confirm: async info => {
         showedDialog = true;
-        createdLogin = info.createsLogin === true;
-        const passwordLogin = createdLogin && heldForNewLogin ? login : undefined;
+        const passwordLogin = info.createsLogin && heldForNewLogin ? login : undefined;
         const confirmed = await confirmChange(action, { ...info, passwordLogin });
         if (confirmed) {
           setStatus('save-status', '', 'waiting');
@@ -952,11 +950,11 @@ async function runMutation(action, trigger) {
         const toolWarning = toolCredentialsWarning(result.missingToolHeaders, { created: true });
         const savedMessage = `Playbook saved and verified on ${result.name} (${shortId(result.id)}).`;
         setStatus('save-status', toolWarning ? `${savedMessage} ${toolWarning}` : savedMessage, 'success');
-        await finishSignInSave({ agentId: result.id, login, createdLogin, playbook, source });
+        await finishSignInSave({ agentId: result.id, login, createdLogin: result.createdLogin, playbook, source });
         if (!referencedLogins(playbook).length) forgetCredential();
         return;
       }
-      await savePlaybook(playbook, { ...args, newLogin, replace: replacesPlaybook() });
+      const { createdLogin } = await savePlaybook(playbook, { ...args, newLogin, replace: replacesPlaybook() });
       setStatus('save-status', 'Playbook saved and verified.', 'success');
       await finishSignInSave({ agentId: id, login, createdLogin, playbook, source });
       if (!referencedLogins(playbook).length) forgetCredential();

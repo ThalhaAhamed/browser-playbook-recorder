@@ -129,7 +129,7 @@ test('backs up only after confirmation and preserves existing playbooks and full
   await storage.set({ [earlierKey]: earlier });
   await assert.rejects(savePlaybook(added, { ...args, confirm: () => false }), /Save cancelled/);
   assert.deepEqual(storage.values, { [earlierKey]: earlier });
-  const key = await savePlaybook(added, { ...args, confirm: async info => {
+  const { backupKey: key } = await savePlaybook(added, { ...args, confirm: async info => {
     assert.equal(info.config.AgentConfigID, id);
     assert.equal(info.removesMyBrowserPrompt, false);
     assert.deepEqual([info.before, info.after], [1, 2]);
@@ -179,7 +179,7 @@ test('accepts a save PUT that applied before the request failed', async () => {
   const { config, payloads, storage, args } = setup({
     afterPut() { throw new Error('Connection closed after write'); }
   });
-  const key = await savePlaybook(added, args);
+  const { backupKey: key } = await savePlaybook(added, args);
   assert.deepEqual(config.Agent.playbooks, [existing, added]);
   assert.equal(payloads.length, 1);
   assert.deepEqual(storage.values[key].Agent.playbooks, [existing]);
@@ -315,9 +315,9 @@ test('keeps five latest backups per agent and restores the latest by ID', async 
   await storage.set({ 'agent-backup:agent-002:earlier': other });
   let latest;
   for (let second = 0; second < 7; second++) {
-    latest = await savePlaybook({ ...added, name: `playbook-${second}` }, {
+    ({ backupKey: latest } = await savePlaybook({ ...added, name: `playbook-${second}` }, {
       ...args, now: () => new Date(Date.UTC(2026, 0, 1, 0, 0, second))
-    });
+    }));
   }
   assert.equal(Object.keys(storage.values).filter(key => key.startsWith(`agent-backup:${id}:`)).length, 5);
   assert.deepEqual(storage.values['agent-backup:agent-002:earlier'], other);
@@ -383,7 +383,7 @@ test('creates a new agent from selected settings and verifies the new ID', async
     agent: { instructions: 'Keep these settings', tools: ['current_time', 'screen'], playbooks: [playbook],
       logins: [{ name: 'saved-login', kind: 'password' }] }
   }, 'GET']);
-  assert.deepEqual(result, { id: 'new-agent', name: 'Renamed agent', logins: ['saved-login'] });
+  assert.deepEqual(result, { id: 'new-agent', name: 'Renamed agent', logins: ['saved-login'], createdLogin: false });
   assert.deepEqual(template, original);
 });
 

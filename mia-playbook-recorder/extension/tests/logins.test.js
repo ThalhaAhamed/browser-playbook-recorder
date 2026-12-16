@@ -88,15 +88,33 @@ test('New login adds a metadata entry, and an existing agent keeps its other log
 
   const bare = { ...template(), Agent: { instructions: 'Keep', playbooks: [] } };
   const created = fakeApi([bare]);
-  await createAgentWithPlaybook(playbook(login.name), { templateId: 'template', api: created.api, confirm: () => true, newLogin: login });
+  const createdResult = await createAgentWithPlaybook(playbook(login.name),
+    { templateId: 'template', api: created.api, confirm: () => true, newLogin: login });
+  assert.equal(createdResult.createdLogin, true);
   assert.deepEqual(JSON.parse(created.bodies[0]).agent.logins, [login]);
 
   const configs = [template()];
   const existing = fakeApi(configs);
-  await savePlaybook(playbook(login.name), { id: 'template', api: existing.api, storage: fakeStorage(), confirm: () => true, newLogin: login });
+  const savedResult = await savePlaybook(playbook(login.name),
+    { id: 'template', api: existing.api, storage: fakeStorage(), confirm: () => true, newLogin: login });
+  assert.equal(savedResult.createdLogin, true);
   assert.deepEqual(configs[0].Agent.logins.map(entry => entry.name), ['used-login', 'unused-login', 'app-example-com']);
   assert.deepEqual(configs[0].Agent.logins[0], template().Agent.logins[0]);
   assert.deepEqual(configs[0].Agent.logins[2], login);
+});
+
+test('verified saves report a name already present in fresh agent data as an existing login', async () => {
+  const newLogin = newLoginFor(signIn, 'used-login');
+  const configs = [template()];
+  const { api } = fakeApi(configs);
+  const saved = await savePlaybook(playbook(newLogin.name),
+    { id: 'template', api, storage: fakeStorage(), confirm: () => true, newLogin });
+  assert.equal(saved.createdLogin, false);
+  assert.deepEqual(configs[0].Agent.logins, template().Agent.logins);
+  const created = await createAgentWithPlaybook(playbook(newLogin.name),
+    { templateId: 'template', api, confirm: () => true, newLogin });
+  assert.equal(created.createdLogin, false);
+  assert.deepEqual(configs[1].Agent.logins[0].allowed_domains, ['a.test']);
 });
 
 // Background worker with a fake chrome API.
@@ -108,7 +126,8 @@ const on = name => ({ addListener: fn => { (listeners[name] ??= []).push(fn); },
 } });
 const alarms = new Set();
 globalThis.chrome = {
-  runtime: { getURL: path => `chrome-extension://test/${path}`, onMessage: on('message'), onConnect: on('connect'), onInstalled: on('installed') },
+  runtime: { getURL: path => `chrome-extension://test/${path}`, onMessage: on('message'), onConnect: on('connect'), onInstalled: on('installed'),
+    onStartup: on('startup') },
   storage: { session, local },
   sidePanel: { setPanelBehavior: async () => {} },
   scripting: { executeScript: async () => [] },
