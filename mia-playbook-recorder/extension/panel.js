@@ -620,7 +620,7 @@ function renderReview() {
   // Keyboard dropdown steps run in MIA's browser; only type-step dropdowns warn, the step-limit fallback first.
   fallbackSteps = new Set(fallbacks.map(index => steps[index]));
   const dropdownText = fallbacks.length > 1
-    ? `${fallbacks.length} dropdowns were saved as type steps to stay within ${maxSteps} steps. MIA's browser cannot choose those options, but Preview can still choose them in this browser.`
+    ? `${fallbacks.length} dropdowns were saved as type steps to stay within ${maxSteps} steps. MIA's browser cannot choose those options, but Preview can still choose them in this browser when no other option has the same label.`
     : [dropdownFallbackWarning, dropdownWarning].find(text => lines.some(line => line.includes(text)));
   byId('dropdown-warning').hidden = !dropdownText;
   if (dropdownText) byId('dropdown-warning').textContent = dropdownText;

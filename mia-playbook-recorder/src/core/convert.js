@@ -49,7 +49,7 @@ function nativeSelect(step) {
 
 export const dropdownWarning = "MIA's browser has not been verified choosing dropdown options; test it with Preview in this browser first.";
 const openingDropdown = 'Opening the dropdown is part of choosing the option.';
-export const dropdownFallbackWarning = `Saved as a type step to stay within ${maxSteps} steps. MIA's browser cannot choose this dropdown option, but Preview can still choose it in this browser.`;
+export const dropdownFallbackWarning = `Saved as a type step to stay within ${maxSteps} steps. MIA's browser cannot choose this dropdown option, but Preview can still choose it in this browser when no other option has the same label.`;
 const maxDropdownArrows = 30;
 // A click found only by its place in the page (an icon-only button with no label or class) has nothing MIA's browser can match.
 // A :nth-of-type position in the selector itself, not inside a quoted attribute value or escaped text.

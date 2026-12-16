@@ -2097,11 +2097,11 @@ test('each dropdown that falls back under the step limit shows the note on its s
   await panel.waitForSelector('#preview:enabled', storedStep);
   const notes = await panel.$$eval('#steps > li', rows => rows.map(row => row.querySelector('p.warning')?.textContent ?? ''));
   assert.equal(notes.length, 23);
-  const note = "Saved as a type step to stay within 50 steps. MIA's browser cannot choose this dropdown option, but Preview can still choose it in this browser.";
+  const note = "Saved as a type step to stay within 50 steps. MIA's browser cannot choose this dropdown option, but Preview can still choose it in this browser when no other option has the same label.";
   assert.deepEqual(notes.slice(0, 3), ['', note, note]);
   assert.ok(notes.slice(3).every(text => text === ''));
   assert.equal(await panel.$eval('#dropdown-warning', node => !node.hidden && node.textContent),
-    "2 dropdowns were saved as type steps to stay within 50 steps. MIA's browser cannot choose those options, but Preview can still choose them in this browser.");
+    "2 dropdowns were saved as type steps to stay within 50 steps. MIA's browser cannot choose those options, but Preview can still choose them in this browser when no other option has the same label.");
 });
 
 test('dropdown type and keyboard steps pick their options, and a missing option stops with a clear error', { timeout: 45_000 }, async t => {
