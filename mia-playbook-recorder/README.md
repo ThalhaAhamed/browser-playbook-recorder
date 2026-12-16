@@ -48,7 +48,7 @@ The CLI reads these from `.env` (copy `.env.example`) or the shell; the tests re
 | Variable | Required | Meaning |
 | --- | --- | --- |
 | `MEETSTREAM_API_KEY` | for CLI `save` and `restore` | API key, sent as `Authorization: Token <key>`. |
-| `PLAYBOOK_LOGIN_<NAME>_USERNAME`, `PLAYBOOK_LOGIN_<NAME>_PASSWORD` | for CLI `check` with a sign-in | Credentials for the login named with `--login`, for example `PLAYBOOK_LOGIN_EXAMPLE_LOGIN_USERNAME` for `example-login`. |
+| `PLAYBOOK_LOGIN_<NAME>_USERNAME`, `PLAYBOOK_LOGIN_<NAME>_PASSWORD` | for CLI `check` with a sign-in | Credentials for the login step that `convert --login` added, for example `PLAYBOOK_LOGIN_EXAMPLE_LOGIN_USERNAME` for `example-login`. `check` takes no `--login`. |
 | `PUPPETEER_EXECUTABLE_PATH` | no | Path to an installed Chrome for the tests and `check`. |
 
 ## Run
@@ -116,7 +116,7 @@ Export a recording from Chrome DevTools (**More tools → Recorder → Export �
 | `node src/cli.js save onboarding.json --agent YOUR_AGENT_CONFIG_ID` | Back up the agent, add the playbook, and verify it. |
 | `node src/cli.js restore backups/YOUR_AGENT_CONFIG_ID-TIMESTAMP.json` | Restore a backup. |
 
-Try it on the sample: `node src/cli.js convert examples/recorder.json --name demo --description "demo flow"`. `convert` never overwrites a file; pick a new `--out` name to convert again. The Recorder export can contain raw passwords, so treat it as sensitive. For a sign-in, create a login on the agent's Logins tab and pass its name with `--login example-login`. `npm start -- --help` lists the CLI commands.
+Try it on the sample: `node src/cli.js convert examples/recorder.json --name demo --description "demo flow"`. `convert` never overwrites a file; pick a new `--out` name to convert again. The Recorder export can contain raw passwords, so treat it as sensitive. For a sign-in, create a login on the agent's Logins tab and pass its name to `convert` with `--login example-login`; `check` then reads that login's credentials from the environment. `npm start -- --help` lists the CLI commands.
 
 ## How it works
 
