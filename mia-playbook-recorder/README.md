@@ -175,7 +175,7 @@ Tests are offline: `node:test` with Puppeteer driving a real Chrome against loca
 | The playbook name is rejected | Use 1 to 40 lowercase letters, digits, `-` or `_`, starting with a letter or digit, for example `billing-demo`. |
 | "Filled in, but the save could not be confirmed" | Open the agent's Logins tab. If the login does not show a saved password, click **Save password**. |
 | Preview is refused in a meeting tab | Switch to a website tab. Preview never runs inside a Google Meet, Zoom or Teams meeting tab. |
-| The Record tab says playbooks from an earlier version can't run in MIA's browser | Click **Download playbooks (JSON)** to save them as a file, then **Remove**. They stay in the extension until you click **Remove** or confirm **Delete without downloading**. Old API keys and passwords are deleted on update and never exported. |
+| The Record tab says playbooks from an earlier version can't run in MIA's browser | Click **Download playbooks (JSON)** to save them as a file. The extension uses Chrome's `downloads` permission to offer **Remove** once the download completes. A cancelled or interrupted download keeps the playbooks so you can try again. Old API keys and passwords are deleted on update and never exported. |
 | Something broke after you updated the code | Run `npm run build`, click the reload icon on the extension in `chrome://extensions`, and reload your open tabs. |
 
 ## Related

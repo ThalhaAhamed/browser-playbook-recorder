@@ -1198,38 +1198,79 @@ form.addEventListener('submit', event => {
 byId('restore').addEventListener('click', event => {
   if (!createsAgent()) void runMutation('restore', event.currentTarget);
 });
-async function renderOldPlaybooks(downloaded = false) {
+let oldPlaybookExport;
+
+async function renderOldPlaybooks() {
   const playbooks = (await storage.get(oldPlaybooksKey))[oldPlaybooksKey];
   const count = hasOldPlaybooks(playbooks) ? playbooks.length : 0;
+  const state = oldPlaybookExport?.state;
+  const downloaded = state === 'complete';
   byId('old-playbooks').hidden = !count;
   byId('old-playbooks-text').textContent = downloaded ? 'Downloaded. Remove them from the extension now?'
+    : state === 'pending' ? 'Downloading playbooks…'
+    : state === 'interrupted' ? 'Download did not finish. Try again.'
     : `${count} ${count === 1 ? 'playbook' : 'playbooks'} from an earlier version can't run in MIA's browser. ` +
       'Download them as a file before they are removed.';
   byId('old-download').hidden = byId('old-delete').hidden = downloaded;
+  byId('old-download').disabled = byId('old-delete').disabled = state === 'pending';
   byId('old-remove').hidden = !downloaded;
   return count;
 }
+
+function waitForOldPlaybookDownload(id) {
+  return new Promise(resolve => {
+    const finish = state => {
+      if (state !== 'complete' && state !== 'interrupted') return;
+      chrome.downloads.onChanged.removeListener(onChanged);
+      resolve(state);
+    };
+    const onChanged = change => {
+      if (change.id === id) finish(change.state?.current);
+    };
+    chrome.downloads.onChanged.addListener(onChanged);
+    // A small file can finish before download() returns its ID.
+    chrome.downloads.search({ id }).then(([item]) => finish(item?.state ?? 'interrupted'),
+      () => finish('interrupted'));
+  });
+}
+
 // Only the stored playbooks go in the file: keys and passwords of removed features are never exported.
 byId('old-download').addEventListener('click', async () => {
-  const playbooks = (await storage.get(oldPlaybooksKey))[oldPlaybooksKey];
-  if (!hasOldPlaybooks(playbooks)) return renderOldPlaybooks();
-  const now = new Date();
-  const day = new Date(now - now.getTimezoneOffset() * 60_000).toISOString().slice(0, 10);
-  const file = { exportedAt: now.toISOString(), version: chrome.runtime.getManifest().version, playbooks };
-  const link = document.createElement('a');
-  // shortcut: the blob URL is not revoked, so it lives until the panel closes; fine for one small file.
-  link.href = URL.createObjectURL(new Blob([JSON.stringify(file, null, 2)], { type: 'application/json' }));
-  link.download = `browser-playbook-recorder-old-playbooks-${day}.json`;
-  link.click();
-  await renderOldPlaybooks(true);
+  if (oldPlaybookExport?.state === 'pending' || oldPlaybookExport?.state === 'complete') return;
+  const attempt = oldPlaybookExport = { state: 'pending' };
+  let url;
+  try {
+    await renderOldPlaybooks();
+    const playbooks = (await storage.get(oldPlaybooksKey))[oldPlaybooksKey];
+    if (attempt !== oldPlaybookExport || !hasOldPlaybooks(playbooks)) {
+      attempt.state = 'interrupted';
+      return;
+    }
+    const now = new Date();
+    const day = new Date(now - now.getTimezoneOffset() * 60_000).toISOString().slice(0, 10);
+    const file = { exportedAt: now.toISOString(), version: chrome.runtime.getManifest().version, playbooks };
+    url = URL.createObjectURL(new Blob([JSON.stringify(file, null, 2)], { type: 'application/json' }));
+    const id = await chrome.downloads.download({ url, filename: `browser-playbook-recorder-old-playbooks-${day}.json`, saveAs: true });
+    attempt.state = Number.isInteger(id) ? await waitForOldPlaybookDownload(id) : 'interrupted';
+  } catch {
+    attempt.state = 'interrupted';
+  } finally {
+    if (url) URL.revokeObjectURL(url);
+    await renderOldPlaybooks();
+  }
 });
-byId('old-remove').addEventListener('click', () => storage.remove(oldPlaybooksKey));
+byId('old-remove').addEventListener('click', () => {
+  if (oldPlaybookExport?.state === 'complete') void storage.remove(oldPlaybooksKey);
+});
 byId('old-delete').addEventListener('click', async () => {
   const oldCount = await renderOldPlaybooks();
   if (oldCount && await confirmChange('old', { oldCount })) await storage.remove(oldPlaybooksKey);
 });
 chrome.storage.onChanged.addListener((changes, area) => {
-  if (area === 'local' && changes[oldPlaybooksKey]) void renderOldPlaybooks();
+  if (area === 'local' && changes[oldPlaybooksKey]) {
+    oldPlaybookExport = undefined;
+    void renderOldPlaybooks();
+  }
   if (area === 'session' && changes.recording) renderRecording(changes.recording.newValue);
   if (area === 'session' && changes.runner) {
     runnerError = '';

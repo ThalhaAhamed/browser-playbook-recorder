@@ -3724,7 +3724,31 @@ test('the Record tab hides the old playbooks notice when none are stored', { tim
   assert.equal(await panel.$eval('#old-playbooks', notice => notice.hidden), true);
 });
 
-test('old playbooks download as JSON without secrets, then Remove deletes them', { timeout: 45_000 }, async t => {
+async function stubOldPlaybookDownload(panel, behavior) {
+  await panel.evaluate(mode => {
+    const listeners = new Set();
+    globalThis.emitDownloadChange = (id, current) => {
+      for (const listener of listeners) listener({ id, state: { current } });
+    };
+    Object.defineProperty(chrome, 'downloads', { configurable: true, value: {
+      async download(options) {
+        globalThis.oldDownload = options;
+        if (mode === 'rejected') throw new Error('Save dialog cancelled.');
+        if (mode !== 'cancelled') return 42;
+      },
+      onChanged: {
+        addListener: listener => listeners.add(listener),
+        removeListener: listener => listeners.delete(listener)
+      },
+      async search({ id }) {
+        globalThis.searchedDownload = id;
+        return [{ id, state: 'in_progress' }];
+      }
+    } });
+  }, behavior);
+}
+
+test('old playbooks offer Remove only after Chrome completes their JSON export', { timeout: 45_000 }, async t => {
   const panel = await oldPlaybooksPanel(t, { localPlaybookRoutes: oldPlaybooks, anthropicApiKey: 'sk-fixture',
     passwordVault: { secret: 'fixture' }, apiKey: 'kept-key' });
   if (!panel) return;
@@ -3732,13 +3756,15 @@ test('old playbooks download as JSON without secrets, then Remove deletes them',
   await waitPanelText(panel, '#old-playbooks-text',
     "2 playbooks from an earlier version can't run in MIA's browser. Download them as a file before they are removed.");
   assert.equal(await panel.$eval('#old-remove', button => button.hidden), true);
-  await panel.evaluate(() => {
-    HTMLAnchorElement.prototype.click = function () { window.oldDownload = { name: this.download, href: this.href }; };
-  });
+  await stubOldPlaybookDownload(panel, 'complete');
   await panel.click('#old-download');
-  await waitPanelText(panel, '#old-playbooks-text', 'Downloaded. Remove them from the extension now?');
-  const download = await panel.evaluate(async () => ({ ...window.oldDownload, text: await (await fetch(window.oldDownload.href)).text() }));
-  assert.match(download.name, /^browser-playbook-recorder-old-playbooks-\d{4}-\d{2}-\d{2}\.json$/);
+  await panel.waitForFunction(() => globalThis.searchedDownload === 42 ||
+    document.querySelector('#old-playbooks-text').textContent.startsWith('Downloaded'), storedStep);
+  assert.equal(await panel.$eval('#old-remove', button => button.hidden), true, 'starting a download cannot enable Remove');
+  assert.ok(await panel.evaluate(() => chrome.runtime.getManifest().permissions.includes('downloads')));
+  const download = await panel.evaluate(async () => ({ ...globalThis.oldDownload,
+    text: await (await fetch(globalThis.oldDownload.url)).text() }));
+  assert.match(download.filename, /^browser-playbook-recorder-old-playbooks-\d{4}-\d{2}-\d{2}\.json$/);
   const file = JSON.parse(download.text);
   assert.deepEqual(Object.keys(file), ['exportedAt', 'version', 'playbooks']);
   assert.deepEqual(file.playbooks, oldPlaybooks);
@@ -3746,6 +3772,10 @@ test('old playbooks download as JSON without secrets, then Remove deletes them',
   assert.match(file.version, /^\d+(\.\d+)*$/);
   assert.equal(download.text, JSON.stringify(file, null, 2));
   assert.doesNotMatch(download.text, /apiKey|password|vault|sk-fixture/i);
+  await panel.evaluate(() => globalThis.emitDownloadChange(99, 'complete'));
+  assert.equal(await panel.$eval('#old-remove', button => button.hidden), true, 'another download cannot enable Remove');
+  await panel.evaluate(() => globalThis.emitDownloadChange(42, 'complete'));
+  await waitPanelText(panel, '#old-playbooks-text', 'Downloaded. Remove them from the extension now?');
   assert.deepEqual(await oldPlaybooksStored(panel), oldPlaybooks, 'nothing is deleted by the download');
   assert.deepEqual(await panel.$$eval('#old-playbooks button', buttons => buttons.map(button => button.hidden)), [true, true, false]);
   await panel.click('#old-remove');
@@ -3753,6 +3783,26 @@ test('old playbooks download as JSON without secrets, then Remove deletes them',
   assert.equal(await oldPlaybooksStored(panel), undefined);
   assert.equal(await panel.evaluate(async () => (await chrome.storage.local.get('apiKey')).apiKey), 'kept-key');
 });
+
+for (const outcome of ['interrupted', 'cancelled', 'rejected']) {
+  test(`old playbooks survive a ${outcome} export without offering Remove`, { timeout: 45_000 }, async t => {
+    const panel = await oldPlaybooksPanel(t, { localPlaybookRoutes: oldPlaybooks });
+    if (!panel) return;
+    await stubOldPlaybookDownload(panel, outcome);
+    await panel.click('#old-download');
+    if (outcome === 'interrupted') {
+      await panel.waitForFunction(() => globalThis.searchedDownload === 42 ||
+        document.querySelector('#old-playbooks-text').textContent.startsWith('Downloaded'), storedStep);
+      await panel.evaluate(() => globalThis.emitDownloadChange(42, 'interrupted'));
+    }
+    await panel.waitForFunction(() => /^(Downloaded|Download did not finish)/.test(
+      document.querySelector('#old-playbooks-text').textContent), storedStep);
+    assert.equal(await panel.$eval('#old-playbooks-text', text => text.textContent), 'Download did not finish. Try again.');
+    assert.equal(await panel.$eval('#old-remove', button => button.hidden), true);
+    assert.equal(await panel.$eval('#old-download', button => button.disabled || button.hidden), false);
+    assert.deepEqual(await oldPlaybooksStored(panel), oldPlaybooks);
+  });
+}
 
 test('Delete without downloading keeps old playbooks on Cancel and deletes them after one confirm', { timeout: 45_000 }, async t => {
   const panel = await oldPlaybooksPanel(t, { localPlaybookRoutes: oldPlaybooks.slice(0, 1) });
