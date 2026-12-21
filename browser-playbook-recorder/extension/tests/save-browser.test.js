@@ -923,3 +923,43 @@ test('saving to an agent with old delay keys sends none of them and verifies, ad
     assert.deepEqual(puts[0].playbooks, replace ? [playbook, ...expected] : [...expected, playbook]);
   }
 });
+
+test('setup, rollbacks and backup restore never re-send old delay keys and verify the cleaned form', async () => {
+  const old = { name: 'old', description: 'Old', step_delay_ms: 3000, steps: [{ type: 'say', text: 'Old', delay_ms: 500 }] };
+  const cleanedAgent = agent => ({ ...agent, playbooks: [existing, { name: 'old', description: 'Old', steps: [{ type: 'say', text: 'Old' }] }] });
+  const dirty = config => { config.Agent.playbooks = [existing, structuredClone(old)]; return structuredClone(config); };
+  const noDelayKeys = payloads => payloads.forEach(payload => assert.doesNotMatch(JSON.stringify(payload), /delay_ms|wait_ms/));
+
+  // Set up agent for MIA's browser.
+  let { config, payloads, args } = setup();
+  let before = dirty(config);
+  await removeMyBrowserSetup(args);
+  noDelayKeys(payloads);
+  assert.deepEqual(config.Agent, cleanedAgent({ ...before.Agent, chat_input: true }));
+
+  // Its rollback, when the setup write does not verify.
+  ({ config, payloads, args } = setup({ afterPut(current, count) { if (count === 1) current.Agent = structuredClone(before.Agent); } }));
+  before = dirty(config);
+  await assert.rejects(removeMyBrowserSetup(args), /Model and Agent sections were restored from backup/);
+  assert.equal(payloads.length, 2);
+  noDelayKeys(payloads);
+  assert.deepEqual(config.Agent, cleanedAgent(before.Agent));
+
+  // The save rollback, when the saved prompt still has the old block.
+  ({ config, payloads, args } = setup({ afterPut(current, count) { if (count === 1) current.Model.system_prompt = managedPrompt; } }));
+  config.Model.system_prompt = managedPrompt;
+  before = dirty(config);
+  await assert.rejects(savePlaybook(added, args), /restored from backup/);
+  assert.equal(payloads.length, 2);
+  noDelayKeys(payloads);
+  assert.deepEqual(config.Agent, cleanedAgent(before.Agent));
+
+  // Restore last backup taken before the keys were rejected.
+  let storage;
+  ({ config, payloads, args, storage } = setup());
+  before = dirty(structuredClone(config));
+  await storage.set({ [`agent-backup:${id}:2026-01-01T00:00:00.000Z:fixture`]: before });
+  await restoreLastBackup(args);
+  noDelayKeys(payloads);
+  assert.deepEqual(config.Agent, cleanedAgent(before.Agent));
+});

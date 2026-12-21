@@ -67,8 +67,16 @@ export function cleanPlaybook(playbook) {
   return kept;
 }
 
+// Every write of an Agent section goes through this, so no write re-sends rejected keys. Same object when clean.
+export function cleanAgentPlaybooks(agent) {
+  if (!Array.isArray(agent?.playbooks)) return agent;
+  const playbooks = agent.playbooks.map(cleanPlaybook);
+  return playbooks.every((item, index) => item === agent.playbooks[index]) ? agent : { ...agent, playbooks };
+}
+
 // replace: swap a same-named playbook in place instead of refusing the name.
 export function mergePlaybook(agent, playbook, { replace = false } = {}) {
+  agent = cleanAgentPlaybooks(agent);
   const previous = Object.hasOwn(agent, 'playbooks') ? agent.playbooks : [];
   if (!Array.isArray(previous)) throw new Error('The stored playbooks field is invalid.');
   const existing = previous.findIndex(item => item?.name === playbook.name);
@@ -83,8 +91,7 @@ export function mergePlaybook(agent, playbook, { replace = false } = {}) {
       throw new Error('A referenced login is missing. Create it on the agent’s Logins tab in the dashboard.');
     }
   }
-  const others = previous.map(cleanPlaybook);
-  return { ...agent, playbooks: existing >= 0 ? others.with(existing, playbook) : [...others, playbook] };
+  return { ...agent, playbooks: existing >= 0 ? previous.with(existing, playbook) : [...previous, playbook] };
 }
 
 // The API returns JSON. Compare nested values and array order, ignoring object key order.
@@ -104,7 +111,7 @@ export function verifySave(previous, saved, added) {
   if (!Array.isArray(saved?.playbooks)) return false;
   const remaining = saved.playbooks.slice();
   // A replaced playbook is expected only in its new form.
-  const others = (previous.playbooks ?? []).filter(playbook => playbook?.name !== added.name).map(cleanPlaybook);
+  const others = (cleanAgentPlaybooks(previous).playbooks ?? []).filter(playbook => playbook?.name !== added.name);
   return [...others, added].every(playbook => {
     const index = remaining.findIndex(candidate => equalJson(candidate, playbook));
     if (index === -1) return false;
