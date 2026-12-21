@@ -1,4 +1,4 @@
-import { maxSteps, validatePlaybook, webUrl } from './core/playbook.js';
+import { cleanPlaybook, maxSteps, validatePlaybook, webUrl } from './core/playbook.js';
 import { dropdownFallbackWarning, dropdownWarning, positionalSelector, positionWarning } from './core/convert.js';
 import { draftDescription, nextDescription } from './lib/describe.js';
 import { hasSignIn, loginNamePattern, newLoginFor, referencedLogins, singleSignIn } from './lib/logins.js';
@@ -164,7 +164,8 @@ async function saveStartWebsite() {
     const steps = structuredClone(current.steps);
     if (steps[0]?.type === 'open') steps[0] = { ...steps[0], url };
     else steps.unshift({ type: 'open', url });
-    return { ...structuredClone(current), steps };
+    // Drops delay keys older saves left, which the API now rejects.
+    return { ...structuredClone(cleanPlaybook(current)), steps };
   };
   startSaving = true;
   setStatus('start-url-status', 'Saving…', 'waiting');
@@ -244,6 +245,7 @@ function updateControls() {
   showHint('save-hint', recording ? saveHint : '');
   byId('restore').disabled = savingPassword || acting || createsAgent() || !backupAgents.has(selectAgent.value);
   destination.disabled = acting;
+  byId('add-wait').disabled = acting || recordingAction || Boolean(recording?.active) || conversionError || steps.length >= maxSteps;
   runAgent.disabled = acting || Boolean(launchAction);
   runPlaybook.disabled = !savedPlaybooks.length;
   renderStartSite();
@@ -437,7 +439,7 @@ function renderDestination() {
 }
 
 const titles = { open: 'Open page', click: 'Click', type: 'Type', key: 'Press keys', scroll: 'Scroll',
-  wait_for: 'Wait', login: 'Log in' };
+  wait_for: 'Wait for', wait: 'Wait', login: 'Log in' };
 
 const positionOnly = step => step.type === 'click' && positionalSelector(step.selector);
 
@@ -539,6 +541,18 @@ function renderSteps() {
           else delete step.timeout_ms;
         });
         field('Timeout (ms)', timeout);
+        break;
+      }
+      case 'wait': {
+        const seconds = node('input');
+        seconds.className = 'input';
+        seconds.type = 'number';
+        seconds.min = '1';
+        seconds.max = '10';
+        seconds.step = '1';
+        seconds.value = step.seconds ?? '';
+        seconds.addEventListener('input', () => { step.seconds = seconds.valueAsNumber; });
+        field('Seconds (1–10)', seconds);
         break;
       }
       case 'login': text('name', 'Login name'); break;
@@ -1228,6 +1242,12 @@ byId('open-logins').addEventListener('click', async () => {
   byId('password-status').hidden = false;
   setStatus('password-status', result?.ok ? 'Opened the Logins tab.'
     : 'Could not open the Logins tab. Open the agent’s Logins tab yourself.', result?.ok ? 'success' : 'error');
+});
+byId('add-wait').addEventListener('click', () => {
+  steps.push({ type: 'wait', seconds: 3 });
+  renderSteps();
+  updateControls();
+  stepList.lastElementChild?.querySelector('input')?.focus();
 });
 form.addEventListener('submit', event => {
   event.preventDefault();

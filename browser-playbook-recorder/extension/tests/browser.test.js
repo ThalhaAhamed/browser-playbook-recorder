@@ -158,6 +158,21 @@ test('Chrome loads the unpacked extension and records a single tab across naviga
   assert.deepEqual(await panel.$$eval('#steps > li', rows => rows.filter(row =>
     row.querySelector(':scope > strong').textContent === 'Say' || [...row.querySelectorAll('option')].some(option => /say/i.test(option.textContent)))), []);
   assert.equal(await panel.$eval('#preview-pause-help', help => help.textContent), 'Slows down Preview only.');
+  // Add Wait step works from the keyboard, focuses its labelled seconds field (default 3), and can be edited and moved.
+  const stepCount = await panel.$$eval('#steps > li', rows => rows.length);
+  await panel.focus('#add-wait');
+  await panel.keyboard.press('Enter');
+  await panel.waitForFunction(count => document.querySelectorAll('#steps > li').length === count + 1, poll, stepCount);
+  assert.deepEqual(await panel.$eval('#steps > li:last-child', row => {
+    const input = row.querySelector('label > input');
+    return { title: row.querySelector(':scope > strong').textContent, label: input.parentElement.textContent,
+      value: input.value, min: input.min, max: input.max, step: input.step, type: input.type, focused: document.activeElement === input };
+  }), { title: 'Wait', label: 'Seconds (1–10)', value: '3', min: '1', max: '10', step: '1', type: 'number', focused: true });
+  await panel.keyboard.press('Backspace');
+  await panel.keyboard.type('5');
+  await panel.$eval('#steps > li:last-child button[aria-label^="Move up"]', button => button.click());
+  assert.equal(await panel.$eval(`#steps > li:nth-child(${stepCount}) label > input`, input => input.value), '5');
+  assert.equal(await panel.$eval(`#steps > li:nth-child(${stepCount}) > strong`, title => title.textContent), 'Wait');
   assert.equal(await panel.$eval('#destination', select => select.value), 'new');
   assert.equal(await panel.$eval('#restore', button => button.hidden), true);
   await panel.type('#name', 'Fixture Playbook');
@@ -235,6 +250,8 @@ test('Chrome loads the unpacked extension and records a single tab across naviga
   await panel.click('#show-record');
   assert.deepEqual(writes.map(write => write.method), ['POST']);
   assert.equal(writes[0].payload.agent_name, 'New Fixture Agent');
+  const savedSteps = writes[0].payload.agent.playbooks[0].steps;
+  assert.deepEqual(savedSteps.at(-2), { type: 'wait', seconds: 5 });
   assert.deepEqual(writes[0].payload.agent.tools, ['screen']);
   assert.deepEqual(writes[0].payload.agent.logins, [{ name: 'local-test-login', allowed_domains: ['127.0.0.1'] }]);
   assert(!JSON.stringify(writes).includes('DUMMY_PASSWORD'));
