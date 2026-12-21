@@ -906,3 +906,20 @@ test('replaces a same-named playbook after a confirmation that says so', async (
   assert.equal(puts.length, 1);
   assert.deepEqual(config.Agent.playbooks.filter(item => item.name === existing.name), [updated]);
 });
+
+test('saving to an agent with old delay keys sends none of them and verifies, adding or replacing', async () => {
+  const old = { name: 'old', description: 'Old', step_delay_ms: 3000, steps: [{ type: 'say', text: 'Old', delay_ms: 500, wait_ms: 200 }] };
+  const cleaned = { name: 'old', description: 'Old', steps: [{ type: 'say', text: 'Old' }] };
+  for (const [playbook, replace, expected] of [
+    [{ ...added, steps: [{ type: 'wait', seconds: 3 }] }, false, [existing, cleaned]],
+    [{ ...existing, description: 'Replaced' }, true, [cleaned]]
+  ]) {
+    const { config, puts, args } = setup();
+    config.Agent.playbooks = [existing, structuredClone(old)];
+    const result = await savePlaybook(playbook, { ...args, replace });
+    assert.ok(result.backupKey);
+    assert.equal(puts.length, 1);
+    assert.doesNotMatch(JSON.stringify(puts[0]), /step_delay_ms|delay_ms|wait_ms/);
+    assert.deepEqual(puts[0].playbooks, replace ? [playbook, ...expected] : [...expected, playbook]);
+  }
+});
